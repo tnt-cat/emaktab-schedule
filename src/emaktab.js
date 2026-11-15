@@ -1,0 +1,215 @@
+// Клиент eMaktab: вход по логину и паролю, cookies, запросы к внутреннему API сайта.
+import { isoFromUnix } from './time.js';
+
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+  + '(KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36';
+
+export class NeedLogin extends Error {}
+
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", '#39': "'" };
+const decode = (s) => s.replace(/&(amp|lt|gt|quot|apos|#39);/g, (_, e) => ENTITIES[e]);
+
+function setCookieLines(res) {
+  if (typeof res.headers.getSetCookie === 'function') return res.headers.getSetCookie();
+  if (typeof res.headers.getAll === 'function') return res.headers.getAll('Set-Cookie');
+  const one = res.headers.get('set-cookie');
+  return one ? [one] : [];
+}
+
+// Достаёт JSON-объект из текста, начиная с символа «{».
+export function extractJsonObject(text, start) {
+  let depth = 0, inStr = false, esc = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === '"') inStr = false;
+    } else if (c === '"') inStr = true;
+    else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return JSON.parse(text.slice(start, i + 1));
+  }
+  throw new Error('JSON не закрыт');
+}
+
+export class Emaktab {
+  constructor({ storage, login, password, loginUrl, site, fetchImpl }) {
+    this.storage = storage;
+    this.login = login;
+    this.password = password;
+    this.loginUrl = loginUrl || 'https://login.emaktab.uz/';
+    this.site = site || 'https://emaktab.uz';
+    this.fetch = fetchImpl || ((...a) => fetch(...a));
+    this.jar = null;
+  }
+
+  // ---------- cookies ----------
+  async loadJar() {
+    if (!this.jar) this.jar = (await this.storage.get('jar')) || [];
+  }
+  async saveJar() {
+    await this.storage.put('jar', this.jar);
+  }
+  async clearJar() {
+    this.jar = [];
+    await this.storage.delete('jar');
+  }
+  cookieHeader(url) {
+    const u = new URL(url);
+    const now = Date.now();
+    this.jar = this.jar.filter((c) => !c.exp || c.exp > now);
+    return this.jar
+      .filter((c) => (c.hostOnly ? u.hostname === c.host
+        : u.hostname === c.host || u.hostname.endsWith('.' + c.host)))
+      .filter((c) => u.pathname.startsWith(c.path || '/'))
+      .map((c) => `${c.name}=${c.value}`).join('; ');
+  }
+  addCookies(url, res) {
+    const u = new URL(url);
+    for (const line of setCookieLines(res)) {
+      const [nv, ...attrs] = line.split(';');
+      const eq = nv.indexOf('=');
+      if (eq < 1) continue;
+      const c = { name: nv.slice(0, eq).trim(), value: nv.slice(eq + 1).trim(), host: u.hostname, hostOnly: true, path: '/' };
+      let exp = null;
+      for (const a of attrs) {
+        const [k, ...v] = a.trim().split('=');
+        const key = k.toLowerCase(), val = v.join('=').trim();
+        if (key === 'domain' && val) { c.host = val.replace(/^\./, '').toLowerCase(); c.hostOnly = false; }
+        else if (key === 'path' && val) c.path = val;
+        else if (key === 'max-age') exp = Date.now() + Number(val) * 1000;
+        else if (key === 'expires' && exp === null) { const t = Date.parse(val); if (!isNaN(t)) exp = t; }
+      }
+      this.jar = this.jar.filter((x) => !(x.name === c.name && x.host === c.host && x.path === c.path));
+      if (exp !== null && exp <= Date.now()) continue;
+      if (exp !== null) c.exp = exp;
+      this.jar.push(c);
+    }
+  }
+
+  // ---------- запросы ----------
+  async request(url, { method = 'GET', body, headers = {} } = {}) {
+    await this.loadJar();
+    let cur = url, m = method, b = body;
+    for (let i = 0; i < 10; i++) {
+      const h = { 'User-Agent': UA, 'Accept-Language': 'ru-RU,ru;q=0.9', ...headers };
+      if (m === 'GET') delete h['Content-Type'];
+      const ck = this.cookieHeader(cur);
+      if (ck) h.Cookie = ck;
+      const res = await this.fetch(cur, { method: m, headers: h, body: b, redirect: 'manual' });
+      this.addCookies(cur, res);
+      if ([301, 302, 303, 307, 308].includes(res.status) && res.headers.get('location')) {
+        cur = new URL(res.headers.get('location'), cur).toString();
+        if (res.status !== 307 && res.status !== 308) { m = 'GET'; b = undefined; }
+        continue;
+      }
+      return { res, url: cur };
+    }
+    throw new Error('eMaktab: слишком много перенаправлений');
+  }
+
+  isLoginUrl(url) {
+    return new URL(url).hostname === new URL(this.loginUrl).hostname;
+  }
+
+  // Возвращает { ok, reason }: reason = 'captcha' | 'wrong' | null
+  async doLogin() {
+    await this.clearJar();
+    const { res } = await this.request(this.loginUrl);
+    const html = await res.text();
+    const form = {};
+    for (const tag of html.match(/<input[^>]*>/g) || []) {
+      if (/type="submit"/i.test(tag)) continue;
+      const name = tag.match(/name="([^"]*)"/);
+      if (!name) continue;
+      const val = tag.match(/value="([^"]*)"/);
+      form[decode(name[1])] = val ? decode(val[1]) : '';
+    }
+    if (!('login' in form) || !('password' in form)) return { ok: false, reason: 'form' };
+    if ((form.exceededAttempts || '').toLowerCase() === 'true') return { ok: false, reason: 'captcha' };
+    form.login = this.login;
+    form.password = this.password;
+    const r = await this.request(this.loginUrl, {
+      method: 'POST',
+      body: new URLSearchParams(form).toString(),
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Origin: new URL(this.loginUrl).origin,
+        Referer: this.loginUrl,
+      },
+    });
+    const text = await r.res.text();
+    if (this.isLoginUrl(r.url)) {
+      const captcha = /name="exceededAttempts"[^>]*value="True"/i.test(text);
+      return { ok: false, reason: captcha ? 'captcha' : 'wrong' };
+    }
+    await this.saveJar();
+    return { ok: true, reason: null };
+  }
+
+  // JSON из внутреннего API. Без входа — бросает NeedLogin.
+  async api(path, params = {}) {
+    const q = new URLSearchParams({ ...params, timestamp: String(Date.now()) });
+    const { res, url } = await this.request(`${this.site}${path}?${q}`, {
+      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', Referer: `${this.site}/marks` },
+    });
+    const ct = res.headers.get('content-type') || '';
+    if (res.status === 200 && ct.includes('json') && !this.isLoginUrl(url)) {
+      const data = await res.json();
+      await this.saveJar();
+      return data;
+    }
+    await res.text().catch(() => {});
+    if ([401, 403].includes(res.status) || this.isLoginUrl(url) || ct.includes('html')) throw new NeedLogin();
+    throw new Error(`eMaktab ответил ${res.status}`);
+  }
+
+  // Профиль, ID и четверти со страницы дневника.
+  async context() {
+    const { res, url } = await this.request(`${this.site}/marks`);
+    const html = await res.text();
+    if (this.isLoginUrl(url)) throw new NeedLogin();
+    const i = html.indexOf('"context":{');
+    if (i < 0) throw new NeedLogin();
+    const ctx = extractJsonObject(html, i + '"context":'.length);
+    const m = ctx.schoolMemberships[0];
+    const group = m.groups[0];
+    const hist = (m.groupHistory || []).find((g) => g.id === group.groupId) || {};
+    await this.saveJar();
+    return {
+      personId: m.personId,
+      schoolId: m.schoolId,
+      groupId: group.groupId,
+      name: `${m.firstName} ${m.lastName}`,
+      school: m.schoolName,
+      className: group.groupName,
+      studyYear: m.studyYear,
+      periods: (hist.periods || []).map((p) => ({ id: p.id, name: p.name, number: p.number, isDefault: p.isDefault })),
+      holidays: (m.holidays || []).map((h) => isoFromUnix(+h)),
+    };
+  }
+}
+
+// Ответ /api/v2/marks/diary → { 'YYYY-MM-DD': { lessons: [...], sor } }
+export function compactDiary(json) {
+  const hm = (h, m) => `${String(h ?? '').padStart(2, '0')}:${m ?? '00'}`;
+  const out = {};
+  for (const d of json.days || []) {
+    out[isoFromUnix(+d.date)] = {
+      sor: (d.sorSochs || []).length,
+      lessons: (d.lessons || []).map((l) => ({
+        n: l.number,
+        subj: l.subject?.name || '?',
+        subjId: l.subject?.id || '',
+        start: hm(l.hours?.startHour, l.hours?.startMinute),
+        end: hm(l.hours?.endHour, l.hours?.endMinute),
+        canceled: !!l.isCanceled,
+        theme: l.theme || '',
+        hw: (l.homework?.text || '').trim(),
+        hwDone: !!l.homework?.isCompleted,
+        marks: (l.workMarks || []).flatMap((w) => (w.marks || []).map((mk) => ({ v: mk.value, work: w.workName }))),
+      })).sort((a, b) => a.n - b.n),
+    };
+  }
+  return out;
+}

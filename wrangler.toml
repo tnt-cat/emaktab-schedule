@@ -1,0 +1,22 @@
+name = "emaktab-bot"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+workers_dev = true
+
+[vars]
+OWNER_ID = "6069244661"
+
+# Проверка расписания: 00:00, 06:00, 12:00, 18:00 по Ташкенту (время в cron — UTC)
+[triggers]
+crons = ["0 1,7,13,19 * * *"]
+
+[[durable_objects.bindings]]
+name = "BOT"
+class_name = "Bot"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Bot"]
+
+[observability]
+enabled = true

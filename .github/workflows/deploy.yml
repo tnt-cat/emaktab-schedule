@@ -1,0 +1,79 @@
+name: Деплой бота
+
+on:
+  push:
+    branches: [main]
+    paths: ['src/**', 'wrangler.toml', '.github/workflows/deploy.yml']
+  workflow_dispatch:
+
+concurrency: deploy
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Проверка секретов
+        id: secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          EMAKTAB_LOGIN: ${{ secrets.EMAKTAB_LOGIN }}
+          EMAKTAB_PASSWORD: ${{ secrets.EMAKTAB_PASSWORD }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          missing=""
+          for v in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID EMAKTAB_LOGIN EMAKTAB_PASSWORD BOT_TOKEN; do
+            [ -z "${!v}" ] && missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::warning::Деплой пропущен — не хватает секретов:$missing"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Создание бота в Cloudflare
+        if: steps.secrets.outputs.ready == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          wranglerVersion: "4.42.0"
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy
+
+      - name: Секреты и финальный деплой
+        id: deploy
+        if: steps.secrets.outputs.ready == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          wranglerVersion: "4.42.0"
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy
+          secrets: |
+            EMAKTAB_LOGIN
+            EMAKTAB_PASSWORD
+            BOT_TOKEN
+        env:
+          EMAKTAB_LOGIN: ${{ secrets.EMAKTAB_LOGIN }}
+          EMAKTAB_PASSWORD: ${{ secrets.EMAKTAB_PASSWORD }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+
+      - name: Подключение к Telegram
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          URL: ${{ steps.deploy.outputs.deployment-url }}
+          OUT: ${{ steps.deploy.outputs.command-output }}
+        run: |
+          if [ -z "$URL" ]; then
+            URL=$(printf '%s' "$OUT" | grep -oE 'https://[A-Za-z0-9.-]+\.workers\.dev' | head -1)
+          fi
+          if [ -z "$URL" ]; then echo "::error::Не нашёл адрес бота в выводе wrangler"; exit 1; fi
+          echo "Адрес бота: $URL"
+          sleep 5
+          RESULT=$(curl -sS --max-time 90 "$URL/setup")
+          echo "Результат: $RESULT"
+          echo "$RESULT" | grep -q '"webhook":true' || { echo "::error::Telegram не подключился"; exit 1; }

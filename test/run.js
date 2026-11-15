@@ -1,0 +1,178 @@
+// Локальная проверка бота на настоящих данных eMaktab (сохранённых разведчиком).
+// Поднимает поддельные eMaktab и Telegram и прогоняет основные сценарии.
+// Запуск: node test/run.js <папка_с_данными_разведчиков>
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { BotLogic } from '../src/logic.js';
+
+const DATA = process.argv[2] || '/home/claude';
+const PORT = 8777;
+const loginHtml = fs.readFileSync(path.join(DATA, 'scout/pages/01_login.html'), 'utf8');
+const marksHtml = fs.readFileSync(path.join(DATA, 'scout/pages/03_marks.html'), 'utf8');
+const diary = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/diary_long.json'), 'utf8'));
+
+const server = { sessions: new Set(), password: 'secret', calls: [], msgId: 100, mutate: null, logins: 0 };
+
+function cookies(req) {
+  return Object.fromEntries((req.headers.cookie || '').split(/;\s*/).filter(Boolean).map((c) => c.split('=')));
+}
+
+http.createServer((req, res) => {
+  const host = req.headers.host.split(':')[0];
+  const url = new URL(req.url, `http://${req.headers.host}`);
+  let body = '';
+  req.on('data', (c) => { body += c; });
+  req.on('end', () => {
+    const send = (code, data, type = 'text/html; charset=utf-8', extra = {}) => {
+      res.writeHead(code, { 'Content-Type': type, ...extra });
+      res.end(typeof data === 'string' ? data : JSON.stringify(data));
+    };
+    // ---- Telegram ----
+    if (url.pathname.startsWith('/bot')) {
+      const method = url.pathname.split('/').pop();
+      const payload = JSON.parse(body || '{}');
+      server.calls.push({ method, payload });
+      return send(200, { ok: true, result: { message_id: ++server.msgId } }, 'application/json');
+    }
+    // ---- login.emaktab ----
+    if (host === '127.0.0.1') {
+      if (req.method === 'GET') return send(200, loginHtml);
+      const form = new URLSearchParams(body);
+      if (form.get('password') !== server.password || !form.has('FingerprintId')) return send(200, loginHtml);
+      server.logins++;
+      const sid = `s${Math.random()}`;
+      server.sessions.add(sid);
+      return send(302, '', 'text/html', {
+        Location: 'http://localhost:8777/',
+        'Set-Cookie': [`Auth=${sid}; Domain=localhost; Path=/; HttpOnly`, 'tmp=1; Path=/; Max-Age=0'],
+      });
+    }
+    // ---- emaktab ----
+    const authed = server.sessions.has(cookies(req).Auth);
+    if (!authed) return send(302, '', 'text/html', { Location: 'http://127.0.0.1:8777/' });
+    if (url.pathname === '/') return send(302, '', 'text/html', { Location: '/userfeed' });
+    if (url.pathname === '/userfeed') return send(200, '<html>feed</html>');
+    if (url.pathname === '/marks') return send(200, marksHtml);
+    if (url.pathname === '/api/v2/marks/diary') {
+      if (req.headers['x-requested-with'] !== 'XMLHttpRequest') return send(400, 'no xhr');
+      const a = +url.searchParams.get('startDate'), b = +url.searchParams.get('finishDate');
+      let days = structuredClone(diary.days).filter((d) => +d.date >= a && +d.date < b);
+      if (server.mutate) days = server.mutate(days);
+      return send(200, { ...diary, days }, 'application/json; charset=utf-8');
+    }
+    send(404, 'not found');
+  });
+}).listen(PORT);
+
+class MemStorage {
+  constructor() { this.m = new Map(); }
+  async get(k) { return this.m.has(k) ? structuredClone(this.m.get(k)) : undefined; }
+  async put(k, v) { this.m.set(k, structuredClone(v)); }
+  async delete(k) { return this.m.delete(k); }
+  async list({ prefix = '' } = {}) {
+    return new Map([...this.m].filter(([k]) => k.startsWith(prefix)).sort());
+  }
+}
+
+const storage = new MemStorage();
+const bot = new BotLogic({
+  storage,
+  env: {
+    OWNER_ID: '42', BOT_TOKEN: 'TOKEN', TG_API: `http://localhost:${PORT}`,
+    EMAKTAB_LOGIN: 'user', EMAKTAB_PASSWORD: 'secret',
+    EMAKTAB_LOGIN_URL: `http://127.0.0.1:${PORT}/`, EMAKTAB_SITE: `http://localhost:${PORT}`,
+  },
+});
+
+let fails = 0;
+const check = (name, cond) => { console.log(`${cond ? '✅' : '❌'} ${name}`); if (!cond) fails++; };
+const take = () => { const c = server.calls.splice(0); return c; };
+const text = (c) => (c.payload.rich_message?.html || c.payload.text || '');
+const msg = (t) => ({ message: { chat: { id: 42 }, text: t } });
+const cb = (data) => ({ callback_query: { id: 'q', data, message: { message_id: 7, chat: { id: 42 } } } });
+const show = (c) => console.log('   ', c.map((x) => `${x.method}: ${text(x).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 160)}`).join('\n    '));
+
+await new Promise((r) => setTimeout(r, 200));
+
+let r = await bot.setup('https://example.workers.dev', 'sec');
+let c = take();
+check('setup: webhook + команды + первый снимок', r.webhook && r.commands && r.firstCheck === 'ok');
+check('setup: без лишних сообщений', !c.some((x) => x.method.startsWith('send')));
+check('setup: вход выполнен один раз', server.logins === 1);
+
+await bot.handleUpdate(msg('/start')); c = take();
+check('/start: приветствие с клавиатурой', c[0]?.payload.reply_markup?.keyboard?.length === 2);
+
+await bot.handleUpdate(msg('📅 Сегодня')); c = take(); show(c);
+check('Сегодня: rich-сообщение с таблицей', c[0]?.method === 'sendRichMessage' && /<table bordered>/.test(text(c[0])));
+
+await bot.handleUpdate(msg('18.11')); c = take(); show(c);
+check('18.11: среда, 7 уроков и домашка', /Среда, 18 ноября/.test(text(c[0])) && (text(c[0]).match(/<tr>/g) || []).length === 7 && /Домашка/.test(text(c[0])));
+check('18.11: время в формате 08:00', /08:00 – 08:45/.test(text(c[0])));
+
+await bot.handleUpdate(msg('11 февраля')); c = take(); show(c);
+check('11 февраля: расписания пока нет', /пока нет/.test(text(c[0])));
+
+await bot.handleUpdate(msg('8 декабря')); c = take(); show(c);
+check('8 декабря: праздник', /Праздник/.test(text(c[0])));
+
+await bot.handleUpdate(msg('вс')); c = take();
+check('вс: выходной', /выходной/.test(text(c[0])));
+
+await bot.handleUpdate(cb('d:2026-11-19')); c = take(); show(c);
+check('кнопка дня: редактирует сообщение', c[0]?.method === 'editMessageText' && /Четверг, 19 ноября/.test(text(c[0])));
+check('кнопка дня: ответ на нажатие', c.some((x) => x.method === 'answerCallbackQuery'));
+
+await bot.handleUpdate(msg('🗓 Неделя')); c = take(); show(c);
+check('Неделя: 6 дней', (text(c[0]).match(/<h3>/g) || []).length === 6);
+
+await bot.handleUpdate(msg('👤 Профиль')); c = take(); show(c);
+check('Профиль: имя и класс', /Elyorbek Choriyev/.test(text(c[0])) && /10-D/.test(text(c[0])));
+
+// изменение расписания: в среду 18.11 третий урок меняется на другой предмет
+const wed = String(Date.parse('2026-11-18T00:00:00Z') / 1000);
+server.mutate = (days) => days.map((d) => {
+  if (d.date === wed) for (const l of d.lessons) if (l.number === 3) l.subject = { id: '999', name: 'Химия' };
+  return d;
+});
+await bot.handleUpdate(msg('/check')); c = take(); show(c);
+check('изменение: сообщение «Расписание обновилось»', c.some((x) => /обновилось/.test(text(x)) && /Среда, 18 ноября/.test(text(x))));
+check('изменение: кнопка «Посмотреть старое»', c.some((x) => JSON.stringify(x.payload.reply_markup || {}).includes('old:2026-11-18')));
+
+await bot.handleUpdate(cb('old:2026-11-18')); c = take(); show(c);
+check('старое расписание: там Истор.Узб.', /Старое/.test(text(c[0])) && /Истор\.Узб\./.test(text(c[0])));
+
+await bot.handleUpdate(msg('/check')); c = take();
+check('повторная проверка: без изменений', c.length === 1 && /не изменилось/.test(text(c[0])));
+
+// сессия истекла → бот сам входит заново
+server.sessions.clear();
+const before = server.logins;
+await storage.put('week:2026-11-16', { ...(await storage.get('week:2026-11-16')), at: 0 });
+await bot.handleUpdate(msg('завтра')); c = take();
+check('истёкшая сессия: тихий повторный вход', server.logins === before + 1 && /Вторник, 17 ноября/.test(text(c[0])));
+
+// пароль больше не подходит → предупреждение + сохранённые данные
+server.sessions.clear();
+server.password = 'changed';
+await storage.put('week:2026-11-16', { ...(await storage.get('week:2026-11-16')), at: 0 });
+await bot.handleUpdate(msg('сегодня')); c = take(); show(c);
+check('вход не удался: предупреждение', c.some((x) => /Не могу войти/.test(text(x))));
+check('вход не удался: показано сохранённое', c.some((x) => /сохранённое/.test(text(x)) && /Понедельник, 16 ноября/.test(text(x))));
+const logins = server.logins;
+await bot.handleUpdate(msg('сегодня')); c = take();
+check('пауза после неудачи: не долбим сайт', server.logins === logins && !c.some((x) => /Не могу войти/.test(text(x))));
+
+server.password = 'secret';
+await bot.handleUpdate(msg('/retry')); c = take(); show(c);
+check('/retry: вход снова работает', c.length === 1 && c.some((x) => /Снова получилось|работает/.test(text(x))));
+
+await bot.handleUpdate({ message: { chat: { id: 999 }, text: '/start' } }); c = take();
+check('чужой человек: «личный бот»', /личный/.test(text(c[0])));
+
+await bot.handleUpdate(msg('привет')); c = take();
+check('непонятный текст: подсказка', /Не понял/.test(text(c[0])));
+
+console.log(fails ? `\n❌ Ошибок: ${fails}` : '\n✅ Все проверки прошли');
+process.exit(fails ? 1 : 0);

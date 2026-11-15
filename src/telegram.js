@@ -1,0 +1,37 @@
+import { legacyHtml } from './render.js';
+
+export class Telegram {
+  constructor(token, { api = 'https://api.telegram.org', fetchImpl } = {}) {
+    this.base = `${api}/bot${token}`;
+    this.fetch = fetchImpl || ((...a) => fetch(...a));
+  }
+
+  async call(method, payload = {}) {
+    const res = await this.fetch(`${this.base}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({ ok: false, description: `HTTP ${res.status}` }));
+    if (!data.ok) console.log(`telegram ${method}: ${data.description}`);
+    return data;
+  }
+
+  send(chatId, text, extra = {}) {
+    return this.call('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', ...extra });
+  }
+
+  async sendRich(chatId, html, extra = {}) {
+    const r = await this.call('sendRichMessage', { chat_id: chatId, rich_message: { html }, ...extra });
+    if (r.ok) return r;
+    return this.send(chatId, legacyHtml(html), extra);
+  }
+
+  async editRich(chatId, messageId, html, extra = {}) {
+    const r = await this.call('editMessageText', {
+      chat_id: chatId, message_id: messageId, rich_message: { html }, ...extra,
+    });
+    if (r.ok || /not modified/i.test(r.description || '')) return r;
+    return this.sendRich(chatId, html, extra);
+  }
+}
