@@ -1,0 +1,35 @@
+name: Разведчик
+
+on:
+  workflow_dispatch:
+
+jobs:
+  scout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Установка браузера
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Разведка
+        run: python scout.py
+        env:
+          EMAKTAB_LOGIN: ${{ secrets.EMAKTAB_LOGIN }}
+          EMAKTAB_PASSWORD: ${{ secrets.EMAKTAB_PASSWORD }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+
+      - name: Сохранить результат
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scout
+          path: out/
+          retention-days: 3
