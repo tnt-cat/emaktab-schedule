@@ -113,7 +113,8 @@ export function profileHtml(ctx, q, { periodName, today, lastCheck } = {}) {
   h += `<h3>📊 ${esc(periodName || 'Четверть')}</h3><table bordered>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
 
   const sum = (k) => q.subjects.reduce((a, s) => a + s[k], 0);
-  const abs = [['🤒 По болезни (Б)', sum('ill')], ['📝 По причине (П)', sum('reason')]];
+  const nb = (t) => t.replace(/ /g, '\u00a0'); // неразрывные пробелы, чтобы «(П)» не переносилось
+  const abs = [[nb('🤒 По болезни (Б)'), sum('ill')], [nb('📝 По причине (П)'), sum('reason')]];
   if (sum('other')) abs.push(['🚫 Без причины', sum('other')]);
   abs.push(['⏰ Опоздания', sum('late')]);
   h += `<h3>🏥 Пропуски</h3><table bordered>${abs.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
@@ -121,8 +122,9 @@ export function profileHtml(ctx, q, { periodName, today, lastCheck } = {}) {
   const name = (s) => esc(subjName(s.name)) + (s.half ? '*' : '');
   const few = q.subjects.filter((s) => s.simpleCount > 0 && s.simpleCount < 4);
   if (few.length) {
-    h += '<p>⚠️ <b>Нужно минимум 4 оценки для четвертной</b>, иначе баллы не выйдут:</p>'
-      + `<table>${few.map((s) => `<tr><td>→ ${name(s)}</td><td>ещё ${4 - s.simpleCount}</td></tr>`).join('')}</table>`;
+    h += `<details><summary>⚠️ Мало оценок (${few.length})</summary>`
+      + '<p>Нужно минимум 4 оценки для четвертной, иначе баллы не выйдут.</p>'
+      + `<table bordered>${few.map((s) => `<tr><td>${name(s)}</td><td>ещё ${4 - s.simpleCount}</td></tr>`).join('')}</table></details>`;
   }
   const list = q.subjects.map((s) => {
     const marks = s.marks.map(fmtMark).join(' ') || '—';

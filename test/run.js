@@ -139,8 +139,8 @@ check('Неделя: 6 дней', (text(c[0]).match(/<h3>/g) || []).length === 6
 await bot.handleUpdate(msg('👤 Профиль')); c = take(); show(c);
 check('Профиль: имя и класс', /Elyorbek Choriyev/.test(text(c[0])) && /10-D/.test(text(c[0])));
 check('Профиль: лучший/слабый по полугодовым', /Истор\.Узб\.\* — 56|Истор\.Узб\. — 56/.test(text(c[0])) && /Слабее всего<\/td><td>Рус\.яз — 27/.test(text(c[0])) && /До конца четверти/.test(text(c[0])));
-check('Профиль: «По причине (П)»', text(c[0]).includes('По причине (П)</td><td>0'));
-check('Профиль: нужно минимум 4 + список со стрелками', /Нужно минимум 4 оценки для четвертной/.test(text(c[0])) && text(c[0]).includes('→ Анг.яз</td><td>ещё 3') && text(c[0]).includes('→ Воспитание*</td><td>ещё 1'));
+check('Профиль: «По причине (П)» без переноса', text(c[0]).includes('По\u00a0причине\u00a0(П)</td><td>0'));
+check('Профиль: «Мало оценок» сворачивается', /<details><summary>⚠️ Мало оценок \(\d+\)<\/summary><p>Нужно минимум 4 оценки для четвертной/.test(text(c[0])) && text(c[0]).includes('<td>Анг.яз</td><td>ещё 3') && text(c[0]).includes('<td>Воспитание*</td><td>ещё 1'));
 check('Профиль: все 19 предметов в таблице, Информатика сокращена', (text(c[0]).match(/<tr><td>[^<]+<\/td><td>[^<]*<\/td><td>[^<]*<\/td><\/tr>/g) || []).length === 19 && text(c[0]).includes('<td>Информатика</td><td>4 10</td>'));
 check('Профиль: полугодовые с баллами сайта', text(c[0]).includes('<td>Рус.яз*</td><td>7 6 6 27/50</td><td>27</td>'));
 
@@ -257,6 +257,31 @@ check('чужой человек: «личный бот»', /личный/.test(
 
 await bot.handleUpdate(msg('привет')); c = take();
 check('непонятный текст: подсказка', /Не понял/.test(text(c[0])));
+
+// ---------- просто фото без команды ----------
+const photoMsg = (id, extra = {}) => ({ message: { chat: { id: 42 }, photo: [{ file_id: id }], ...extra } });
+await bot.handleUpdate(photoMsg('A1', { media_group_id: 'G1' })); c = take();
+const geo = kbOf(c[0]);
+check('Фото без команды: спрашивает предмет', /Получил фото/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data.startsWith('hj:')));
+await bot.handleUpdate(photoMsg('A2', { media_group_id: 'G1' })); c = take();
+check('Второе фото альбома: без лишних сообщений', c.length === 0);
+await bot.handleUpdate(photoMsg('X0')); c = take();
+check('Ещё фото не из альбома: «Добавил (3)»', /Добавил \(3\)/.test(text(c[0])));
+await bot.handleUpdate(cb(geo.find((b) => b.text === 'География').callback_data)); c = take();
+await bot.handleUpdate(cb(kbOf(c[0]).find((b) => b.text.startsWith('⭐')).callback_data)); c = take();
+check('После урока: просит название или «Без текста»', /Без текста|что это за задание/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data === 'hb'));
+c = await (async () => { await bot.handleUpdate(msg('контурная карта стр. 12')); return take(); })();
+check('Название → сложность', /сложность/.test(text(c[0])));
+for (const t of [kbOf(c[0])[0].callback_data]) { await bot.handleUpdate(cb(t)); c = take(); }
+await bot.handleUpdate(cb(kbOf(c[0])[0].callback_data)); take();
+const items = [...(await storage.list({ prefix: 'myhw:' })).values()].filter((h) => h.text === 'контурная карта стр. 12');
+check('Записано со всеми 3 фото', items.length === 1 && items[0].photos.join() === 'A1,A2,X0');
+await bot.handleUpdate(cb(`hi:m${items[0].id}:a:`)); take(); // «Готово»
+await bot.handleUpdate(photoMsg('C1', { caption: 'выучить формулы' })); take();
+await bot.handleUpdate(cb(`hj:${items[0].subjId}`)); c = take();
+await bot.handleUpdate(cb(kbOf(c[0]).find((b) => b.text.startsWith('⭐')).callback_data)); c = take();
+check('Фото с подписью: сразу записано', c.some((x) => /сложность/.test(text(x))) && [...(await storage.list({ prefix: 'myhw:' })).values()].some((h) => h.text === 'выучить формулы' && h.photos[0] === 'C1'));
+await bot.handleUpdate(cb('hc')); take();
 
 // ---------- интерфейс ----------
 await bot.handleUpdate(msg('/start')); c = take();

@@ -332,20 +332,34 @@ export class BotLogic {
     const { days } = await this.getWeek(mondayOf(date));
     const l = days[date]?.lessons.find((x) => x.n === Number(n));
     if (!l) return { text: 'Не нашёл этот урок 🤔', markup: null };
-    await this.s.put('state', { step: 'hw_text', date, n: l.n, subj: l.subj, subjId: l.subjId });
+    const prev = await this.s.get('state');
+    const lesson = { date, n: l.n, subj: l.subj, subjId: l.subjId };
+    if (prev?.step === 'hw_newphotos') {
+      // фото уже есть: если была подпись — сразу записываем, иначе спрашиваем название
+      if (prev.caption) {
+        await this.createOwnHw({ ...lesson, group: prev.group }, prev.caption, prev.photos);
+        return { text: `✍️ <b>${esc(subjName(l.subj))}</b>, ${shortHuman(date)} — 📷 ${prev.photos.length}` };
+      }
+      await this.s.put('state', { step: 'hw_text', ...lesson, photos: prev.photos, group: prev.group });
+      return {
+        text: `✍️ <b>${esc(subjName(l.subj))}</b>, ${shortHuman(date)} — 📷 ${prev.photos.length}\n\nНапиши, что это за задание, или нажми «Без текста».`,
+        markup: kb([[btn('📷 Без текста', 'hb'), btn('✖️ Отмена', 'hc')]]),
+      };
+    }
+    await this.s.put('state', { step: 'hw_text', ...lesson });
     return {
-      text: `✍️ <b>${esc(l.subj)}</b>, ${shortHuman(date)}\n\nНапиши задание одним сообщением. Можно сразу с фото (текст — в подписи).`,
+      text: `✍️ <b>${esc(subjName(l.subj))}</b>, ${shortHuman(date)}\n\nНапиши задание одним сообщением. Можно прислать фото — с подписью или без.`,
       markup: kb([[btn('✖️ Отмена', 'hc')]]),
     };
   }
 
-  async createOwnHw(state, text, photo) {
+  async createOwnHw(state, text, photos = []) {
     const id = Date.now().toString(36);
     await this.s.put(`myhw:${id}`, {
       id, subj: state.subj, subjId: state.subjId, date: state.date, n: state.n,
-      text, diff: 2, imp: 1, done: false, photos: photo ? [photo] : [], created: Date.now(),
+      text, diff: 2, imp: 1, done: false, photos, created: Date.now(),
     });
-    await this.s.put('state', { step: 'hw_diff', key: `m${id}` });
+    await this.s.put('state', { step: 'hw_diff', key: `m${id}`, group: state.group || null });
     await this.reply('Записал ✅\n\n<b>Какая сложность?</b>',
       kb([[1, 2, 3].map((v) => btn(`${DIFF[v]} ${DIFF_NAME[v]}`, `nf:m${id}:${v}`))]));
   }
@@ -525,9 +539,28 @@ export class BotLogic {
 
   async onPhoto(m) {
     const photo = m.photo.at(-1).file_id;
-    const state = await this.s.get('state');
+    const caption = (m.caption || '').trim();
+    const group = m.media_group_id || null;
+    let state = await this.s.get('state');
+    // ожидание «ещё фото» к готовому заданию живёт 10 минут, потом фото — это новая домашка
+    if (state?.step === 'hw_photo' && state.at && Date.now() - state.at > 10 * 60 * 1000) state = null;
+    const sameAlbum = group && state?.group === group;
+
+    // остальные фото того же альбома — к уже начатой записи
+    if (sameAlbum && ['hw_diff', 'hw_imp'].includes(state.step)) {
+      const it = await this.getHwItem(state.key);
+      if (it) await this.updateHw(state.key, { photos: [...(it.photos || []), photo] });
+      return;
+    }
+    if (state?.step === 'hw_newphotos' && (!group || sameAlbum)) {
+      await this.s.put('state', { ...state, photos: [...state.photos, photo], caption: state.caption || caption });
+      if (!group) await this.reply(`📷 Добавил (${state.photos.length + 1}). Выбери предмет выше.`);
+      return;
+    }
     if (state?.step === 'hw_text') {
-      await this.createOwnHw(state, (m.caption || '').trim() || '📷 (задание на фото)', photo);
+      const photos = [...(state.photos || []), photo];
+      if (sameAlbum) { await this.s.put('state', { ...state, photos }); return; }
+      await this.createOwnHw({ ...state, group }, caption || '📷 Задание на фото', photos);
       return;
     }
     if (state?.step === 'hw_photo') {
@@ -535,12 +568,18 @@ export class BotLogic {
       if (it) {
         const photos = [...(it.photos || []), photo];
         await this.updateHw(state.key, { photos });
-        await this.reply(`📷 Фото добавлено (${photos.length}). Пришли ещё или нажми «Готово».`,
-          kb([[btn('✅ Готово', `hi:${state.key}:a:`)]]));
+        if (!sameAlbum) {
+          await this.s.put('state', { ...state, group, at: Date.now() });
+          await this.reply(`📷 Фото добавлено (${photos.length}). Пришли ещё или нажми «Готово».`,
+            kb([[btn('✅ Готово', `hi:${state.key}:a:`)]]));
+        }
       }
       return;
     }
-    await this.reply('Чтобы прикрепить фото к домашке, открой задание (📖 Домашка) и нажми «📎 Добавить фото».');
+    // просто прислали фото — начинаем новую домашку
+    await this.s.put('state', { step: 'hw_newphotos', photos: [photo], caption, group });
+    const s = await this.addHwStart('');
+    await this.reply(`📷 Получил фото. ${s.text.replace('✍️ ', '')}`, s.markup);
   }
 
   async onText(text) {
@@ -548,7 +587,11 @@ export class BotLogic {
     const isMenu = text.startsWith('/') || Object.values(BTN).includes(text);
     const state = await this.s.get('state');
     if (state && isMenu) await this.s.delete('state');
-    if (state?.step === 'hw_text' && !isMenu) return this.createOwnHw(state, text);
+    if (state?.step === 'hw_text' && !isMenu) return this.createOwnHw(state, text, state.photos || []);
+    if (state?.step === 'hw_newphotos' && !isMenu) {
+      await this.s.put('state', { ...state, caption: text });
+      return void await this.reply('Записал текст. Теперь выбери предмет выше 👆');
+    }
     if (state && !isMenu && /^(pj|dp|rm)_/.test(state.step) && await this.onTaskText(state, text)) return;
 
     const today = todayISO();
@@ -647,7 +690,7 @@ export class BotLogic {
         break;
       }
       case 'ha':
-        await this.s.put('state', { step: 'hw_photo', key: a });
+        await this.s.put('state', { step: 'hw_photo', key: a, at: Date.now() });
         await this.reply('📎 Пришли фото (можно несколько).', kb([[btn('✖️ Отмена', 'hc')]]));
         break;
       case 'hx': {
@@ -667,6 +710,14 @@ export class BotLogic {
       }
       case 'hj': { const s = await this.addHwPickLesson(a); await editText(s.text, s.markup); break; }
       case 'hw': { const s = await this.addHwAskText(a, b); await editText(s.text, s.markup); break; }
+      case 'hb': {
+        const st = await this.s.get('state');
+        if (st?.step === 'hw_text') {
+          await editText(`✍️ <b>${esc(subjName(st.subj))}</b>, ${shortHuman(st.date)} — 📷 ${(st.photos || []).length}`);
+          await this.createOwnHw(st, '📷 Задание на фото', st.photos || []);
+        }
+        break;
+      }
       case 'hc':
         await this.s.delete('state');
         await editText('✖️ Отменено');
@@ -678,7 +729,7 @@ export class BotLogic {
         break;
       case 'ni':
         await this.updateHw(a, { imp: Number(b) });
-        await this.s.put('state', { step: 'hw_photo', key: a });
+        await this.s.put('state', { step: 'hw_photo', key: a, at: Date.now() });
         await editText(`Важность: ${IMP[b]}\n\n📎 Прикрепить фото? Пришли его или нажми «Готово».`,
           kb([[btn('✅ Готово', `hi:${a}:a:`)]]));
         break;
