@@ -225,7 +225,7 @@ export function compactQuarter(json) {
         const v = Number(String(mk.score ?? mk.value).replace(',', '.'));
         if (Number.isNaN(v)) continue;
         marks.push({
-          v, test, max: test ? Number(w.maxMarkValue) || null : 10,
+          id: String(mk.id || ''), v, test, max: test ? Number(w.maxMarkValue) || null : 10,
           work: w.name || '', date: w.date ? isoFromUnix(+w.date) : null,
         });
       }
@@ -241,6 +241,9 @@ export function compactQuarter(json) {
       id: String(s.id),
       name: s.name,
       half: rec.finalRecommendedMarkJournalValue === '<100', // предмет оценивается за полугодие
+      mark5: rec.finalRecommendedMark ?? null,
+      finalMark: s.finalWorks?.[0]?.marks?.[0]?.value ?? null,
+      absences: log.map((e) => ({ v: e.value, date: e.date ? isoFromUnix(+e.date) : null })),
       siteScore: Number.isFinite(site) ? site : null,
       marks,
       simpleCount: simple.length,

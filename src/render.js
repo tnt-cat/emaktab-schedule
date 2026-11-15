@@ -25,7 +25,7 @@ export function hwLine(it, { withDate = false } = {}) {
   const head = `${DIFF[it.diff] || ''}${IMP[it.imp] || ''}`;
   const date = withDate ? ` <i>(${shortHuman(it.date)})</i>` : '';
   const text = it.done ? `<s>${esc(it.text)}</s> ✅` : esc(it.text);
-  const tags = `${it.own ? ' ✍️' : ''}${it.photos?.length ? ' 📷' : ''}`;
+  const tags = `${it.own ? '' : ' 🏫'}${it.photos?.length ? ' 📷' : ''}`;
   return `${head} <b>${esc(subjName(it.subj))}</b>${date}: ${text}${tags}`;
 }
 
@@ -46,13 +46,20 @@ export function emptyText(status) {
   }[status] || '🤷 Нет данных';
 }
 
-export function dayHtml(iso, { status, day }, { banner, note, homework } = {}) {
+export function dopsBlock(dops) {
+  if (!dops?.length) return '';
+  return '<h3>🎓 Допы</h3><table bordered>' + dops.map((d) => `<tr><td>${esc(d.name)}</td><td>${d.start} – ${d.end}</td>`
+    + `<td>${d.task ? esc(d.task) + (d.taskDone ? ' ✅' : '') : '—'}</td></tr>`).join('') + '</table>';
+}
+
+export function dayHtml(iso, { status, day }, { banner, note, homework, dops } = {}) {
   let h = '';
   if (banner) h += `<p>${banner}</p>`;
   h += `<h2>📅 ${humanDate(iso)}</h2>`;
   if (status === 'ok') h += lessonsTable(day.lessons);
   else h += `<p>${emptyText(status)}</p>`;
   h += homeworkBlock(homework);
+  h += dopsBlock(dops);
   if (note) h += `<p><i>${note}</i></p>`;
   return h;
 }
@@ -133,7 +140,7 @@ export function hwListHtml(items, { title, empty }) {
   if (!items.length) return h + `<p>${empty}</p>`;
   const rows = items.map((it, i) => {
     const text = it.done ? `<s>${esc(it.text)}</s> ✅` : esc(it.text);
-    const tags = `${it.own ? ' ✍️' : ''}${it.photos?.length ? ' 📷' : ''}`;
+    const tags = `${it.own ? '' : ' 🏫'}${it.photos?.length ? ' 📷' : ''}`;
     return `<tr><td>${i + 1}</td><td>${DIFF[it.diff] || ''}${IMP[it.imp] || ''}</td>`
       + `<td><b>${esc(subjName(it.subj))}</b> <i>${WD_SHORT_LOWER[weekday(it.date)]} ${ddmm(it.date)}</i></td><td>${text}${tags}</td></tr>`;
   });
@@ -146,7 +153,7 @@ export function hwItemHtml(it) {
     ['Урок', `${shortHuman(it.date)}${it.n ? `, ${it.n}-й урок` : ''}`],
     ['Сложность', `${DIFF[it.diff]} ${DIFF_NAME[it.diff]}`],
     ['Важность', IMP[it.imp]],
-    ['Откуда', it.own ? '✍️ записал сам' : '🏫 с сайта'],
+    ['Откуда', it.own ? 'записал сам' : '🏫 с сайта'],
     ['Статус', it.done ? '✅ сделано' : '⏳ не сделано'],
   ];
   if (it.photos?.length) rows.push(['Фото', `📷 ${it.photos.length}`]);

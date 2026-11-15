@@ -12,8 +12,9 @@ async function webhookSecret(env) {
 export class Bot extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.logic = new BotLogic({ storage: ctx.storage, env });
+    this.logic = new BotLogic({ storage: ctx.storage, env, scheduler: (t) => ctx.storage.setAlarm(t) });
   }
+  alarm() { return this.logic.onAlarm(); }
   update(u) { return this.logic.handleUpdate(u); }
   cron() { return this.logic.cron(); }
   setup(origin, secret) { return this.logic.setup(origin, secret); }

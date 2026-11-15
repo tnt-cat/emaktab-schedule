@@ -1,12 +1,14 @@
 // Логика бота: команды, кнопки, расписание, домашка, профиль, проверка изменений.
 import { Emaktab, NeedLogin, compactDiary, compactQuarter } from './emaktab.js';
 import { Telegram } from './telegram.js';
+import { taskMethods } from './tasks.js';
+import { gradeMethods } from './grades.js';
 import {
   dayHtml, weekHtml, profileHtml, hwListHtml, hwItemHtml, esc, subjName, DIFF, DIFF_NAME, IMP,
 } from './render.js';
 import {
   todayISO, localHM, addDays, weekday, mondayOf, unixMidnight, parseDateQuery,
-  stepSchoolDay, ddmm, shortHuman, WD_SHORT,
+  stepSchoolDay, ddmm, shortHuman, WD_SHORT, WEEKDAYS,
 } from './time.js';
 
 const HOUR = 3600 * 1000;
@@ -19,9 +21,9 @@ const BTN = {
 };
 const MAIN_KEYBOARD = {
   keyboard: [
-    [{ text: BTN.today }, { text: BTN.tomorrow }],
-    [{ text: BTN.week }, { text: BTN.hw }],
-    [{ text: BTN.profile }, { text: BTN.settings }],
+    [{ text: BTN.today }, { text: BTN.week }],
+    [{ text: BTN.profile }],
+    [{ text: BTN.hw }, { text: BTN.settings }],
   ],
   resize_keyboard: true,
   is_persistent: true,
@@ -34,9 +36,11 @@ const HELP = [
   '<code>завтра</code>, <code>пятница</code>, <code>11.02</code>, <code>11 февраля</code>',
   '',
   '📖 Домашка — список заданий по важности, фильтр по сложности, своя запись с фото.',
-  '⚙️ Настройки — у каких предметов показывать домашку с сайта.',
+  '👤 Профиль — четверть, пропуски, все оценки и итог за год.',
+  '⚙️ Настройки — домашка с сайта по предметам, проекты, допы, напоминания.',
   '',
-  '🔄 В 00:00, 06:00, 12:00 и 18:00 проверяю eMaktab и сообщаю, если расписание поменялось.',
+  '🔔 Через час после уроков (без уроков — в 14:00) присылаю одну сводку напоминаний.',
+  '🔄 В 00:00, 06:00, 12:00 и 18:00 проверяю eMaktab: изменения расписания и новые оценки.',
   '',
   '/check — проверить прямо сейчас',
   '/retry — снова попробовать войти в eMaktab',
@@ -48,8 +52,9 @@ const btn = (text, data) => ({ text, callback_data: data });
 export class AuthBlocked extends Error {}
 
 export class BotLogic {
-  constructor({ storage, env, fetchImpl }) {
+  constructor({ storage, env, fetchImpl, scheduler }) {
     this.s = storage;
+    this.scheduler = scheduler;
     this.env = env;
     this.owner = String(env.OWNER_ID);
     this.tg = new Telegram(env.BOT_TOKEN, { api: env.TG_API, fetchImpl });
@@ -160,35 +165,8 @@ export class BotLogic {
     return compactQuarter(json);
   }
 
-  // Текущая четверть. У полугодовых предметов добавляем оценки первой четверти полугодия.
   async quarter() {
-    const cached = await this.s.get('quarter');
-    if (cached && Date.now() - cached.at < WEEK_FRESH) return cached.q;
-    const ctx = await this.context();
-    const periods = ctx.periods || [];
-    const period = periods.find((p) => p.isDefault);
-    try {
-      const q = await this.fetchQuarter(ctx, period?.id || '');
-      const pair = period && period.number % 2 === 1 ? periods.find((p) => p.number === period.number - 1) : null;
-      if (pair && q.subjects.some((s) => s.half)) {
-        const prev = await this.fetchQuarter(ctx, pair.id);
-        for (const s of q.subjects) {
-          const p = prev.subjects.find((x) => x.id === s.id);
-          if (!s.half || !p) continue;
-          s.marks = [...p.marks, ...s.marks];
-          s.simpleCount += p.simpleCount;
-          s.testSum += p.testSum;
-          const simple = s.marks.filter((m) => !m.test).map((m) => m.v);
-          s.avg = simple.length ? simple.reduce((a, b) => a + b, 0) / simple.length : null;
-          s.score = Math.round((simple.length >= 4 ? s.avg : 0) + s.testSum);
-        }
-      }
-      await this.s.put('quarter', { at: Date.now(), q });
-      return q;
-    } catch (e) {
-      if (cached && (e instanceof AuthBlocked || e instanceof NeedLogin)) return cached.q;
-      throw e;
-    }
+    return this.quarterByNumber(await this.currentNumber());
   }
 
   async dayStatus(iso, weekDays) {
@@ -379,12 +357,12 @@ export class BotLogic {
     const rows = [];
     if (withOld) rows.push([btn('🕓 Посмотреть старое', `old:${iso}`)]);
     rows.push([
-      btn(`◀ ${WD_SHORT[weekday(prev)]} ${ddmm(prev)}`, `d:${prev}`),
+      btn(`◀ ${WEEKDAYS[weekday(prev)]}`, `d:${prev}`),
       btn('Сегодня', `d:${todayISO()}`),
-      btn(`${WD_SHORT[weekday(next)]} ${ddmm(next)} ▶`, `d:${next}`),
+      btn(`${WEEKDAYS[weekday(next)]} ▶`, `d:${next}`),
     ]);
     rows.push([btn('📖 Домашка дня', `hl:a:${iso}`), btn('➕ Записать', `hn:${iso}`)]);
-    rows.push([btn('🗓 Вся неделя', `w:${mondayOf(iso)}`)]);
+    rows.push([btn('🗓 Вся неделя', `w:${mondayOf(iso)}`), btn('📊 Отчёт', `rp:${iso}`)]);
     return kb(rows);
   }
 
@@ -411,7 +389,8 @@ export class BotLogic {
       .sort((a, b) => (a.done - b.done) || (a.n - b.n));
     await this.indexHw(homework);
     const note = stale ? '⚠️ eMaktab сейчас недоступен — показываю сохранённое' : undefined;
-    return { html: dayHtml(iso, st, { note, homework, banner: opts.banner }), markup: this.dayKeyboard(iso, opts) };
+    const dops = await this.dopsForDay(iso);
+    return { html: dayHtml(iso, st, { note, homework, dops, banner: opts.banner }), markup: this.dayKeyboard(iso, opts) };
   }
 
   async weekScreen(monday) {
@@ -442,6 +421,7 @@ export class BotLogic {
     for (let i = 0; i < subj.length; i += 2) {
       rows.push(subj.slice(i, i + 2).map(([id, name]) => btn(`${off.has(id) ? '❌' : '✅'} ${subjName(name)}`, `st:${id}`)));
     }
+    rows.push([btn('◀ Настройки', 'sm:')]);
     const text = '⚙️ <b>Домашка с сайта</b>\n\nНажми на предмет, чтобы включить ✅ или выключить ❌ его домашку из eMaktab. '
       + 'Твоя собственная домашка ✍️ показывается всегда.';
     return { text, markup: kb(rows) };
@@ -473,6 +453,11 @@ export class BotLogic {
     }
     await this.cleanup(today);
     await this.s.put('lastCheck', `${ddmm(today)} в ${localHM()}`);
+    try {
+      await this.checkGrades({ notify });
+    } catch (e) {
+      if (!(e instanceof AuthBlocked)) console.log('grades error', e.stack || e);
+    }
     return changed;
   }
 
@@ -492,6 +477,8 @@ export class BotLogic {
       if (ref.date < monthAgo) { delete index[id]; await this.s.delete(`hwmeta:${id}`); dirty = true; }
     }
     if (dirty) await this.s.put('hwindex', index);
+    for (const [key, p] of await this.s.list({ prefix: 'proj:' })) if (p.deadline < monthAgo) await this.s.delete(key);
+    for (const [key, r] of await this.s.list({ prefix: 'rem:' })) if (r.date < monthAgo) await this.s.delete(key);
   }
 
   async cron() {
@@ -500,6 +487,7 @@ export class BotLogic {
     } catch (e) {
       if (!(e instanceof AuthBlocked)) console.log('cron error', e.stack || e);
     }
+    await this.onAlarm();
   }
 
   // ======================= Telegram =======================
@@ -561,6 +549,7 @@ export class BotLogic {
     const state = await this.s.get('state');
     if (state && isMenu) await this.s.delete('state');
     if (state?.step === 'hw_text' && !isMenu) return this.createOwnHw(state, text);
+    if (state && !isMenu && /^(pj|dp|rm)_/.test(state.step) && await this.onTaskText(state, text)) return;
 
     const today = todayISO();
     const rich = (html, markup) => this.tg.sendRich(this.owner, html, markup ? { reply_markup: markup } : {});
@@ -576,11 +565,18 @@ export class BotLogic {
       const s = await this.hwListScreen();
       return void await rich(s.html, s.markup);
     }
-    if (cmd === '/profile' || text === BTN.profile) return void await rich(await this.profileScreen());
+    if (cmd === '/profile' || text === BTN.profile) {
+      return void await rich(await this.profileScreen(), kb([[btn('📝 Оценки', 'gl:'), btn('📅 Итог за год', 'gy')]]));
+    }
+    if (cmd === '/grades') {
+      const s = await this.gradesList('');
+      return void await rich(s.html, s.markup);
+    }
     if (cmd === '/settings' || text === BTN.settings) {
-      const s = await this.settingsScreen();
+      const s = this.settingsMenu();
       return void await this.reply(s.text, s.markup);
     }
+    if (cmd === '/digest') return void await this.sendDigest();
     if (cmd === '/check') {
       const n = await this.check();
       return void await this.reply(n ? `Проверил: изменений — ${n} (сообщения выше).` : '✅ Проверил: расписание не изменилось.');
@@ -696,7 +692,10 @@ export class BotLogic {
         await editText(s.text, s.markup);
         break;
       }
-      default: break;
+      default: {
+        const r = (await this.onTaskCallback(kind, a, b, msgId)) || (await this.onGradeCallback(kind, a, b, msgId));
+        if (typeof r === 'string') toast = r;
+      }
     }
     await this.tg.call('answerCallbackQuery', { callback_query_id: q.id, ...(toast ? { text: toast } : {}) });
   }
@@ -717,6 +716,8 @@ export class BotLogic {
         { command: 'week', description: 'Расписание на неделю' },
         { command: 'homework', description: 'Домашка' },
         { command: 'profile', description: 'Профиль' },
+        { command: 'grades', description: 'Оценки' },
+        { command: 'digest', description: 'Сводка напоминаний сейчас' },
         { command: 'settings', description: 'Настройки' },
         { command: 'check', description: 'Проверить изменения сейчас' },
         { command: 'retry', description: 'Снова войти в eMaktab' },
@@ -726,9 +727,18 @@ export class BotLogic {
     let first = 'skipped';
     try {
       if (!(await this.s.get('lastCheck'))) { await this.check({ notify: false }); first = 'ok'; }
+      if (!(await this.s.get('seenMarks'))) await this.checkGrades({ notify: false });
     } catch (e) {
       first = String(e.message || e);
     }
-    return { webhook: hook.ok, commands: cmds.ok, firstCheck: first };
+    let digest = null;
+    try {
+      digest = new Date(await this.scheduleDigest()).toISOString();
+    } catch (e) {
+      digest = String(e.message || e);
+    }
+    return { webhook: hook.ok, commands: cmds.ok, firstCheck: first, digest };
   }
 }
+
+Object.assign(BotLogic.prototype, taskMethods, gradeMethods);

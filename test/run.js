@@ -65,7 +65,8 @@ http.createServer((req, res) => {
       return send(200, { ...diary, days }, 'application/json; charset=utf-8');
     }
     if (url.pathname.startsWith('/api/v2/marks/school/')) {
-      return send(200, url.searchParams.get('periodId') === quarter1.periodId ? quarter1 : quarter2, 'application/json');
+      const q = url.searchParams.get('periodId') === quarter1.periodId ? quarter1 : quarter2;
+      return send(200, server.mutateQ ? server.mutateQ(structuredClone(q)) : q, 'application/json');
     }
     send(404, 'not found');
   });
@@ -82,8 +83,10 @@ class MemStorage {
 }
 
 const storage = new MemStorage();
+let alarmAt = null;
 const bot = new BotLogic({
   storage,
+  scheduler: (t) => { alarmAt = t; },
   env: {
     OWNER_ID: '42', BOT_TOKEN: 'TOKEN', TG_API: `http://localhost:${PORT}`,
     EMAKTAB_LOGIN: 'user', EMAKTAB_PASSWORD: 'secret',
@@ -163,6 +166,8 @@ check('Отметка «сделано»', /✅ сделано/.test(text(c[0]))
 
 // настройки: выключаем домашку по алгебре
 await bot.handleUpdate(msg('⚙️ Настройки')); c = take();
+check('Настройки: сначала меню, а не все предметы', kbOf(c[0]).some((b) => b.callback_data === 'sm:hw') && kbOf(c[0]).some((b) => b.callback_data === 'sm:pj') && kbOf(c[0]).some((b) => b.callback_data === 'sm:dp'));
+await bot.handleUpdate(cb('sm:hw')); c = take();
 const alg = kbOf(c[0]).find((b) => / Алгебра$/.test(b.text));
 check('Настройки: предметы с переключателями', alg && alg.text.startsWith('✅'));
 await bot.handleUpdate(cb(alg.callback_data)); c = take();
@@ -191,7 +196,7 @@ await bot.handleUpdate({ message: { chat: { id: 42 }, photo: [{ file_id: 'small'
 check('Запись: фото добавлено', /Фото добавлено \(1\)/.test(text(c[0])));
 const lessonDate = lesson.callback_data.split(':')[1];
 await bot.handleUpdate(msg(lessonDate.split('-').reverse().slice(0, 2).join('.'))); c = take(); show(c);
-check('Своя домашка видна в дне с ✍️ и 📷', /стр\. 80 № 5, 7, 9 ✍️ 📷/.test(text(c[0])));
+check('Своя домашка видна в дне с 📷 (без подписи)', /стр\. 80 № 5, 7, 9 📷/.test(text(c[0])));
 await bot.handleUpdate(msg('📖 Домашка')); c = take();
 const mine = kbOf(c[0]).find((b) => b.callback_data.startsWith('hi:m'));
 await bot.handleUpdate(cb(mine.callback_data)); c = take();
@@ -207,7 +212,7 @@ await bot.handleUpdate(cb(chem.callback_data)); c = take();
 await bot.handleUpdate({ message: { chat: { id: 42 }, photo: [{ file_id: 'P1' }], caption: 'конспект §12' } }); c = take();
 check('Фото с подписью = задание', /сложность/.test(text(c[0])));
 await bot.handleUpdate(msg('19.11')); c = take();
-check('Задание с подписью видно в дне', /конспект §12 ✍️ 📷/.test(text(c[0])));
+check('Задание с подписью видно в дне', /конспект §12 📷/.test(text(c[0])));
 
 // изменение расписания: в среду 18.11 третий урок меняется на другой предмет
 const wed = String(Date.parse('2026-11-18T00:00:00Z') / 1000);
@@ -252,6 +257,93 @@ check('чужой человек: «личный бот»', /личный/.test(
 
 await bot.handleUpdate(msg('привет')); c = take();
 check('непонятный текст: подсказка', /Не понял/.test(text(c[0])));
+
+// ---------- интерфейс ----------
+await bot.handleUpdate(msg('/start')); c = take();
+const keys = c[0].payload.reply_markup.keyboard.map((r) => r.map((b) => b.text).join('|'));
+check('Клавиатура: Сегодня|Неделя / Профиль / Домашка|Настройки', keys.join(' / ') === '📅 Сегодня|🗓 Неделя / 👤 Профиль / 📖 Домашка|⚙️ Настройки');
+await bot.handleUpdate(msg('сегодня')); c = take();
+check('Кнопки дней: полное название без даты', kbOf(c[0]).some((b) => b.text === '◀ Суббота') && kbOf(c[0]).some((b) => b.text === 'Вторник ▶'));
+check('Домашка с сайта подписана 🏫', /🏫/.test(text(c[0])));
+
+// ---------- этап 3: проекты ----------
+const ans = async (t) => { await bot.handleUpdate(msg(t)); return take(); };
+await bot.handleUpdate(cb('pn')); take();
+await ans('Книга «Капитанская дочка»');
+await bot.handleUpdate(cb('pk:count')); take();
+c = await ans('235 стр.');
+check('Проект: спрашивает срок', /До какого числа/.test(text(c[0])));
+c = await ans('25.11');
+const pd = kbOf(c[0]).find((b) => b.callback_data.startsWith('pd:'));
+check('Проект: предлагает план в день (235 за 10 дн. → 24)', pd?.callback_data === 'pd:24');
+await bot.handleUpdate(cb('pd:50')); c = take(); show(c);
+check('Проект создан с планом 50', /Проект создан/.test(text(c[0])) && /50 стр\./.test(text(c[0])));
+const projAdd = kbOf(c[0]).find((b) => b.text === '+50');
+await bot.handleUpdate(cb(projAdd.callback_data)); c = take();
+check('Проект: +50 → 50 из 235', /50 из 235/.test(text(c[0])) && /▓▓/.test(text(c[0])));
+
+await bot.handleUpdate(cb('pn')); take();
+await ans('Конспекты по истории');
+await bot.handleUpdate(cb('pk:list')); take();
+await ans('2.4, 2.5, 8 параграф');
+c = await ans('пятница');
+check('Проект-список создан', /Проект создан/.test(text(c[0])) && kbOf(c[0]).filter((b) => b.callback_data.startsWith('pt:')).length === 3);
+await bot.handleUpdate(cb(kbOf(c[0]).find((b) => b.callback_data.startsWith('pt:')).callback_data)); c = take();
+check('Проект-список: пункт отмечен', /<s>2\.4<\/s> ✅/.test(text(c[0])));
+
+// ---------- этап 3: допы ----------
+await bot.handleUpdate(cb('dn')); take();
+await ans('Математика');
+for (const d of ['dw:1', 'dw:3', 'dw:ok']) { await bot.handleUpdate(cb(d)); take(); }
+c = await ans('17:00-18:30');
+check('Допы созданы (вт, чт 17:00)', /Допы добавлены/.test(text(c[0])) && /Вторник, Четверг/.test(text(c[0])));
+c = await ans('вторник');
+check('Допы видны в расписании вторника', /🎓 Допы/.test(text(c[0])) && /Математика<\/td><td>17:00 – 18:30/.test(text(c[0])));
+
+// ---------- этап 3: напоминание, сводка, отчёт ----------
+await bot.handleUpdate(cb('rn')); take();
+await ans('Купить тетрадь');
+c = await ans('16.11');
+check('Напоминание сохранено', /Напомню/.test(text(c[0])));
+c = await ans('/digest'); show(c);
+const dg = text(c[0]);
+check('Сводка: одно сообщение со всеми разделами', c.length === 1 && /📖 Домашка/.test(dg) && /📂 Проекты/.test(dg) && /🎓 Допы/.test(dg) && /Купить тетрадь/.test(dg));
+check('Сводка: домашка с сайта подписана, пропущенное за сегодня', /🏫/.test(dg) && /❌ Пропустил/.test(dg));
+const dgBtn = kbOf(c[0]).find((b) => b.callback_data.startsWith('dg:rm|'));
+await bot.handleUpdate(cb(dgBtn.callback_data)); c = take();
+check('Сводка: отметка «сделано» убирает пункт', !/Купить тетрадь/.test(text(c[0])));
+await bot.handleUpdate(cb('rp:2026-11-16')); c = take(); show(c);
+check('Отчёт за день', /📊 Отчёт/.test(text(c[0])) && /❌|✅/.test(text(c[0])));
+check('Время сводки: через час после уроков (пн → 13:20)', await bot.digestTime('2026-11-16') === '13:20');
+check('Время сводки: воскресенье → 14:00', await bot.digestTime('2026-11-22') === '14:00');
+await storage.delete('digestSent');
+await bot.scheduleDigest(); take();
+check('Будильник сводки поставлен', typeof alarmAt === 'number' && alarmAt > Date.now() - 86400000);
+
+// ---------- этап 4: оценки ----------
+await storage.delete('seenMarks');
+await bot.checkGrades({ notify: true }); c = take();
+check('Оценки: первый запуск без уведомлений', c.length === 0);
+server.mutateQ = (q) => {
+  const chem = q.subjects.find((x) => x.name === 'Химия');
+  if (chem && q.periodId === quarter2.periodId) chem.works.push({ date: '1794787200', name: 'СОР', maxMarkValue: '25', type: {}, marks: [{ id: 'NEW1', value: '21', score: null, type: 'VariableUpperBoundary' }] });
+  return q;
+};
+await bot.checkGrades({ notify: true }); c = take(); show(c);
+check('Новая оценка: уведомление', /Новая оценка/.test(text(c[0])) && /Химия/.test(text(c[0])) && /21\/25/.test(text(c[0])));
+await bot.checkGrades({ notify: true }); c = take();
+check('Повторно не уведомляет', c.length === 0);
+await bot.handleUpdate(msg('👤 Профиль')); c = take();
+check('Профиль: кнопки «Оценки» и «Итог»', kbOf(c[0]).some((b) => b.callback_data === 'gl:') && kbOf(c[0]).some((b) => b.callback_data === 'gy'));
+await bot.handleUpdate(cb('gl:')); c = take();
+const chemBtn = kbOf(c[0]).find((b) => b.text.startsWith('Химия'));
+check('Оценки: список предметов и вкладки четвертей', !!chemBtn && kbOf(c[0]).some((b) => b.callback_data === 'gl:0'));
+await bot.handleUpdate(cb(chemBtn.callback_data)); c = take(); show(c);
+check('Экран предмета: оценки с датами и прогноз', /21\/25/.test(text(c[0])) && /🔮/.test(text(c[0])));
+await bot.handleUpdate(cb(`gs:${chemBtn.callback_data.split(':')[1]}:0`)); c = take(); show(c);
+check('1 четверть: Химия 76 → «4»', /Баллы<\/td><td>76/.test(text(c[0])) && /«4»/.test(text(c[0])) && /До «5» \(86\) не хватает 10/.test(text(c[0])));
+await bot.handleUpdate(cb('gy')); c = take(); show(c);
+check('Итог за год: Алгебра 60 (3) в 1 четверти', /<td>Алгебра<\/td><td>60 <b>\(3\)<\/b><\/td>/.test(text(c[0])));
 
 console.log(fails ? `\n❌ Ошибок: ${fails}` : '\n✅ Все проверки прошли');
 process.exit(fails ? 1 : 0);
