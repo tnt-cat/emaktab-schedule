@@ -1,5 +1,6 @@
 // Этап 3: проекты (большие задачи), допы, напоминания, ежедневная сводка и отчёт за день.
 import { esc, subjName, DIFF, IMP } from './render.js';
+import { emojiLabels, setEmojiMap } from './emoji.js';
 import {
   todayISO, addDays, weekday, mondayOf, parseDateQuery, shortHuman, humanDate, ddmm, WEEKDAYS, WD_SHORT,
 } from './time.js';
@@ -50,15 +51,43 @@ export const taskMethods = {
 
   // ======================= настройки =======================
 
-  settingsMenu() {
+  async settingsMenu() {
+    const st = await this.settings();
+    const on = st.emoji !== false;
     return {
       text: '⚙️ <b>Настройки</b>',
       markup: kb([
         [btn('📖 Домашка с сайта по предметам', 'sm:hw')],
         [btn('📂 Проекты', 'sm:pj'), btn('🎓 Допы', 'sm:dp')],
         [btn('⏰ Напоминания', 'sm:rm')],
+        [btn(`🎨 Значки оценок: ${on ? 'вкл ✅' : 'выкл ❌'}`, 'se')],
       ]),
     };
+  },
+
+  // Карта «оценка → id премиум-эмодзи» из набора бота. Обновляется раз в сутки (если набора нет — раз в час).
+  async loadEmoji() {
+    const st = await this.settings();
+    if (st.emoji === false) { setEmojiMap(null); return; }
+    let cached = await this.s.get('emojiMap');
+    const ttl = cached?.map ? 24 * 3600 * 1000 : 3600 * 1000;
+    if (!cached || Date.now() - cached.at > ttl) {
+      let map = null;
+      try {
+        let bot = await this.s.get('botName');
+        if (!bot) { bot = (await this.tg.call('getMe')).result?.username; if (bot) await this.s.put('botName', bot); }
+        const set = bot ? await this.tg.call('getStickerSet', { name: `grades_by_${bot}` }) : null;
+        const labels = emojiLabels();
+        if (set?.ok && set.result.stickers.length === labels.length) {
+          map = Object.fromEntries(labels.map((l, i) => [l, set.result.stickers[i].custom_emoji_id]));
+        }
+      } catch (e) {
+        console.log('emoji error', e);
+      }
+      cached = { at: Date.now(), map };
+      await this.s.put('emojiMap', cached);
+    }
+    setEmojiMap(cached.map);
   },
 
   async projectsMenu() {
@@ -273,7 +302,7 @@ export const taskMethods = {
     switch (kind) {
       case 'sm': {
         const s = a === 'hw' ? await this.settingsScreen() : a === 'pj' ? await this.projectsMenu()
-          : a === 'dp' ? await this.dopsMenu() : a === 'rm' ? await this.remindersMenu() : this.settingsMenu();
+          : a === 'dp' ? await this.dopsMenu() : a === 'rm' ? await this.remindersMenu() : await this.settingsMenu();
         await editText(s.text, s.markup);
         return true;
       }
@@ -388,6 +417,14 @@ export const taskMethods = {
         const s = await this.remindersMenu();
         await editText(`🗑 Удалено\n\n${s.text}`, s.markup);
         return true;
+      }
+      case 'se': {
+        const st = await this.settings();
+        await this.s.put('settings', { ...st, emoji: st.emoji === false });
+        await this.s.delete('emojiMap');
+        const m = await this.settingsMenu();
+        await editText(m.text, m.markup);
+        return st.emoji === false ? 'Значки включены' : 'Значки выключены';
       }
       // сводка: отметить пункт
       case 'dg': return this.digestToggle(a, msgId);

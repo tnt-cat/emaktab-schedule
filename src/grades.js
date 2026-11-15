@@ -1,5 +1,5 @@
 // Этап 4: оценки — уведомления о новых, экран предмета, четверти, итог за год, прогноз.
-import { compactQuarter } from './emaktab.js';
+import { markHtml, chip } from './emoji.js';
 import { esc, subjName } from './render.js';
 import { todayISO, ddmm, MONTHS_GEN } from './time.js';
 
@@ -11,7 +11,7 @@ const HOUR = 3600 * 1000;
 const GRADES = [[86, 5], [71, 4], [56, 3], [0, 2]];
 const toMark5 = (score) => GRADES.find(([min]) => score >= min)[1];
 
-const fmtMark = (m) => (m.test ? `${m.v}/${m.max ?? '?'}` : String(m.v));
+const fmtMark = markHtml;
 const score = (s) => s.siteScore ?? (s.score || null);
 
 function mergeHalf(cur, prev) {
@@ -61,6 +61,7 @@ export const gradeMethods = {
 
   // ---------- уведомления о новых оценках ----------
   async checkGrades({ notify = true } = {}) {
+    await this.loadEmoji();
     const number = await this.currentNumber();
     const q = await this.quarterByNumber(number, { force: true });
     if (!q) return 0;
@@ -137,9 +138,9 @@ export const gradeMethods = {
     if (tips.length) h += `<p>🔮 ${tips.join(' ')}</p>`;
 
     if (s.absences?.length) {
-      const names = { Б: '🤒 болел', П: '📝 по причине' };
-      h += `<details><summary>🏥 Пропуски (${s.absences.length})</summary><ul>`
-        + s.absences.map((x) => `<li>${x.date ? ddmm(x.date) : ''} — ${names[x.v] || `🚫 ${esc(x.v)}`}</li>`).join('') + '</ul></details>';
+      const names = { Б: 'болел', П: 'по причине' };
+      h += `<details><summary>🏥 Пропуски (${s.absences.length})</summary><table bordered>`
+        + s.absences.map((x) => `<tr><td>${x.date ? ddmm(x.date) : ''}</td><td>${chip(x.v)}</td><td>${names[x.v] || esc(x.v)}</td></tr>`).join('') + '</table></details>';
     }
     return {
       html: h,

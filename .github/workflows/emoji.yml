@@ -1,0 +1,27 @@
+name: Значки оценок
+
+on:
+  workflow_dispatch:
+
+jobs:
+  emoji:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Установка
+        run: |
+          sudo apt-get install -y fonts-dejavu-core > /dev/null
+          pip install pillow requests
+
+      - name: Рисую и загружаю значки
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          export OWNER_ID=$(grep -oP 'OWNER_ID = "\K[0-9]+' wrangler.toml)
+          python tools/make_emoji.py

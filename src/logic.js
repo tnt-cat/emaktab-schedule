@@ -514,6 +514,7 @@ export class BotLogic {
       return;
     }
     try {
+      await this.loadEmoji();
       if (u.callback_query) await this.onCallback(u.callback_query);
       else if (u.message?.photo) await this.onPhoto(u.message);
       else if (u.message?.text) await this.onText(u.message.text.trim());
@@ -616,7 +617,7 @@ export class BotLogic {
       return void await rich(s.html, s.markup);
     }
     if (cmd === '/settings' || text === BTN.settings) {
-      const s = this.settingsMenu();
+      const s = await this.settingsMenu();
       return void await this.reply(s.text, s.markup);
     }
     if (cmd === '/digest') return void await this.sendDigest();

@@ -3,6 +3,8 @@ import { humanDate, shortHuman, weekday, addDays, ddmm, MONTHS_GEN, WD_SHORT } f
 
 const WD_SHORT_LOWER = WD_SHORT.map((w) => w.toLowerCase());
 
+import { marksRow } from './emoji.js';
+
 const SHORT_NAMES = { 'Информатика и ИКТ': 'Информатика' };
 export const subjName = (n) => SHORT_NAMES[n] || n;
 
@@ -87,7 +89,6 @@ const plural = (n, one, few, many) => {
   return b === 1 ? one : many;
 };
 
-const fmtMark = (m) => (m.test ? `${m.v}/${m.max ?? '?'}` : String(m.v));
 
 export function profileHtml(ctx, q, { periodName, today, lastCheck } = {}) {
   let h = `<h2>👤 ${esc(ctx.name)}</h2><p>${esc(ctx.className)} · ${esc(ctx.school)} · ${ctx.studyYear}/${ctx.studyYear + 1}</p>`;
@@ -127,7 +128,7 @@ export function profileHtml(ctx, q, { periodName, today, lastCheck } = {}) {
       + `<table bordered>${few.map((s) => `<tr><td>${name(s)}</td><td>ещё ${4 - s.simpleCount}</td></tr>`).join('')}</table></details>`;
   }
   const list = q.subjects.map((s) => {
-    const marks = s.marks.map(fmtMark).join(' ') || '—';
+    const marks = marksRow(s) || '—';
     return `<tr><td>${name(s)}</td><td>${marks}</td><td>${score(s) ?? '—'}</td></tr>`;
   }).join('');
   h += `<details><summary>📋 Оценки и баллы</summary><table bordered striped><tr><th>Предмет</th><th>Оценки</th><th>Баллы</th></tr>${list}</table>`;

@@ -35,6 +35,11 @@ http.createServer((req, res) => {
     if (url.pathname.startsWith('/bot')) {
       const method = url.pathname.split('/').pop();
       const payload = JSON.parse(body || '{}');
+      if (method === 'getMe') return send(200, { ok: true, result: { username: 'test_bot' } }, 'application/json');
+      if (method === 'getStickerSet') {
+        if (!server.emojiSet) return send(200, { ok: false, description: 'STICKERSET_INVALID' }, 'application/json');
+        return send(200, { ok: true, result: { stickers: Array.from({ length: 182 }, (_, i) => ({ custom_emoji_id: `E${i}` })) } }, 'application/json');
+      }
       server.calls.push({ method, payload });
       return send(200, { ok: true, result: { message_id: ++server.msgId } }, 'application/json');
     }
@@ -282,6 +287,20 @@ await bot.handleUpdate(cb(`hj:${items[0].subjId}`)); c = take();
 await bot.handleUpdate(cb(kbOf(c[0]).find((b) => b.text.startsWith('⭐')).callback_data)); c = take();
 check('Фото с подписью: сразу записано', c.some((x) => /сложность/.test(text(x))) && [...(await storage.list({ prefix: 'myhw:' })).values()].some((h) => h.text === 'выучить формулы' && h.photos[0] === 'C1'));
 await bot.handleUpdate(cb('hc')); take();
+
+// ---------- значки оценок ----------
+server.emojiSet = true;
+await storage.delete('emojiMap');
+await bot.handleUpdate(msg('👤 Профиль')); c = take();
+check('Значки: в профиле премиум-эмодзи (10 → E9, 27/50 → свой id)', text(c[0]).includes('<tg-emoji emoji-id="E9">🟩</tg-emoji>') && text(c[0]).includes(`emoji-id="E${12 + 21 + 26 + 31 + 41 + 27}"`));
+await bot.handleUpdate(msg('⚙️ Настройки')); c = take();
+check('Настройки: переключатель значков', kbOf(c[0]).some((b) => b.callback_data === 'se' && /вкл/.test(b.text)));
+await bot.handleUpdate(cb('se')); take();
+await bot.handleUpdate(msg('👤 Профиль')); c = take();
+check('Значки выключены → обычный текст', !text(c[0]).includes('tg-emoji') && text(c[0]).includes('<td>7 6 6 27/50</td>'));
+await bot.handleUpdate(cb('se')); take();
+server.emojiSet = false;
+await storage.delete('emojiMap');
 
 // ---------- интерфейс ----------
 await bot.handleUpdate(msg('/start')); c = take();
