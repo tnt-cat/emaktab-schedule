@@ -72,18 +72,23 @@ export const taskMethods = {
     let cached = await this.s.get('emojiMap');
     const ttl = cached?.map && cached?.ui ? 24 * 3600 * 1000 : 3600 * 1000;
     if (!cached || Date.now() - cached.at > ttl) {
-      const load = async (name, keys) => {
-        const set = await this.tg.call('getStickerSet', { name });
-        if (!set?.ok || set.result.stickers.length !== keys.length) return null;
-        return Object.fromEntries(keys.map((k, i) => [k, set.result.stickers[i].custom_emoji_id]));
+      // набор мог пересоздаваться под именем prefix2, prefix3… — берём первый полный
+      const load = async (prefix, bot, keys) => {
+        for (const v of ['', '2', '3', '4', '5']) {
+          const set = await this.tg.call('getStickerSet', { name: `${prefix}${v}_by_${bot}` });
+          if (set?.ok && set.result.stickers.length === keys.length) {
+            return Object.fromEntries(keys.map((k, i) => [k, set.result.stickers[i].custom_emoji_id]));
+          }
+        }
+        return null;
       };
       let map = null, ui = null;
       try {
         let bot = await this.s.get('botName');
         if (!bot) { bot = (await this.tg.call('getMe')).result?.username; if (bot) await this.s.put('botName', bot); }
         if (bot) {
-          map = await load(`grades_by_${bot}`, emojiLabels());
-          ui = await load(`ui_by_${bot}`, UI_KEYS);
+          map = await load('grades', bot, emojiLabels());
+          ui = await load('ui', bot, UI_KEYS);
         }
       } catch (e) {
         console.log('emoji error', e);

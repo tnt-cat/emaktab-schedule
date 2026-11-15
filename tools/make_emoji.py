@@ -84,56 +84,63 @@ def png(im):
     return buf.getvalue()
 
 
-def upload(name, title, items, force=False):
-    """items: [(ключевое слово, png, запасной эмодзи)] — порядок сохраняется."""
-    print(f"Набор: {name} ({len(items)} шт.)")
-    existing = call("getStickerSet", {"name": name})
-    if isinstance(existing, dict) and existing.get("name") == name:
-        if len(existing["stickers"]) == len(items) and not force:
-            print("  набор уже есть и он полный — пропускаю (чтобы пересоздать: режим force)")
-            return
-        print("  набор есть, но неполный — удаляю и создаю заново")
-        call("deleteStickerSet", {"name": name})
-        time.sleep(5)
-
+def try_create(name, title, items):
+    """Создаёт набор под именем name. Возвращает True, «occupied» (имя занято) или текст ошибки."""
     def st(kw, emoji, i):
         return {"sticker": f"attach://f{i}", "format": "static", "emoji_list": [emoji], "keywords": [kw]}
 
     first = items[:50]
-    for attempt in range(8):
-        res = call("createNewStickerSet", {
-            "user_id": OWNER, "name": name, "title": title, "sticker_type": "custom_emoji",
-            "stickers": json.dumps([st(kw, em, i) for i, (kw, _, em) in enumerate(first)]),
-        }, {f"f{i}": (f"{i}.png", data, "image/png") for i, (_, data, _) in enumerate(first)})
-        if res is True or "occupied" not in str(res).lower():
-            break
-        print("  имя набора ещё занято после удаления — жду 15 с")
-        time.sleep(15)
+    res = call("createNewStickerSet", {
+        "user_id": OWNER, "name": name, "title": title, "sticker_type": "custom_emoji",
+        "stickers": json.dumps([st(kw, em, i) for i, (kw, _, em) in enumerate(first)]),
+    }, {f"f{i}": (f"{i}.png", data, "image/png") for i, (_, data, _) in enumerate(first)})
     if res is not True:
-        print(f"Ошибка создания: {res}")
-        sys.exit(1)
+        return "occupied" if "occupied" in str(res).lower() or "already" in str(res).lower() else str(res)
     for k, (kw, data, em) in enumerate(items[50:], start=51):
         r = call("addStickerToSet", {"user_id": OWNER, "name": name, "sticker": json.dumps(st(kw, em, 0))},
                  {"f0": ("0.png", data, "image/png")})
         if r is not True:
-            print(f"Ошибка на {kw}: {r}")
-            sys.exit(1)
+            return f"ошибка на {kw}: {r}"
         if k % 20 == 0:
             print(f"  загружено {k} из {len(items)}")
         time.sleep(0.3)
-    got = call("getStickerSet", {"name": name})
-    print(f"  готово: {len(got['stickers'])} шт. https://t.me/addemoji/{name}")
+    return True
+
+
+def upload(prefix, bot, title, items):
+    """Telegram не даёт снова занять имя удалённого набора, поэтому пробуем prefix, prefix2, prefix3…
+    Бот ищет набор в том же порядке и берёт первый полный."""
+    for v in ["", "2", "3", "4", "5"]:
+        name = f"{prefix}{v}_by_{bot}"
+        existing = call("getStickerSet", {"name": name})
+        if isinstance(existing, dict) and existing.get("name") == name:
+            if len(existing["stickers"]) == len(items):
+                print(f"{name}: уже есть и полный — готово")
+                return
+            print(f"{name}: есть, но неполный ({len(existing['stickers'])} из {len(items)}) — удаляю и беру следующее имя")
+            call("deleteStickerSet", {"name": name})
+            continue
+        print(f"{name}: создаю ({len(items)} шт.)")
+        res = try_create(name, title, items)
+        if res is True:
+            print(f"  готово: https://t.me/addemoji/{name}")
+            return
+        if res == "occupied":
+            print("  имя занято (набор с ним удаляли) — пробую следующее")
+            continue
+        print(f"  ошибка: {res}")
+        sys.exit(1)
+    print("Не нашлось свободного имени")
+    sys.exit(1)
 
 
 def main(which):
     from ui_icons import ICONS, FALLBACK, draw_icon
     bot = call("getMe")["username"]
-    force = which.endswith("force")
-    which = which.replace("-force", "").replace("force", "all") or "all"
     if which in ("all", "grades"):
-        upload(f"grades_by_{bot}", "Оценки eMaktab", [(l, draw(l), fallback(l)) for l in labels()], force)
+        upload("grades", bot, "Оценки eMaktab", [(l, draw(l), fallback(l)) for l in labels()])
     if which in ("all", "ui"):
-        upload(f"ui_by_{bot}", "Иконки бота", [(k, png(draw_icon(k)), FALLBACK[k]) for k, _, _ in ICONS], force)
+        upload("ui", bot, "Иконки бота", [(k, png(draw_icon(k)), FALLBACK[k]) for k, _, _ in ICONS])
 
 
 if __name__ == "__main__":
