@@ -11,6 +11,8 @@ const PORT = 8777;
 const loginHtml = fs.readFileSync(path.join(DATA, 'scout/pages/01_login.html'), 'utf8');
 const marksHtml = fs.readFileSync(path.join(DATA, 'scout/pages/03_marks.html'), 'utf8');
 const diary = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/diary_long.json'), 'utf8'));
+// для теста берём насыщенную 1-ю четверть, но с датами 2-й
+const quarter = { ...JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/quarter_1.json'), 'utf8')), dateFinish: '1798329600' };
 
 const server = { sessions: new Set(), password: 'secret', calls: [], msgId: 100, mutate: null, logins: 0 };
 
@@ -61,6 +63,7 @@ http.createServer((req, res) => {
       if (server.mutate) days = server.mutate(days);
       return send(200, { ...diary, days }, 'application/json; charset=utf-8');
     }
+    if (url.pathname.startsWith('/api/v2/marks/school/')) return send(200, quarter, 'application/json');
     send(404, 'not found');
   });
 }).listen(PORT);
@@ -102,7 +105,7 @@ check('setup: без лишних сообщений', !c.some((x) => x.method.s
 check('setup: вход выполнен один раз', server.logins === 1);
 
 await bot.handleUpdate(msg('/start')); c = take();
-check('/start: приветствие с клавиатурой', c[0]?.payload.reply_markup?.keyboard?.length === 2);
+check('/start: приветствие с клавиатурой', c[0]?.payload.reply_markup?.keyboard?.length === 3);
 
 await bot.handleUpdate(msg('📅 Сегодня')); c = take(); show(c);
 check('Сегодня: rich-сообщение с таблицей', c[0]?.method === 'sendRichMessage' && /<table bordered>/.test(text(c[0])));
@@ -129,6 +132,77 @@ check('Неделя: 6 дней', (text(c[0]).match(/<h3>/g) || []).length === 6
 
 await bot.handleUpdate(msg('👤 Профиль')); c = take(); show(c);
 check('Профиль: имя и класс', /Elyorbek Choriyev/.test(text(c[0])) && /10-D/.test(text(c[0])));
+check('Профиль: средний балл, лучший предмет, конец четверти', /Средний балл/.test(text(c[0])) && /физ-ра — 94/.test(text(c[0])) && /Слабее всего<\/td><td>Рус\.яз — 27/.test(text(c[0])) && /До конца четверти/.test(text(c[0])));
+check('Профиль: пропуски Б и П', text(c[0]).includes('По болезни (Б)</td><td>12') && text(c[0]).includes('причине (П)</td><td>8'));
+check('Профиль: мало оценок', /Мало оценок/.test(text(c[0])) && /Воспитание — ещё 1/.test(text(c[0])));
+
+// ---------- домашка ----------
+const kbOf = (x) => x.payload.reply_markup?.inline_keyboard?.flat() || [];
+await bot.handleUpdate(msg('📖 Домашка')); c = take(); show(c);
+check('Домашка: список на 2 недели', /Домашка на 2 недели/.test(text(c[0])) && /<ol>/.test(text(c[0])));
+const first = kbOf(c[0]).find((b) => b.callback_data.startsWith('hi:'));
+check('Домашка: кнопки заданий', !!first);
+await bot.handleUpdate(cb(first.callback_data)); c = take(); show(c);
+check('Карточка задания', /Сложность/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data.startsWith('hf:')));
+const key = first.callback_data.split(':')[1];
+await bot.handleUpdate(cb(`hf:${key}:3`)); c = take();
+await bot.handleUpdate(cb(`hp:${key}:4`)); c = take();
+check('Сложность и важность сохранились', /🔴 Трудно/.test(text(c[0])) && /4️⃣/.test(text(c[0])));
+await bot.handleUpdate(msg('📖 Домашка')); c = take();
+check('Важное — первым в списке', /<ol><li>🔴4️⃣/.test(text(c[0])));
+check('Фильтр по сложности: есть кнопка «Трудно»', kbOf(c[0]).some((b) => b.callback_data === 'hl:3:'));
+await bot.handleUpdate(cb('hl:3:')); c = take();
+check('Фильтр «Трудно»: одно задание', (text(c[0]).match(/<li>/g) || []).length === 1);
+await bot.handleUpdate(cb(`hd:${key}`)); c = take();
+check('Отметка «сделано»', /✅ сделано/.test(text(c[0])));
+
+// настройки: выключаем домашку по алгебре
+await bot.handleUpdate(msg('⚙️ Настройки')); c = take();
+const alg = kbOf(c[0]).find((b) => / Алгебра$/.test(b.text));
+check('Настройки: предметы с переключателями', alg && alg.text.startsWith('✅'));
+await bot.handleUpdate(cb(alg.callback_data)); c = take();
+check('Настройки: алгебра выключена', kbOf(c[0]).some((b) => b.text === '❌ Алгебра'));
+await bot.handleUpdate(msg('📖 Домашка')); c = take();
+check('Домашка по алгебре с сайта скрыта', !/<b>Алгебра<\/b>/.test(text(c[0])));
+
+// своя домашка: предмет → урок → текст → сложность → важность → фото
+await bot.handleUpdate(cb('hn:')); c = take();
+const algSubj = kbOf(c[0]).find((b) => b.text === 'Алгебра');
+check('Запись: выбор предмета', !!algSubj);
+await bot.handleUpdate(cb(algSubj.callback_data)); c = take();
+const lesson = kbOf(c[0]).find((b) => b.text.startsWith('⭐'));
+check('Запись: следующий урок отмечен ⭐', !!lesson);
+await bot.handleUpdate(cb(lesson.callback_data)); c = take();
+check('Запись: просит текст', /Напиши задание/.test(text(c[0])));
+await bot.handleUpdate(msg('стр. 80 № 5, 7, 9')); c = take();
+const nf = kbOf(c[0]).find((b) => b.callback_data.endsWith(':3'));
+check('Запись: спрашивает сложность', /сложность/.test(text(c[0])) && !!nf);
+await bot.handleUpdate(cb(nf.callback_data)); c = take();
+const ni = kbOf(c[0]).find((b) => b.callback_data.endsWith(':4'));
+check('Запись: спрашивает важность 1–4', /важность/.test(text(c[0])) && kbOf(c[0]).length === 4);
+await bot.handleUpdate(cb(ni.callback_data)); c = take();
+check('Запись: предлагает фото', /фото/.test(text(c[0])));
+await bot.handleUpdate({ message: { chat: { id: 42 }, photo: [{ file_id: 'small' }, { file_id: 'BIG' }] } }); c = take();
+check('Запись: фото добавлено', /Фото добавлено \(1\)/.test(text(c[0])));
+const lessonDate = lesson.callback_data.split(':')[1];
+await bot.handleUpdate(msg(lessonDate.split('-').reverse().slice(0, 2).join('.'))); c = take(); show(c);
+check('Своя домашка видна в дне с ✍️ и 📷', /стр\. 80 № 5, 7, 9 ✍️ 📷/.test(text(c[0])));
+await bot.handleUpdate(msg('📖 Домашка')); c = take();
+const mine = kbOf(c[0]).find((b) => b.callback_data.startsWith('hi:m'));
+await bot.handleUpdate(cb(mine.callback_data)); c = take();
+await bot.handleUpdate(cb(`hs:${mine.callback_data.split(':')[1]}`)); c = take();
+check('Показ фото задания', c.some((x) => x.method === 'sendPhoto' && x.payload.photo === 'BIG'));
+await bot.handleUpdate(cb(`hx:${mine.callback_data.split(':')[1]}`)); c = take();
+check('Удаление своей домашки', !/стр\. 80/.test(text(c[0])));
+
+// запись с дня: фото с подписью сразу
+await bot.handleUpdate(cb('hn:2026-11-19')); c = take();
+const chem = kbOf(c[0]).find((b) => / Химия$/.test(b.text));
+await bot.handleUpdate(cb(chem.callback_data)); c = take();
+await bot.handleUpdate({ message: { chat: { id: 42 }, photo: [{ file_id: 'P1' }], caption: 'конспект §12' } }); c = take();
+check('Фото с подписью = задание', /сложность/.test(text(c[0])));
+await bot.handleUpdate(msg('19.11')); c = take();
+check('Задание с подписью видно в дне', /конспект §12 ✍️ 📷/.test(text(c[0])));
 
 // изменение расписания: в среду 18.11 третий урок меняется на другой предмет
 const wed = String(Date.parse('2026-11-18T00:00:00Z') / 1000);

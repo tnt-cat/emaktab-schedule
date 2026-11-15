@@ -1,19 +1,28 @@
-// Логика бота: команды, кнопки, проверка изменений расписания.
-import { Emaktab, NeedLogin, compactDiary } from './emaktab.js';
+// Логика бота: команды, кнопки, расписание, домашка, профиль, проверка изменений.
+import { Emaktab, NeedLogin, compactDiary, compactQuarter } from './emaktab.js';
 import { Telegram } from './telegram.js';
-import { dayHtml, weekHtml, profileHtml } from './render.js';
+import {
+  dayHtml, weekHtml, profileHtml, hwListHtml, hwItemHtml, esc, DIFF, DIFF_NAME, IMP,
+} from './render.js';
 import {
   todayISO, localHM, addDays, weekday, mondayOf, unixMidnight, parseDateQuery,
-  stepSchoolDay, ddmm, WD_SHORT,
+  stepSchoolDay, ddmm, shortHuman, WD_SHORT,
 } from './time.js';
 
 const HOUR = 3600 * 1000;
 const WEEK_FRESH = 2 * HOUR;        // неделя в кэше считается свежей 2 часа
 const LOGIN_PAUSE = 6 * HOUR;       // после неудачного входа не пытаемся 6 часов
 
-const BTN = { today: '📅 Сегодня', tomorrow: '➡️ Завтра', week: '🗓 Неделя', profile: '👤 Профиль' };
+const BTN = {
+  today: '📅 Сегодня', tomorrow: '➡️ Завтра', week: '🗓 Неделя',
+  hw: '📖 Домашка', profile: '👤 Профиль', settings: '⚙️ Настройки',
+};
 const MAIN_KEYBOARD = {
-  keyboard: [[{ text: BTN.today }, { text: BTN.tomorrow }], [{ text: BTN.week }, { text: BTN.profile }]],
+  keyboard: [
+    [{ text: BTN.today }, { text: BTN.tomorrow }],
+    [{ text: BTN.week }, { text: BTN.hw }],
+    [{ text: BTN.profile }, { text: BTN.settings }],
+  ],
   resize_keyboard: true,
   is_persistent: true,
 };
@@ -24,11 +33,17 @@ const HELP = [
   '📅 Расписание на любой день — кнопки внизу или напиши дату:',
   '<code>завтра</code>, <code>пятница</code>, <code>11.02</code>, <code>11 февраля</code>',
   '',
-  '🔄 4 раза в день (00:00, 06:00, 12:00, 18:00) проверяю eMaktab и сообщаю, если расписание поменялось.',
+  '📖 Домашка — список заданий по важности, фильтр по сложности, своя запись с фото.',
+  '⚙️ Настройки — у каких предметов показывать домашку с сайта.',
+  '',
+  '🔄 В 00:00, 06:00, 12:00 и 18:00 проверяю eMaktab и сообщаю, если расписание поменялось.',
   '',
   '/check — проверить прямо сейчас',
   '/retry — снова попробовать войти в eMaktab',
 ].join('\n');
+
+const kb = (rows) => ({ inline_keyboard: rows });
+const btn = (text, data) => ({ text, callback_data: data });
 
 export class AuthBlocked extends Error {}
 
@@ -48,7 +63,7 @@ export class BotLogic {
     });
   }
 
-  // ---------- вход и данные eMaktab ----------
+  // ======================= eMaktab =======================
 
   async relogin({ force = false } = {}) {
     const auth = (await this.s.get('auth')) || { fails: 0 };
@@ -59,11 +74,9 @@ export class BotLogic {
       if (auth.notified) await this.tg.send(this.owner, '✅ Снова получилось войти в eMaktab.');
       return { recovered: !!auth.notified };
     }
-    const next = { fails: auth.fails + 1, pausedUntil: Date.now() + LOGIN_PAUSE, notified: true, reason: r.reason };
-    await this.s.put('auth', next);
+    await this.s.put('auth', { fails: auth.fails + 1, pausedUntil: Date.now() + LOGIN_PAUSE, notified: true, reason: r.reason });
     if (!auth.notified || force) {
-      const why = r.reason === 'captcha'
-        ? 'eMaktab просит капчу.'
+      const why = r.reason === 'captcha' ? 'eMaktab просит капчу.'
         : r.reason === 'wrong' ? 'Логин или пароль не подошли.' : 'Не нашёл форму входа.';
       await this.tg.send(this.owner,
         `⚠️ Не могу войти в eMaktab. ${why}\n\nЗайди на сайт сам с телефона (если есть капча — пройди её), `
@@ -72,7 +85,6 @@ export class BotLogic {
     throw new AuthBlocked();
   }
 
-  // Выполнить запрос к eMaktab; при необходимости один раз войти.
   async withSession(fn) {
     try {
       return await fn();
@@ -86,13 +98,16 @@ export class BotLogic {
   async context({ force = false } = {}) {
     let ctx = await this.s.get('ctx');
     if (!ctx || force || Date.now() - ctx.at > 24 * HOUR) {
-      ctx = { ...(await this.withSession(() => this.em.context())), at: Date.now() };
-      await this.s.put('ctx', ctx);
+      try {
+        ctx = { ...(await this.withSession(() => this.em.context())), at: Date.now() };
+        await this.s.put('ctx', ctx);
+      } catch (e) {
+        if (!ctx) throw e;
+      }
     }
     return ctx;
   }
 
-  // Загружает дни [from..to] одним запросом и кладёт недели в кэш.
   async fetchRange(from, to) {
     const ctx = await this.context();
     const json = await this.withSession(() => this.em.api('/api/v2/marks/diary', {
@@ -113,7 +128,6 @@ export class BotLogic {
     return days;
   }
 
-  // Неделя из кэша или с сайта. Возвращает { days, stale }.
   async getWeek(monday) {
     const cached = await this.s.get(`week:${monday}`);
     if (cached && Date.now() - cached.at < WEEK_FRESH) return { days: cached.days, stale: false };
@@ -126,38 +140,243 @@ export class BotLogic {
     }
   }
 
+  // Дни нескольких недель подряд одним объектом.
+  async getDays(from, to) {
+    const all = {};
+    let stale = false;
+    for (let mon = mondayOf(from); mon <= to; mon = addDays(mon, 7)) {
+      const w = await this.getWeek(mon);
+      Object.assign(all, w.days);
+      stale ||= w.stale;
+    }
+    return { days: all, stale };
+  }
+
+  async quarter() {
+    const cached = await this.s.get('quarter');
+    if (cached && Date.now() - cached.at < WEEK_FRESH) return cached.q;
+    const ctx = await this.context();
+    const period = (ctx.periods || []).find((p) => p.isDefault);
+    try {
+      const json = await this.withSession(() => this.em.api(
+        `/api/v2/marks/school/${ctx.schoolId}/person/${ctx.personId}`,
+        { groupId: ctx.groupId, periodId: period?.id || '' },
+      ));
+      const q = compactQuarter(json);
+      await this.s.put('quarter', { at: Date.now(), q });
+      return q;
+    } catch (e) {
+      if (cached && (e instanceof AuthBlocked || e instanceof NeedLogin)) return cached.q;
+      throw e;
+    }
+  }
+
   async dayStatus(iso, weekDays) {
     const day = weekDays[iso];
     if (day && day.lessons.length) return { status: 'ok', day };
     if (weekday(iso) === 6) return { status: 'sunday' };
     const ctx = await this.s.get('ctx');
     if (ctx?.holidays?.includes(iso)) return { status: 'holiday' };
-    return { status: Object.keys(weekDays).length ? 'free' : 'nodata' };
+    const mon = mondayOf(iso);
+    const weekHas = Object.keys(weekDays).some((d) => d >= mon && d <= addDays(mon, 6));
+    return { status: weekHas ? 'free' : 'nodata' };
   }
 
-  // ---------- экраны ----------
+  // ======================= домашка =======================
+
+  async settings() {
+    return (await this.s.get('settings')) || { siteHwOff: [] };
+  }
+
+  siteItem(l, iso, meta = {}) {
+    return {
+      key: `s${l.id}`, own: false, subj: l.subj, subjId: l.subjId, date: iso, n: l.n, text: l.hw,
+      diff: meta.diff || 2, imp: meta.imp || 1, done: meta.done ?? l.hwDone, photos: meta.photos || [],
+    };
+  }
+
+  // Все задания на даты из days (+ свои задания) с пометками сложности/важности.
+  async homeworkItems(days, { from, to } = {}) {
+    const off = new Set((await this.settings()).siteHwOff);
+    const items = [];
+    for (const [iso, day] of Object.entries(days)) {
+      if ((from && iso < from) || (to && iso > to)) continue;
+      for (const l of day.lessons) {
+        if (!l.hw || off.has(l.subjId) || !l.id) continue;
+        const meta = (await this.s.get(`hwmeta:${l.id}`)) || {};
+        if (!meta.hidden) items.push(this.siteItem(l, iso, meta));
+      }
+    }
+    for (const h of (await this.s.list({ prefix: 'myhw:' })).values()) {
+      if ((from && h.date < from) || (to && h.date > to)) continue;
+      items.push({ ...h, key: `m${h.id}`, own: true });
+    }
+    return items;
+  }
+
+  sortHw(items) {
+    return items.sort((a, b) => (a.done - b.done) || (b.imp - a.imp) || a.date.localeCompare(b.date) || (a.n - b.n));
+  }
+
+  // Запоминаем, на какой дате урок с этим id (callback_data не вмещает всё).
+  async indexHw(items) {
+    const index = (await this.s.get('hwindex')) || {};
+    let changed = false;
+    for (const it of items) {
+      const id = it.key.slice(1);
+      if (!it.own && index[id]?.date !== it.date) { index[id] = { date: it.date }; changed = true; }
+    }
+    if (changed) await this.s.put('hwindex', index);
+  }
+
+  async getHwItem(key) {
+    if (key.startsWith('m')) {
+      const h = await this.s.get(`myhw:${key.slice(1)}`);
+      return h ? { ...h, key, own: true } : null;
+    }
+    const id = key.slice(1);
+    const ref = ((await this.s.get('hwindex')) || {})[id];
+    if (!ref) return null;
+    const { days } = await this.getWeek(mondayOf(ref.date));
+    const l = days[ref.date]?.lessons.find((x) => x.id === id);
+    if (!l) return null;
+    return this.siteItem(l, ref.date, (await this.s.get(`hwmeta:${id}`)) || {});
+  }
+
+  async updateHw(key, patch) {
+    const id = key.slice(1);
+    if (key.startsWith('m')) {
+      const h = await this.s.get(`myhw:${id}`);
+      if (h) await this.s.put(`myhw:${id}`, { ...h, ...patch });
+    } else {
+      const meta = (await this.s.get(`hwmeta:${id}`)) || {};
+      await this.s.put(`hwmeta:${id}`, { ...meta, ...patch });
+    }
+  }
+
+  hwItemKeyboard(it, back = 'hl:a:') {
+    const d = (v) => btn(`${it.diff === v ? '• ' : ''}${DIFF[v]} ${DIFF_NAME[v]}`, `hf:${it.key}:${v}`);
+    const i = (v) => btn(`${it.imp === v ? '• ' : ''}${IMP[v]}`, `hp:${it.key}:${v}`);
+    const photoRow = [btn('📎 Добавить фото', `ha:${it.key}`)];
+    if (it.photos?.length) photoRow.unshift(btn(`📷 Фото (${it.photos.length})`, `hs:${it.key}`));
+    return kb([
+      [btn(it.done ? '↩️ Не сделано' : '✅ Сделано', `hd:${it.key}`)],
+      [d(1), d(2), d(3)],
+      [i(1), i(2), i(3), i(4)],
+      photoRow,
+      [btn(it.own ? '🗑 Удалить' : '🙈 Скрыть', `hx:${it.key}`), btn('◀ К списку', back)],
+    ]);
+  }
+
+  async hwListScreen(filter = 'a', date = '') {
+    const today = todayISO();
+    const from = date || today, to = date || addDays(today, 13);
+    const { days, stale } = await this.getDays(from, to);
+    let items = await this.homeworkItems(days, { from, to });
+    await this.indexHw(items);
+    const diffs = new Set(items.filter((i) => !i.done).map((i) => i.diff));
+    if (filter !== 'a') items = items.filter((i) => String(i.diff) === filter);
+    this.sortHw(items);
+    const shown = items.slice(0, 15);
+    const title = date ? `📖 Домашка на ${shortHuman(date)}` : '📖 Домашка на 2 недели';
+    let html = hwListHtml(shown, { title, empty: date ? 'На этот день заданий нет 🎉' : 'Заданий нет 🎉' });
+    if (items.length > shown.length) html += `<p><i>…и ещё ${items.length - shown.length}</i></p>`;
+    if (stale) html += '<p><i>⚠️ eMaktab сейчас недоступен — показываю сохранённое</i></p>';
+    const rows = [];
+    const filters = [['a', 'Все'], ...[1, 2, 3].filter((v) => diffs.has(v)).map((v) => [String(v), `${DIFF[v]} ${DIFF_NAME[v]}`])];
+    if (filters.length > 2) rows.push(filters.map(([f, t]) => btn(filter === f ? `• ${t}` : t, `hl:${f}:${date}`)));
+    shown.forEach((it, idx) => rows.push([btn(
+      `${idx + 1}. ${it.done ? '✅ ' : ''}${it.subj} · ${WD_SHORT[weekday(it.date)]} ${ddmm(it.date)}`,
+      `hi:${it.key}:${filter}:${date}`,
+    )]));
+    rows.push([btn('➕ Записать домашку', `hn:${date}`)]);
+    return { html, markup: kb(rows) };
+  }
+
+  // Выбор урока для своей домашки: по дню или по предмету.
+  async addHwStart(date) {
+    if (date) {
+      const { days } = await this.getWeek(mondayOf(date));
+      const st = await this.dayStatus(date, days);
+      if (st.status !== 'ok') return { text: `В ${shortHuman(date)} уроков нет.`, markup: null };
+      const rows = st.day.lessons.filter((l) => !l.canceled).map((l) => [btn(`${l.n}. ${l.subj}`, `hw:${date}:${l.n}`)]);
+      rows.push([btn('✖️ Отмена', 'hc')]);
+      return { text: `✍️ На какой урок (${shortHuman(date)})?`, markup: kb(rows) };
+    }
+    const today = todayISO();
+    const { days } = await this.getDays(today, addDays(today, 13));
+    const subjects = new Map();
+    for (const iso of Object.keys(days).sort()) {
+      for (const l of days[iso].lessons) if (!subjects.has(l.subjId)) subjects.set(l.subjId, l.subj);
+    }
+    const list = [...subjects].sort((a, b) => a[1].localeCompare(b[1], 'ru'));
+    const rows = [];
+    for (let i = 0; i < list.length; i += 2) rows.push(list.slice(i, i + 2).map(([id, name]) => btn(name, `hj:${id}`)));
+    rows.push([btn('✖️ Отмена', 'hc')]);
+    return { text: '✍️ По какому предмету домашка?', markup: kb(rows) };
+  }
+
+  async addHwPickLesson(subjId) {
+    const today = todayISO();
+    const { days } = await this.getDays(today, addDays(today, 13));
+    const next = [];
+    for (const iso of Object.keys(days).sort()) {
+      if (iso <= today) continue;
+      for (const l of days[iso].lessons) if (l.subjId === subjId && !l.canceled) next.push({ iso, l });
+    }
+    if (!next.length) return { text: 'Ближайших уроков по этому предмету не нашёл.', markup: null };
+    const rows = next.slice(0, 4).map(({ iso, l }, i) => [btn(`${i === 0 ? '⭐ ' : ''}${shortHuman(iso)}, ${l.n}-й урок`, `hw:${iso}:${l.n}`)]);
+    rows.push([btn('✖️ Отмена', 'hc')]);
+    return { text: `✍️ <b>${esc(next[0].l.subj)}</b> — на какой урок? (⭐ — следующий)`, markup: kb(rows) };
+  }
+
+  async addHwAskText(date, n) {
+    const { days } = await this.getWeek(mondayOf(date));
+    const l = days[date]?.lessons.find((x) => x.n === Number(n));
+    if (!l) return { text: 'Не нашёл этот урок 🤔', markup: null };
+    await this.s.put('state', { step: 'hw_text', date, n: l.n, subj: l.subj, subjId: l.subjId });
+    return {
+      text: `✍️ <b>${esc(l.subj)}</b>, ${shortHuman(date)}\n\nНапиши задание одним сообщением. Можно сразу с фото (текст — в подписи).`,
+      markup: kb([[btn('✖️ Отмена', 'hc')]]),
+    };
+  }
+
+  async createOwnHw(state, text, photo) {
+    const id = Date.now().toString(36);
+    await this.s.put(`myhw:${id}`, {
+      id, subj: state.subj, subjId: state.subjId, date: state.date, n: state.n,
+      text, diff: 2, imp: 1, done: false, photos: photo ? [photo] : [], created: Date.now(),
+    });
+    await this.s.put('state', { step: 'hw_diff', key: `m${id}` });
+    await this.reply('Записал ✅\n\n<b>Какая сложность?</b>',
+      kb([[1, 2, 3].map((v) => btn(`${DIFF[v]} ${DIFF_NAME[v]}`, `nf:m${id}:${v}`))]));
+  }
+
+  // ======================= экраны =======================
 
   dayKeyboard(iso, { withOld } = {}) {
     const prev = stepSchoolDay(iso, -1), next = stepSchoolDay(iso, 1);
     const rows = [];
-    if (withOld) rows.push([{ text: '🕓 Посмотреть старое', callback_data: `old:${iso}` }]);
+    if (withOld) rows.push([btn('🕓 Посмотреть старое', `old:${iso}`)]);
     rows.push([
-      { text: `◀ ${WD_SHORT[weekday(prev)]} ${ddmm(prev)}`, callback_data: `d:${prev}` },
-      { text: 'Сегодня', callback_data: `d:${todayISO()}` },
-      { text: `${WD_SHORT[weekday(next)]} ${ddmm(next)} ▶`, callback_data: `d:${next}` },
+      btn(`◀ ${WD_SHORT[weekday(prev)]} ${ddmm(prev)}`, `d:${prev}`),
+      btn('Сегодня', `d:${todayISO()}`),
+      btn(`${WD_SHORT[weekday(next)]} ${ddmm(next)} ▶`, `d:${next}`),
     ]);
-    rows.push([{ text: '🗓 Вся неделя', callback_data: `w:${mondayOf(iso)}` }]);
-    return { inline_keyboard: rows };
+    rows.push([btn('📖 Домашка дня', `hl:a:${iso}`), btn('➕ Записать', `hn:${iso}`)]);
+    rows.push([btn('🗓 Вся неделя', `w:${mondayOf(iso)}`)]);
+    return kb(rows);
   }
 
   weekKeyboard(monday) {
-    return {
-      inline_keyboard: [[
-        { text: '◀ Пред.', callback_data: `w:${addDays(monday, -7)}` },
-        { text: 'Эта неделя', callback_data: `w:${this.currentMonday()}` },
-        { text: 'След. ▶', callback_data: `w:${addDays(monday, 7)}` },
-      ]],
-    };
+    return kb([
+      [
+        btn('◀ Пред.', `w:${addDays(monday, -7)}`),
+        btn('Эта неделя', `w:${this.currentMonday()}`),
+        btn('След. ▶', `w:${addDays(monday, 7)}`),
+      ],
+      [btn('➕ Записать домашку', 'hn:')],
+    ]);
   }
 
   currentMonday() {
@@ -165,11 +384,14 @@ export class BotLogic {
     return weekday(t) === 6 ? addDays(mondayOf(t), 7) : mondayOf(t);
   }
 
-  async dayScreen(iso) {
+  async dayScreen(iso, opts = {}) {
     const { days, stale } = await this.getWeek(mondayOf(iso));
     const st = await this.dayStatus(iso, days);
+    const homework = (await this.homeworkItems(days, { from: iso, to: iso }))
+      .sort((a, b) => (a.done - b.done) || (a.n - b.n));
+    await this.indexHw(homework);
     const note = stale ? '⚠️ eMaktab сейчас недоступен — показываю сохранённое' : undefined;
-    return { html: dayHtml(iso, st, { note }), markup: this.dayKeyboard(iso) };
+    return { html: dayHtml(iso, st, { note, homework, banner: opts.banner }), markup: this.dayKeyboard(iso, opts) };
   }
 
   async weekScreen(monday) {
@@ -182,11 +404,30 @@ export class BotLogic {
 
   async profileScreen() {
     const ctx = await this.context();
-    const last = await this.s.get('lastCheck');
-    return { html: profileHtml(ctx, { lastCheck: last }) };
+    let q = null;
+    try {
+      q = await this.quarter();
+    } catch (e) {
+      if (!(e instanceof AuthBlocked)) throw e;
+    }
+    const period = (ctx.periods || []).find((p) => p.isDefault);
+    return profileHtml(ctx, q, { periodName: period?.name, today: todayISO(), lastCheck: await this.s.get('lastCheck') });
   }
 
-  // ---------- проверка изменений ----------
+  async settingsScreen() {
+    const q = await this.quarter();
+    const off = new Set((await this.settings()).siteHwOff);
+    const subj = q.subjects.map((s) => [s.id, s.name]).sort((a, b) => a[1].localeCompare(b[1], 'ru'));
+    const rows = [];
+    for (let i = 0; i < subj.length; i += 2) {
+      rows.push(subj.slice(i, i + 2).map(([id, name]) => btn(`${off.has(id) ? '❌' : '✅'} ${name}`, `st:${id}`)));
+    }
+    const text = '⚙️ <b>Домашка с сайта</b>\n\nНажми на предмет, чтобы включить ✅ или выключить ❌ его домашку из eMaktab. '
+      + 'Твоя собственная домашка ✍️ показывается всегда.';
+    return { text, markup: kb(rows) };
+  }
+
+  // ======================= проверка изменений =======================
 
   async check({ notify = true } = {}) {
     const today = todayISO();
@@ -197,7 +438,7 @@ export class BotLogic {
     for (let iso = today; iso <= end; iso = addDays(iso, 1)) {
       const wkMon = mondayOf(iso);
       const weekHasData = Object.keys(days).some((d) => d >= wkMon && d <= addDays(wkMon, 6));
-      if (!weekHasData) continue; // расписание недели ещё не опубликовано
+      if (!weekHasData) continue;
       const day = days[iso] || { lessons: [] };
       const sig = JSON.stringify(day.lessons.map((l) => [l.n, l.subjId, l.canceled]));
       const prev = await this.s.get(`snap:${iso}`);
@@ -206,17 +447,31 @@ export class BotLogic {
       changed++;
       await this.s.put(`old:${iso}`, prev.day);
       if (notify) {
-        const st = await this.dayStatus(iso, days);
-        await this.tg.sendRich(this.owner,
-          dayHtml(iso, st, { banner: '🔄 <b>Расписание обновилось</b>' }),
-          { reply_markup: this.dayKeyboard(iso, { withOld: true }) });
+        const { html, markup } = await this.dayScreen(iso, { withOld: true, banner: '🔄 <b>Расписание обновилось</b>' });
+        await this.tg.sendRich(this.owner, html, { reply_markup: markup });
       }
     }
-    // чистим старые снимки
-    const old = await this.s.list({ prefix: 'snap:' });
-    for (const key of old.keys()) if (key.slice(5) < addDays(today, -7)) await this.s.delete(key);
+    await this.cleanup(today);
     await this.s.put('lastCheck', `${ddmm(today)} в ${localHM()}`);
     return changed;
+  }
+
+  async cleanup(today) {
+    const weekAgo = addDays(today, -7), monthAgo = addDays(today, -30);
+    for (const prefix of ['snap:', 'old:']) {
+      for (const key of (await this.s.list({ prefix })).keys()) {
+        if (key.slice(prefix.length) < weekAgo) await this.s.delete(key);
+      }
+    }
+    for (const [key, h] of await this.s.list({ prefix: 'myhw:' })) {
+      if (h.date < monthAgo) await this.s.delete(key);
+    }
+    const index = (await this.s.get('hwindex')) || {};
+    let dirty = false;
+    for (const [id, ref] of Object.entries(index)) {
+      if (ref.date < monthAgo) { delete index[id]; await this.s.delete(`hwmeta:${id}`); dirty = true; }
+    }
+    if (dirty) await this.s.put('hwindex', index);
   }
 
   async cron() {
@@ -227,7 +482,7 @@ export class BotLogic {
     }
   }
 
-  // ---------- Telegram ----------
+  // ======================= Telegram =======================
 
   async handleUpdate(u) {
     const chatId = String(u.message?.chat?.id ?? u.callback_query?.message?.chat?.id ?? '');
@@ -238,16 +493,21 @@ export class BotLogic {
     }
     try {
       if (u.callback_query) await this.onCallback(u.callback_query);
+      else if (u.message?.photo) await this.onPhoto(u.message);
       else if (u.message?.text) await this.onText(u.message.text.trim());
     } catch (e) {
       if (u.callback_query) await this.tg.call('answerCallbackQuery', { callback_query_id: u.callback_query.id });
       if (e instanceof AuthBlocked) {
-        await this.tg.send(this.owner, '⚠️ eMaktab сейчас недоступен, а сохранённых данных на эту дату нет. Нажми /retry позже.');
+        await this.tg.send(this.owner, '⚠️ eMaktab сейчас недоступен, а сохранённых данных нет. Нажми /retry позже.');
       } else {
         console.log('update error', e.stack || e);
-        await this.tg.send(this.owner, `⚠️ Ошибка: ${String(e.message || e).slice(0, 300)}`);
+        await this.tg.send(this.owner, `⚠️ Ошибка: ${esc(String(e.message || e).slice(0, 300))}`);
       }
     }
+  }
+
+  reply(text, markup) {
+    return this.tg.send(this.owner, text, markup ? { reply_markup: markup } : {});
   }
 
   async showDay(iso) {
@@ -255,63 +515,173 @@ export class BotLogic {
     await this.tg.sendRich(this.owner, html, { reply_markup: markup });
   }
 
-  async onText(text) {
-    const cmd = text.split(/[\s@]/)[0].toLowerCase();
-    const today = todayISO();
-    if (cmd === '/start') {
-      await this.tg.send(this.owner, `Привет! 👋\n\n${HELP}`, { reply_markup: MAIN_KEYBOARD });
+  async onPhoto(m) {
+    const photo = m.photo.at(-1).file_id;
+    const state = await this.s.get('state');
+    if (state?.step === 'hw_text') {
+      await this.createOwnHw(state, (m.caption || '').trim() || '📷 (задание на фото)', photo);
       return;
     }
-    if (cmd === '/help') return void await this.tg.send(this.owner, HELP, { reply_markup: MAIN_KEYBOARD });
+    if (state?.step === 'hw_photo') {
+      const it = await this.getHwItem(state.key);
+      if (it) {
+        const photos = [...(it.photos || []), photo];
+        await this.updateHw(state.key, { photos });
+        await this.reply(`📷 Фото добавлено (${photos.length}). Пришли ещё или нажми «Готово».`,
+          kb([[btn('✅ Готово', `hi:${state.key}:a:`)]]));
+      }
+      return;
+    }
+    await this.reply('Чтобы прикрепить фото к домашке, открой задание (📖 Домашка) и нажми «📎 Добавить фото».');
+  }
+
+  async onText(text) {
+    const cmd = text.split(/[\s@]/)[0].toLowerCase();
+    const isMenu = text.startsWith('/') || Object.values(BTN).includes(text);
+    const state = await this.s.get('state');
+    if (state && isMenu) await this.s.delete('state');
+    if (state?.step === 'hw_text' && !isMenu) return this.createOwnHw(state, text);
+
+    const today = todayISO();
+    const rich = (html, markup) => this.tg.sendRich(this.owner, html, markup ? { reply_markup: markup } : {});
+    if (cmd === '/start') return void await this.reply(`Привет! 👋\n\n${HELP}`, MAIN_KEYBOARD);
+    if (cmd === '/help') return void await this.reply(HELP, MAIN_KEYBOARD);
     if (cmd === '/today' || text === BTN.today) return this.showDay(today);
     if (cmd === '/tomorrow' || text === BTN.tomorrow) return this.showDay(addDays(today, 1));
     if (cmd === '/week' || text === BTN.week) {
-      const { html, markup } = await this.weekScreen(this.currentMonday());
-      return void await this.tg.sendRich(this.owner, html, { reply_markup: markup });
+      const s = await this.weekScreen(this.currentMonday());
+      return void await rich(s.html, s.markup);
     }
-    if (cmd === '/profile' || text === BTN.profile) {
-      const { html } = await this.profileScreen();
-      return void await this.tg.sendRich(this.owner, html);
+    if (cmd === '/homework' || text === BTN.hw) {
+      const s = await this.hwListScreen();
+      return void await rich(s.html, s.markup);
+    }
+    if (cmd === '/profile' || text === BTN.profile) return void await rich(await this.profileScreen());
+    if (cmd === '/settings' || text === BTN.settings) {
+      const s = await this.settingsScreen();
+      return void await this.reply(s.text, s.markup);
     }
     if (cmd === '/check') {
       const n = await this.check();
-      await this.tg.send(this.owner, n ? `Проверил: изменений — ${n} (сообщения выше).` : '✅ Проверил: расписание не изменилось.');
-      return;
+      return void await this.reply(n ? `Проверил: изменений — ${n} (сообщения выше).` : '✅ Проверил: расписание не изменилось.');
     }
     if (cmd === '/retry') {
       let r;
       try {
         r = await this.relogin({ force: true });
       } catch (e) {
-        if (e instanceof AuthBlocked) return; // сообщение о проблеме уже отправлено
+        if (e instanceof AuthBlocked) return;
         throw e;
       }
-      if (!r.recovered) await this.tg.send(this.owner, '✅ Вход в eMaktab работает.');
+      if (!r.recovered) await this.reply('✅ Вход в eMaktab работает.');
       return;
     }
     const iso = parseDateQuery(text, today);
     if (iso) return this.showDay(iso);
-    await this.tg.send(this.owner, `Не понял 🤔\n\n${HELP}`, { reply_markup: MAIN_KEYBOARD });
+    await this.reply(`Не понял 🤔\n\n${HELP}`, MAIN_KEYBOARD);
   }
 
   async onCallback(q) {
-    const [kind, arg] = (q.data || '').split(':');
+    const [kind, a = '', b = '', c = ''] = (q.data || '').split(':');
     const msgId = q.message?.message_id;
-    if (kind === 'd') {
-      const { html, markup } = await this.dayScreen(arg);
-      await this.tg.editRich(this.owner, msgId, html, { reply_markup: markup });
-    } else if (kind === 'w') {
-      const { html, markup } = await this.weekScreen(arg);
-      await this.tg.editRich(this.owner, msgId, html, { reply_markup: markup });
-    } else if (kind === 'old') {
-      const day = await this.s.get(`old:${arg}`);
-      const st = day && day.lessons.length ? { status: 'ok', day } : { status: 'free' };
-      await this.tg.sendRich(this.owner, dayHtml(arg, st, { banner: '🕓 <b>Старое расписание</b> (до обновления)' }));
+    const edit = (html, markup) => this.tg.editRich(this.owner, msgId, html, { reply_markup: markup });
+    const editText = (text, markup) => this.tg.call('editMessageText', {
+      chat_id: this.owner, message_id: msgId, text, parse_mode: 'HTML', ...(markup ? { reply_markup: markup } : {}),
+    });
+    let toast;
+
+    switch (kind) {
+      case 'd': { const s = await this.dayScreen(a); await edit(s.html, s.markup); break; }
+      case 'w': { const s = await this.weekScreen(a); await edit(s.html, s.markup); break; }
+      case 'old': {
+        const day = await this.s.get(`old:${a}`);
+        const st = day && day.lessons.length ? { status: 'ok', day } : { status: 'free' };
+        await this.tg.sendRich(this.owner, dayHtml(a, st, { banner: '🕓 <b>Старое расписание</b> (до обновления)' }));
+        break;
+      }
+      // --- домашка: список и карточка ---
+      case 'hl': { const s = await this.hwListScreen(a || 'a', b); await edit(s.html, s.markup); break; }
+      case 'hi': {
+        await this.s.delete('state');
+        const it = await this.getHwItem(a);
+        if (!it) toast = 'Задание не найдено';
+        else await this.tg.sendRich(this.owner, hwItemHtml(it), { reply_markup: this.hwItemKeyboard(it, `hl:${b || 'a'}:${c}`) });
+        break;
+      }
+      case 'hd': case 'hf': case 'hp': {
+        const it = await this.getHwItem(a);
+        if (!it) { toast = 'Задание не найдено'; break; }
+        const patch = kind === 'hd' ? { done: !it.done } : kind === 'hf' ? { diff: Number(b) } : { imp: Number(b) };
+        await this.updateHw(a, patch);
+        const upd = { ...it, ...patch };
+        toast = kind === 'hd' ? (upd.done ? '✅ Сделано' : '↩️ Снова не сделано') : 'Сохранено';
+        await edit(hwItemHtml(upd), this.hwItemKeyboard(upd));
+        break;
+      }
+      case 'hs': {
+        const it = await this.getHwItem(a);
+        const caption = it ? `${it.subj}, ${ddmm(it.date)}` : '';
+        if (it?.photos?.length === 1) await this.tg.call('sendPhoto', { chat_id: this.owner, photo: it.photos[0], caption });
+        else if (it?.photos?.length) {
+          await this.tg.call('sendMediaGroup', {
+            chat_id: this.owner,
+            media: it.photos.slice(0, 10).map((p, i) => ({ type: 'photo', media: p, ...(i ? {} : { caption }) })),
+          });
+        }
+        break;
+      }
+      case 'ha':
+        await this.s.put('state', { step: 'hw_photo', key: a });
+        await this.reply('📎 Пришли фото (можно несколько).', kb([[btn('✖️ Отмена', 'hc')]]));
+        break;
+      case 'hx': {
+        if (a.startsWith('m')) await this.s.delete(`myhw:${a.slice(1)}`);
+        else await this.updateHw(a, { hidden: true });
+        toast = a.startsWith('m') ? '🗑 Удалено' : '🙈 Скрыто';
+        const s = await this.hwListScreen();
+        await edit(s.html, s.markup);
+        break;
+      }
+      // --- своя домашка: мастер записи ---
+      case 'hn': {
+        await this.s.delete('state');
+        const s = await this.addHwStart(a);
+        await this.reply(s.text, s.markup);
+        break;
+      }
+      case 'hj': { const s = await this.addHwPickLesson(a); await editText(s.text, s.markup); break; }
+      case 'hw': { const s = await this.addHwAskText(a, b); await editText(s.text, s.markup); break; }
+      case 'hc':
+        await this.s.delete('state');
+        await editText('✖️ Отменено');
+        break;
+      case 'nf':
+        await this.updateHw(a, { diff: Number(b) });
+        await editText(`Сложность: ${DIFF[b]} ${DIFF_NAME[b]}\n\n<b>Какая важность?</b> (1 — можно не спешить, 4 — очень важно)`,
+          kb([[1, 2, 3, 4].map((v) => btn(IMP[v], `ni:${a}:${v}`))]));
+        break;
+      case 'ni':
+        await this.updateHw(a, { imp: Number(b) });
+        await this.s.put('state', { step: 'hw_photo', key: a });
+        await editText(`Важность: ${IMP[b]}\n\n📎 Прикрепить фото? Пришли его или нажми «Готово».`,
+          kb([[btn('✅ Готово', `hi:${a}:a:`)]]));
+        break;
+      // --- настройки ---
+      case 'st': {
+        const st = await this.settings();
+        const off = new Set(st.siteHwOff);
+        if (off.has(a)) off.delete(a); else off.add(a);
+        await this.s.put('settings', { ...st, siteHwOff: [...off] });
+        const s = await this.settingsScreen();
+        await editText(s.text, s.markup);
+        break;
+      }
+      default: break;
     }
-    await this.tg.call('answerCallbackQuery', { callback_query_id: q.id });
+    await this.tg.call('answerCallbackQuery', { callback_query_id: q.id, ...(toast ? { text: toast } : {}) });
   }
 
-  // ---------- первичная настройка ----------
+  // ======================= первичная настройка =======================
 
   async setup(origin, secret) {
     const hook = await this.tg.call('setWebhook', {
@@ -325,13 +695,14 @@ export class BotLogic {
         { command: 'today', description: 'Расписание на сегодня' },
         { command: 'tomorrow', description: 'Расписание на завтра' },
         { command: 'week', description: 'Расписание на неделю' },
+        { command: 'homework', description: 'Домашка' },
         { command: 'profile', description: 'Профиль' },
+        { command: 'settings', description: 'Настройки' },
         { command: 'check', description: 'Проверить изменения сейчас' },
         { command: 'retry', description: 'Снова войти в eMaktab' },
         { command: 'help', description: 'Что умеет бот' },
       ],
     });
-    // первый снимок расписания — без уведомлений
     let first = 'skipped';
     try {
       if (!(await this.s.get('lastCheck'))) { await this.check({ notify: false }); first = 'ok'; }

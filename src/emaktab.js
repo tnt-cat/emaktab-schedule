@@ -198,6 +198,7 @@ export function compactDiary(json) {
     out[isoFromUnix(+d.date)] = {
       sor: (d.sorSochs || []).length,
       lessons: (d.lessons || []).map((l) => ({
+        id: String(l.id || ''),
         n: l.number,
         subj: l.subject?.name || '?',
         subjId: l.subject?.id || '',
@@ -212,4 +213,46 @@ export function compactDiary(json) {
     };
   }
   return out;
+}
+
+// Ответ /api/v2/marks/school/.../person/... → данные четверти для профиля и оценок.
+export function compactQuarter(json) {
+  const subjects = (json.subjects || []).map((s) => {
+    const marks = [];
+    for (const w of s.works || []) {
+      for (const mk of w.marks || []) {
+        const test = mk.type === 'VariableUpperBoundary' || !!w.maxMarkValue;
+        const v = Number(String(mk.score ?? mk.value).replace(',', '.'));
+        if (Number.isNaN(v)) continue;
+        marks.push({
+          v, test, max: test ? Number(w.maxMarkValue) || null : 10,
+          work: w.name || '', date: w.date ? isoFromUnix(+w.date) : null,
+        });
+      }
+    }
+    const simple = marks.filter((m) => !m.test).map((m) => m.v);
+    const testSum = marks.filter((m) => m.test).reduce((a, m) => a + m.v, 0);
+    const avg = simple.length ? simple.reduce((a, b) => a + b, 0) / simple.length : null;
+    const score = Math.round((simple.length >= 4 ? avg : 0) + testSum);
+    const log = s.lessonLogEntries || [];
+    return {
+      id: String(s.id),
+      name: s.name,
+      marks,
+      simpleCount: simple.length,
+      avg,
+      testSum,
+      score,
+      ill: log.filter((e) => e.value === 'Б').length,
+      reason: log.filter((e) => e.value === 'П').length,
+      other: log.filter((e) => e.value !== 'Б' && e.value !== 'П').length,
+      late: s.countBeingLate || 0,
+    };
+  });
+  return {
+    periodId: String(json.periodId || ''),
+    start: json.dateStart ? isoFromUnix(+json.dateStart) : null,
+    finish: json.dateFinish ? isoFromUnix(+json.dateFinish) : null,
+    subjects,
+  };
 }
