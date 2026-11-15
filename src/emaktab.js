@@ -235,9 +235,13 @@ export function compactQuarter(json) {
     const avg = simple.length ? simple.reduce((a, b) => a + b, 0) / simple.length : null;
     const score = Math.round((simple.length >= 4 ? avg : 0) + testSum);
     const log = s.lessonLogEntries || [];
+    const rec = s.recommendedMarks || {};
+    const site = Number(rec.finalRecommendedMarkScore?.value);
     return {
       id: String(s.id),
       name: s.name,
+      half: rec.finalRecommendedMarkJournalValue === '<100', // предмет оценивается за полугодие
+      siteScore: Number.isFinite(site) ? site : null,
       marks,
       simpleCount: simple.length,
       avg,

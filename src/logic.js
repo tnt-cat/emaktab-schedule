@@ -2,7 +2,7 @@
 import { Emaktab, NeedLogin, compactDiary, compactQuarter } from './emaktab.js';
 import { Telegram } from './telegram.js';
 import {
-  dayHtml, weekHtml, profileHtml, hwListHtml, hwItemHtml, esc, DIFF, DIFF_NAME, IMP,
+  dayHtml, weekHtml, profileHtml, hwListHtml, hwItemHtml, esc, subjName, DIFF, DIFF_NAME, IMP,
 } from './render.js';
 import {
   todayISO, localHM, addDays, weekday, mondayOf, unixMidnight, parseDateQuery,
@@ -152,17 +152,37 @@ export class BotLogic {
     return { days: all, stale };
   }
 
+  async fetchQuarter(ctx, periodId) {
+    const json = await this.withSession(() => this.em.api(
+      `/api/v2/marks/school/${ctx.schoolId}/person/${ctx.personId}`,
+      { groupId: ctx.groupId, periodId },
+    ));
+    return compactQuarter(json);
+  }
+
+  // Текущая четверть. У полугодовых предметов добавляем оценки первой четверти полугодия.
   async quarter() {
     const cached = await this.s.get('quarter');
     if (cached && Date.now() - cached.at < WEEK_FRESH) return cached.q;
     const ctx = await this.context();
-    const period = (ctx.periods || []).find((p) => p.isDefault);
+    const periods = ctx.periods || [];
+    const period = periods.find((p) => p.isDefault);
     try {
-      const json = await this.withSession(() => this.em.api(
-        `/api/v2/marks/school/${ctx.schoolId}/person/${ctx.personId}`,
-        { groupId: ctx.groupId, periodId: period?.id || '' },
-      ));
-      const q = compactQuarter(json);
+      const q = await this.fetchQuarter(ctx, period?.id || '');
+      const pair = period && period.number % 2 === 1 ? periods.find((p) => p.number === period.number - 1) : null;
+      if (pair && q.subjects.some((s) => s.half)) {
+        const prev = await this.fetchQuarter(ctx, pair.id);
+        for (const s of q.subjects) {
+          const p = prev.subjects.find((x) => x.id === s.id);
+          if (!s.half || !p) continue;
+          s.marks = [...p.marks, ...s.marks];
+          s.simpleCount += p.simpleCount;
+          s.testSum += p.testSum;
+          const simple = s.marks.filter((m) => !m.test).map((m) => m.v);
+          s.avg = simple.length ? simple.reduce((a, b) => a + b, 0) / simple.length : null;
+          s.score = Math.round((simple.length >= 4 ? s.avg : 0) + s.testSum);
+        }
+      }
       await this.s.put('quarter', { at: Date.now(), q });
       return q;
     } catch (e) {
@@ -286,7 +306,7 @@ export class BotLogic {
     const filters = [['a', 'Все'], ...[1, 2, 3].filter((v) => diffs.has(v)).map((v) => [String(v), `${DIFF[v]} ${DIFF_NAME[v]}`])];
     if (filters.length > 2) rows.push(filters.map(([f, t]) => btn(filter === f ? `• ${t}` : t, `hl:${f}:${date}`)));
     shown.forEach((it, idx) => rows.push([btn(
-      `${idx + 1}. ${it.done ? '✅ ' : ''}${it.subj} · ${WD_SHORT[weekday(it.date)]} ${ddmm(it.date)}`,
+      `${idx + 1}. ${it.done ? '✅ ' : ''}${subjName(it.subj)} · ${WD_SHORT[weekday(it.date)]} ${ddmm(it.date)}`,
       `hi:${it.key}:${filter}:${date}`,
     )]));
     rows.push([btn('➕ Записать домашку', `hn:${date}`)]);
@@ -299,7 +319,7 @@ export class BotLogic {
       const { days } = await this.getWeek(mondayOf(date));
       const st = await this.dayStatus(date, days);
       if (st.status !== 'ok') return { text: `В ${shortHuman(date)} уроков нет.`, markup: null };
-      const rows = st.day.lessons.filter((l) => !l.canceled).map((l) => [btn(`${l.n}. ${l.subj}`, `hw:${date}:${l.n}`)]);
+      const rows = st.day.lessons.filter((l) => !l.canceled).map((l) => [btn(`${l.n}. ${subjName(l.subj)}`, `hw:${date}:${l.n}`)]);
       rows.push([btn('✖️ Отмена', 'hc')]);
       return { text: `✍️ На какой урок (${shortHuman(date)})?`, markup: kb(rows) };
     }
@@ -311,7 +331,7 @@ export class BotLogic {
     }
     const list = [...subjects].sort((a, b) => a[1].localeCompare(b[1], 'ru'));
     const rows = [];
-    for (let i = 0; i < list.length; i += 2) rows.push(list.slice(i, i + 2).map(([id, name]) => btn(name, `hj:${id}`)));
+    for (let i = 0; i < list.length; i += 2) rows.push(list.slice(i, i + 2).map(([id, name]) => btn(subjName(name), `hj:${id}`)));
     rows.push([btn('✖️ Отмена', 'hc')]);
     return { text: '✍️ По какому предмету домашка?', markup: kb(rows) };
   }
@@ -420,7 +440,7 @@ export class BotLogic {
     const subj = q.subjects.map((s) => [s.id, s.name]).sort((a, b) => a[1].localeCompare(b[1], 'ru'));
     const rows = [];
     for (let i = 0; i < subj.length; i += 2) {
-      rows.push(subj.slice(i, i + 2).map(([id, name]) => btn(`${off.has(id) ? '❌' : '✅'} ${name}`, `st:${id}`)));
+      rows.push(subj.slice(i, i + 2).map(([id, name]) => btn(`${off.has(id) ? '❌' : '✅'} ${subjName(name)}`, `st:${id}`)));
     }
     const text = '⚙️ <b>Домашка с сайта</b>\n\nНажми на предмет, чтобы включить ✅ или выключить ❌ его домашку из eMaktab. '
       + 'Твоя собственная домашка ✍️ показывается всегда.';

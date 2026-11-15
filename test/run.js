@@ -12,7 +12,8 @@ const loginHtml = fs.readFileSync(path.join(DATA, 'scout/pages/01_login.html'), 
 const marksHtml = fs.readFileSync(path.join(DATA, 'scout/pages/03_marks.html'), 'utf8');
 const diary = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/diary_long.json'), 'utf8'));
 // для теста берём насыщенную 1-ю четверть, но с датами 2-й
-const quarter = { ...JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/quarter_1.json'), 'utf8')), dateFinish: '1798329600' };
+const quarter1 = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/quarter_1.json'), 'utf8'));
+const quarter2 = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/quarter_2.json'), 'utf8'));
 
 const server = { sessions: new Set(), password: 'secret', calls: [], msgId: 100, mutate: null, logins: 0 };
 
@@ -63,7 +64,9 @@ http.createServer((req, res) => {
       if (server.mutate) days = server.mutate(days);
       return send(200, { ...diary, days }, 'application/json; charset=utf-8');
     }
-    if (url.pathname.startsWith('/api/v2/marks/school/')) return send(200, quarter, 'application/json');
+    if (url.pathname.startsWith('/api/v2/marks/school/')) {
+      return send(200, url.searchParams.get('periodId') === quarter1.periodId ? quarter1 : quarter2, 'application/json');
+    }
     send(404, 'not found');
   });
 }).listen(PORT);
@@ -132,14 +135,16 @@ check('Неделя: 6 дней', (text(c[0]).match(/<h3>/g) || []).length === 6
 
 await bot.handleUpdate(msg('👤 Профиль')); c = take(); show(c);
 check('Профиль: имя и класс', /Elyorbek Choriyev/.test(text(c[0])) && /10-D/.test(text(c[0])));
-check('Профиль: средний балл, лучший предмет, конец четверти', /Средний балл/.test(text(c[0])) && /физ-ра — 94/.test(text(c[0])) && /Слабее всего<\/td><td>Рус\.яз — 27/.test(text(c[0])) && /До конца четверти/.test(text(c[0])));
-check('Профиль: пропуски Б и П', text(c[0]).includes('По болезни (Б)</td><td>12') && text(c[0]).includes('причине (П)</td><td>8'));
-check('Профиль: мало оценок', /Мало оценок/.test(text(c[0])) && /Воспитание — ещё 1/.test(text(c[0])));
+check('Профиль: лучший/слабый по полугодовым', /Истор\.Узб\.\* — 56|Истор\.Узб\. — 56/.test(text(c[0])) && /Слабее всего<\/td><td>Рус\.яз — 27/.test(text(c[0])) && /До конца четверти/.test(text(c[0])));
+check('Профиль: «По причине (П)»', text(c[0]).includes('По причине (П)</td><td>0'));
+check('Профиль: нужно минимум 4 + список со стрелками', /Нужно минимум 4 оценки для четвертной/.test(text(c[0])) && text(c[0]).includes('→ Анг.яз</td><td>ещё 3') && text(c[0]).includes('→ Воспитание*</td><td>ещё 1'));
+check('Профиль: все 19 предметов в таблице, Информатика сокращена', (text(c[0]).match(/<tr><td>[^<]+<\/td><td>[^<]*<\/td><td>[^<]*<\/td><\/tr>/g) || []).length === 19 && text(c[0]).includes('<td>Информатика</td><td>4 10</td>'));
+check('Профиль: полугодовые с баллами сайта', text(c[0]).includes('<td>Рус.яз*</td><td>7 6 6 27/50</td><td>27</td>'));
 
 // ---------- домашка ----------
 const kbOf = (x) => x.payload.reply_markup?.inline_keyboard?.flat() || [];
 await bot.handleUpdate(msg('📖 Домашка')); c = take(); show(c);
-check('Домашка: список на 2 недели', /Домашка на 2 недели/.test(text(c[0])) && /<ol>/.test(text(c[0])));
+check('Домашка: таблица на 2 недели без легенды', /Домашка на 2 недели/.test(text(c[0])) && /<table bordered><tr><td>1<\/td>/.test(text(c[0])) && !/сложность,/.test(text(c[0])));
 const first = kbOf(c[0]).find((b) => b.callback_data.startsWith('hi:'));
 check('Домашка: кнопки заданий', !!first);
 await bot.handleUpdate(cb(first.callback_data)); c = take(); show(c);
@@ -149,10 +154,10 @@ await bot.handleUpdate(cb(`hf:${key}:3`)); c = take();
 await bot.handleUpdate(cb(`hp:${key}:4`)); c = take();
 check('Сложность и важность сохранились', /🔴 Трудно/.test(text(c[0])) && /4️⃣/.test(text(c[0])));
 await bot.handleUpdate(msg('📖 Домашка')); c = take();
-check('Важное — первым в списке', /<ol><li>🔴4️⃣/.test(text(c[0])));
+check('Важное — первым в списке', /<tr><td>1<\/td><td>🔴4️⃣/.test(text(c[0])));
 check('Фильтр по сложности: есть кнопка «Трудно»', kbOf(c[0]).some((b) => b.callback_data === 'hl:3:'));
 await bot.handleUpdate(cb('hl:3:')); c = take();
-check('Фильтр «Трудно»: одно задание', (text(c[0]).match(/<li>/g) || []).length === 1);
+check('Фильтр «Трудно»: одно задание', (text(c[0]).match(/<tr>/g) || []).length === 1);
 await bot.handleUpdate(cb(`hd:${key}`)); c = take();
 check('Отметка «сделано»', /✅ сделано/.test(text(c[0])));
 

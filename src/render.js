@@ -1,12 +1,17 @@
 // Оформление сообщений (Rich Messages, HTML-режим).
-import { humanDate, shortHuman, weekday, addDays, ddmm, MONTHS_GEN } from './time.js';
+import { humanDate, shortHuman, weekday, addDays, ddmm, MONTHS_GEN, WD_SHORT } from './time.js';
+
+const WD_SHORT_LOWER = WD_SHORT.map((w) => w.toLowerCase());
+
+const SHORT_NAMES = { 'Информатика и ИКТ': 'Информатика' };
+export const subjName = (n) => SHORT_NAMES[n] || n;
 
 export const esc = (s) => String(s ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 function lessonsTable(lessons) {
   const rows = lessons.map((l) => {
-    const subj = l.canceled ? `<s>${esc(l.subj)}</s> ❌` : esc(l.subj);
+    const subj = l.canceled ? `<s>${esc(subjName(l.subj))}</s> ❌` : esc(subjName(l.subj));
     return `<tr><td>${l.n}</td><td>${subj}</td><td>${l.start} – ${l.end}</td></tr>`;
   });
   return `<table bordered>${rows.join('')}</table>`;
@@ -21,7 +26,7 @@ export function hwLine(it, { withDate = false } = {}) {
   const date = withDate ? ` <i>(${shortHuman(it.date)})</i>` : '';
   const text = it.done ? `<s>${esc(it.text)}</s> ✅` : esc(it.text);
   const tags = `${it.own ? ' ✍️' : ''}${it.photos?.length ? ' 📷' : ''}`;
-  return `${head} <b>${esc(it.subj)}</b>${date}: ${text}${tags}`;
+  return `${head} <b>${esc(subjName(it.subj))}</b>${date}: ${text}${tags}`;
 }
 
 function homeworkBlock(items) {
@@ -75,20 +80,21 @@ const plural = (n, one, few, many) => {
   return b === 1 ? one : many;
 };
 
+const fmtMark = (m) => (m.test ? `${m.v}/${m.max ?? '?'}` : String(m.v));
+
 export function profileHtml(ctx, q, { periodName, today, lastCheck } = {}) {
   let h = `<h2>👤 ${esc(ctx.name)}</h2><p>${esc(ctx.className)} · ${esc(ctx.school)} · ${ctx.studyYear}/${ctx.studyYear + 1}</p>`;
   if (!q) return h + '<p><i>Данные четверти пока недоступны</i></p>';
 
-  const subj = q.subjects.filter((s) => s.marks.length);
+  const score = (s) => s.siteScore ?? (s.score || null);
   const simple = q.subjects.flatMap((s) => s.marks.filter((m) => !m.test).map((m) => m.v));
   const avg = simple.length ? (simple.reduce((a, b) => a + b, 0) / simple.length).toFixed(2) : '—';
-  // лучший/слабый — среди предметов с контрольными (иначе факультативы без СОР всегда «слабее всего»)
-  const withTests = subj.filter((s) => s.testSum > 0);
-  const scored = (withTests.length ? withTests : subj.filter((s) => s.score > 0)).sort((a, b) => b.score - a.score);
+  const withTests = q.subjects.filter((s) => s.testSum > 0 && score(s));
+  const scored = (withTests.length ? withTests : q.subjects.filter((s) => score(s))).sort((a, b) => score(b) - score(a));
   const rows = [['Средний балл', simple.length ? `${avg} <i>(${simple.length} ${plural(simple.length, 'оценка', 'оценки', 'оценок')})</i>` : 'оценок пока нет']];
   if (scored.length) {
-    rows.push(['Лучший предмет', `${esc(scored[0].name)} — ${scored[0].score}`]);
-    rows.push(['Слабее всего', `${esc(scored.at(-1).name)} — ${scored.at(-1).score}`]);
+    rows.push(['Лучший предмет', `${esc(subjName(scored[0].name))} — ${score(scored[0])}`]);
+    rows.push(['Слабее всего', `${esc(subjName(scored.at(-1).name))} — ${score(scored.at(-1))}`]);
   }
   if (q.finish && today) {
     const left = Math.round((Date.parse(q.finish) - Date.parse(today)) / 86400000);
@@ -100,21 +106,24 @@ export function profileHtml(ctx, q, { periodName, today, lastCheck } = {}) {
   h += `<h3>📊 ${esc(periodName || 'Четверть')}</h3><table bordered>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
 
   const sum = (k) => q.subjects.reduce((a, s) => a + s[k], 0);
-  const abs = [['🤒 По болезни (Б)', sum('ill')], ['📝 По уважительной причине (П)', sum('reason')]];
+  const abs = [['🤒 По болезни (Б)', sum('ill')], ['📝 По причине (П)', sum('reason')]];
   if (sum('other')) abs.push(['🚫 Без причины', sum('other')]);
   abs.push(['⏰ Опоздания', sum('late')]);
   h += `<h3>🏥 Пропуски</h3><table bordered>${abs.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
 
-  const few = q.subjects.filter((s) => s.marks.length && s.simpleCount < 4);
+  const name = (s) => esc(subjName(s.name)) + (s.half ? '*' : '');
+  const few = q.subjects.filter((s) => s.simpleCount > 0 && s.simpleCount < 4);
   if (few.length) {
-    h += `<p>⚠️ <b>Мало оценок</b> (нужно минимум 4, иначе средняя не идёт в баллы): `
-      + few.map((s) => `${esc(s.name)} — ещё ${4 - s.simpleCount}`).join(', ') + '</p>';
+    h += '<p>⚠️ <b>Нужно минимум 4 оценки для четвертной</b>, иначе баллы не выйдут:</p>'
+      + `<table>${few.map((s) => `<tr><td>→ ${name(s)}</td><td>ещё ${4 - s.simpleCount}</td></tr>`).join('')}</table>`;
   }
-  if (subj.length) {
-    const list = [...subj].sort((a, b) => b.score - a.score)
-      .map((s) => `<tr><td>${esc(s.name)}</td><td>${s.score}</td><td>${s.avg !== null ? s.avg.toFixed(2) : '—'}</td></tr>`).join('');
-    h += `<details><summary>📋 Баллы по предметам</summary><table bordered striped><tr><th>Предмет</th><th>Баллы</th><th>Средняя</th></tr>${list}</table></details>`;
-  }
+  const list = q.subjects.map((s) => {
+    const marks = s.marks.map(fmtMark).join(' ') || '—';
+    return `<tr><td>${name(s)}</td><td>${marks}</td><td>${score(s) ?? '—'}</td></tr>`;
+  }).join('');
+  h += `<details><summary>📋 Оценки и баллы</summary><table bordered striped><tr><th>Предмет</th><th>Оценки</th><th>Баллы</th></tr>${list}</table>`;
+  if (q.subjects.some((s) => s.half)) h += '<p><i>* оценивается за полугодие, а не за четверть</i></p>';
+  h += '</details>';
   if (lastCheck) h += `<p><i>Последняя проверка: ${lastCheck}</i></p>`;
   return h;
 }
@@ -122,14 +131,18 @@ export function profileHtml(ctx, q, { periodName, today, lastCheck } = {}) {
 export function hwListHtml(items, { title, empty }) {
   let h = `<h2>${title}</h2>`;
   if (!items.length) return h + `<p>${empty}</p>`;
-  h += `<ol>${items.map((i) => `<li>${hwLine(i, { withDate: true })}</li>`).join('')}</ol>`;
-  h += '<p><i>🟢🟡🔴 — сложность, 1️⃣–4️⃣ — важность, ✍️ — записано тобой</i></p>';
-  return h;
+  const rows = items.map((it, i) => {
+    const text = it.done ? `<s>${esc(it.text)}</s> ✅` : esc(it.text);
+    const tags = `${it.own ? ' ✍️' : ''}${it.photos?.length ? ' 📷' : ''}`;
+    return `<tr><td>${i + 1}</td><td>${DIFF[it.diff] || ''}${IMP[it.imp] || ''}</td>`
+      + `<td><b>${esc(subjName(it.subj))}</b> <i>${WD_SHORT_LOWER[weekday(it.date)]} ${ddmm(it.date)}</i></td><td>${text}${tags}</td></tr>`;
+  });
+  return h + `<table bordered>${rows.join('')}</table>`;
 }
 
 export function hwItemHtml(it) {
   const rows = [
-    ['Предмет', esc(it.subj)],
+    ['Предмет', esc(subjName(it.subj))],
     ['Урок', `${shortHuman(it.date)}${it.n ? `, ${it.n}-й урок` : ''}`],
     ['Сложность', `${DIFF[it.diff]} ${DIFF_NAME[it.diff]}`],
     ['Важность', IMP[it.imp]],
@@ -137,7 +150,7 @@ export function hwItemHtml(it) {
     ['Статус', it.done ? '✅ сделано' : '⏳ не сделано'],
   ];
   if (it.photos?.length) rows.push(['Фото', `📷 ${it.photos.length}`]);
-  return `<h2>📖 ${esc(it.subj)}</h2><blockquote>${esc(it.text)}</blockquote>`
+  return `<h2>📖 ${esc(subjName(it.subj))}</h2><blockquote>${esc(it.text)}</blockquote>`
     + `<table bordered>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
 }
 
