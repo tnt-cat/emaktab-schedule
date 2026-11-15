@@ -1,0 +1,32 @@
+name: Разведчик 2
+
+on:
+  workflow_dispatch:
+
+jobs:
+  scout2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - run: pip install requests
+
+      - name: Разведка без браузера
+        run: python scout2.py
+        env:
+          EMAKTAB_LOGIN: ${{ secrets.EMAKTAB_LOGIN }}
+          EMAKTAB_PASSWORD: ${{ secrets.EMAKTAB_PASSWORD }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+
+      - name: Сохранить результат
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scout2
+          path: out/
+          retention-days: 3
