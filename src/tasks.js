@@ -1,6 +1,6 @@
 // Этап 3: проекты (большие задачи), допы, напоминания, ежедневная сводка и отчёт за день.
 import { esc, subjName, DIFF, IMP } from './render.js';
-import { emojiLabels, setEmojiMap } from './emoji.js';
+import { emojiLabels, setEmojiMap, UI_KEYS, ic, chip } from './emoji.js';
 import {
   todayISO, addDays, weekday, mondayOf, parseDateQuery, shortHuman, humanDate, ddmm, WEEKDAYS, WD_SHORT,
 } from './time.js';
@@ -65,29 +65,50 @@ export const taskMethods = {
     };
   },
 
-  // Карта «оценка → id премиум-эмодзи» из набора бота. Обновляется раз в сутки (если набора нет — раз в час).
+  // Карты «оценка/иконка → id премиум-эмодзи» из наборов бота. Обновляются раз в сутки (если набора нет — раз в час).
   async loadEmoji() {
     const st = await this.settings();
-    if (st.emoji === false) { setEmojiMap(null); return; }
+    if (st.emoji === false) { setEmojiMap(null, null); return; }
     let cached = await this.s.get('emojiMap');
-    const ttl = cached?.map ? 24 * 3600 * 1000 : 3600 * 1000;
+    const ttl = cached?.map && cached?.ui ? 24 * 3600 * 1000 : 3600 * 1000;
     if (!cached || Date.now() - cached.at > ttl) {
-      let map = null;
+      const load = async (name, keys) => {
+        const set = await this.tg.call('getStickerSet', { name });
+        if (!set?.ok || set.result.stickers.length !== keys.length) return null;
+        return Object.fromEntries(keys.map((k, i) => [k, set.result.stickers[i].custom_emoji_id]));
+      };
+      let map = null, ui = null;
       try {
         let bot = await this.s.get('botName');
         if (!bot) { bot = (await this.tg.call('getMe')).result?.username; if (bot) await this.s.put('botName', bot); }
-        const set = bot ? await this.tg.call('getStickerSet', { name: `grades_by_${bot}` }) : null;
-        const labels = emojiLabels();
-        if (set?.ok && set.result.stickers.length === labels.length) {
-          map = Object.fromEntries(labels.map((l, i) => [l, set.result.stickers[i].custom_emoji_id]));
+        if (bot) {
+          map = await load(`grades_by_${bot}`, emojiLabels());
+          ui = await load(`ui_by_${bot}`, UI_KEYS);
         }
       } catch (e) {
         console.log('emoji error', e);
       }
-      cached = { at: Date.now(), map };
+      cached = { at: Date.now(), map, ui };
       await this.s.put('emojiMap', cached);
     }
-    setEmojiMap(cached.map);
+    setEmojiMap(cached.map, cached.ui, !!st.emojiTables);
+  },
+
+  // Проверка: рисует ли Telegram свои эмодзи внутри таблиц.
+  async emojiTest() {
+    await this.s.delete('emojiMap');
+    await this.loadEmoji();
+    const st = await this.settings();
+    const row = `${chip('9')}${chip('Б')}${chip('10')}${chip('40/50')}`;
+    const html = '<h3>Вариант 1 — в таблице</h3>'
+      + `<table bordered><tr><td>Воспитание</td><td>${row}</td><td>40</td></tr><tr><td>Англ.</td><td>${chip('10')}</td><td>—</td></tr></table>`
+      + '<h3>Вариант 2 — списком</h3>'
+      + `<ul><li><b>Воспитание</b> · 40 — ${row}</li><li><b>Англ.</b> — ${chip('10')}</li></ul>`
+      + `<p>${ic('hw')} ${ic('site')} ${ic('done')} ${ic('d3')}${ic('i4')} ${ic('proj')} ${ic('dop')} ${ic('bell')}</p>`;
+    await this.tg.sendRich(this.owner, html, {
+      reply_markup: kb([[btn('✅ Таблица нормальная', 'et:1'), btn('❌ Таблица сломана', 'et:0')]]),
+    });
+    return st;
   },
 
   async projectsMenu() {
@@ -416,6 +437,13 @@ export const taskMethods = {
         await this.s.delete(`rem:${a}`);
         const s = await this.remindersMenu();
         await editText(`🗑 Удалено\n\n${s.text}`, s.markup);
+        return true;
+      }
+      case 'et': {
+        const st = await this.settings();
+        await this.s.put('settings', { ...st, emojiTables: a === '1' });
+        await this.loadEmoji();
+        await this.reply(a === '1' ? 'Понял: значки будут и в таблицах.' : 'Понял: в таблицах оставлю обычные эмодзи, а значки — в списках и заголовках.');
         return true;
       }
       case 'se': {

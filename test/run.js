@@ -38,7 +38,8 @@ http.createServer((req, res) => {
       if (method === 'getMe') return send(200, { ok: true, result: { username: 'test_bot' } }, 'application/json');
       if (method === 'getStickerSet') {
         if (!server.emojiSet) return send(200, { ok: false, description: 'STICKERSET_INVALID' }, 'application/json');
-        return send(200, { ok: true, result: { stickers: Array.from({ length: 182 }, (_, i) => ({ custom_emoji_id: `E${i}` })) } }, 'application/json');
+        const ui = payload.name.startsWith('ui_');
+        return send(200, { ok: true, result: { stickers: Array.from({ length: ui ? 29 : 182 }, (_, i) => ({ custom_emoji_id: `${ui ? 'U' : 'E'}${i}` })) } }, 'application/json');
       }
       server.calls.push({ method, payload });
       return send(200, { ok: true, result: { message_id: ++server.msgId } }, 'application/json');
@@ -146,28 +147,40 @@ check('Профиль: имя и класс', /Elyorbek Choriyev/.test(text(c[0]
 check('Профиль: лучший/слабый по полугодовым', /Истор\.Узб\.\* — 56|Истор\.Узб\. — 56/.test(text(c[0])) && /Слабее всего<\/td><td>Рус\.яз — 27/.test(text(c[0])) && /До конца четверти/.test(text(c[0])));
 check('Профиль: «По причине (П)» без переноса', text(c[0]).includes('По\u00a0причине\u00a0(П)</td><td>0'));
 check('Профиль: «Мало оценок» сворачивается', /<details><summary>⚠️ Мало оценок \(\d+\)<\/summary><p>Нужно минимум 4 оценки для четвертной/.test(text(c[0])) && text(c[0]).includes('<td>Анг.яз</td><td>ещё 3') && text(c[0]).includes('<td>Воспитание*</td><td>ещё 1'));
-check('Профиль: все 19 предметов в таблице, Информатика сокращена', (text(c[0]).match(/<tr><td>[^<]+<\/td><td>[^<]*<\/td><td>[^<]*<\/td><\/tr>/g) || []).length === 19 && text(c[0]).includes('<td>Информатика</td><td>4 10</td>'));
-check('Профиль: полугодовые с баллами сайта', text(c[0]).includes('<td>Рус.яз*</td><td>7 6 6 27/50</td><td>27</td>'));
+check('Профиль: все 19 предметов списком, Информатика сокращена', ((text(c[0]).split('Оценки и баллы</summary><ul>')[1] || '').match(/<li>/g) || []).length === 19 && text(c[0]).includes('<li><b>Информатика</b> — 4 10</li>'));
+check('Профиль: полугодовые с баллами сайта', text(c[0]).includes('<li><b>Рус.яз*</b> · <b>27</b> б. — 7 6 6 27/50</li>'));
 
 // ---------- домашка ----------
 const kbOf = (x) => x.payload.reply_markup?.inline_keyboard?.flat() || [];
 await bot.handleUpdate(msg('📖 Домашка')); c = take(); show(c);
-check('Домашка: таблица на 2 недели без легенды', /Домашка на 2 недели/.test(text(c[0])) && /<table bordered><tr><td>1<\/td>/.test(text(c[0])) && !/сложность,/.test(text(c[0])));
+check('Моя домашка: пока пусто, с сайта тут нет', /Своих заданий нет/.test(text(c[0])) && !/🏫/.test(text(c[0])));
+async function addOwn(subject, task, diff, imp) {
+  await bot.handleUpdate(cb('hn:')); let r = take();
+  await bot.handleUpdate(cb(kbOf(r[0]).find((b) => b.text === subject).callback_data)); r = take();
+  await bot.handleUpdate(cb(kbOf(r[0]).find((b) => b.text.startsWith('⭐')).callback_data)); take();
+  await bot.handleUpdate(msg(task)); r = take();
+  await bot.handleUpdate(cb(kbOf(r[0]).find((b) => b.callback_data.endsWith(`:${diff}`)).callback_data)); r = take();
+  await bot.handleUpdate(cb(kbOf(r[0]).find((b) => b.callback_data.endsWith(`:${imp}`)).callback_data)); take();
+  await bot.handleUpdate(cb('hc')); take();
+}
+await addOwn('Физика', 'задачи 1-5', 3, 4);
+await addOwn('Химия', 'выучить формулы', 1, 1);
+await bot.handleUpdate(msg('📖 Домашка')); c = take(); show(c);
+check('Моя домашка: таблица только своих', /Моя домашка/.test(text(c[0])) && (text(c[0]).match(/<tr>/g) || []).length === 2 && !/🏫/.test(text(c[0])));
+check('Важное — первым в списке', /<tr><td>1<\/td><td>🔴4️⃣/.test(text(c[0])));
 const first = kbOf(c[0]).find((b) => b.callback_data.startsWith('hi:'));
 check('Домашка: кнопки заданий', !!first);
-await bot.handleUpdate(cb(first.callback_data)); c = take(); show(c);
-check('Карточка задания', /Сложность/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data.startsWith('hf:')));
-const key = first.callback_data.split(':')[1];
-await bot.handleUpdate(cb(`hf:${key}:3`)); c = take();
-await bot.handleUpdate(cb(`hp:${key}:4`)); c = take();
-check('Сложность и важность сохранились', /🔴 Трудно/.test(text(c[0])) && /4️⃣/.test(text(c[0])));
-await bot.handleUpdate(msg('📖 Домашка')); c = take();
-check('Важное — первым в списке', /<tr><td>1<\/td><td>🔴4️⃣/.test(text(c[0])));
 check('Фильтр по сложности: есть кнопка «Трудно»', kbOf(c[0]).some((b) => b.callback_data === 'hl:3:'));
 await bot.handleUpdate(cb('hl:3:')); c = take();
 check('Фильтр «Трудно»: одно задание', (text(c[0]).match(/<tr>/g) || []).length === 1);
+await bot.handleUpdate(cb(first.callback_data)); c = take(); show(c);
+check('Карточка задания', /Сложность/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data.startsWith('hf:')));
+const key = first.callback_data.split(':')[1];
+await bot.handleUpdate(cb(`hf:${key}:2`)); c = take();
+await bot.handleUpdate(cb(`hp:${key}:3`)); c = take();
+check('Сложность и важность сохранились', /Средне/.test(text(c[0])) && /🟡3️⃣/.test(text(c[0])));
 await bot.handleUpdate(cb(`hd:${key}`)); c = take();
-check('Отметка «сделано»', /✅ сделано/.test(text(c[0])));
+check('Отметка «сделано»', /<td>Статус<\/td><td>сделано/.test(text(c[0])));
 
 // настройки: выключаем домашку по алгебре
 await bot.handleUpdate(msg('⚙️ Настройки')); c = take();
@@ -177,8 +190,8 @@ const alg = kbOf(c[0]).find((b) => / Алгебра$/.test(b.text));
 check('Настройки: предметы с переключателями', alg && alg.text.startsWith('✅'));
 await bot.handleUpdate(cb(alg.callback_data)); c = take();
 check('Настройки: алгебра выключена', kbOf(c[0]).some((b) => b.text === '❌ Алгебра'));
-await bot.handleUpdate(msg('📖 Домашка')); c = take();
-check('Домашка по алгебре с сайта скрыта', !/<b>Алгебра<\/b>/.test(text(c[0])));
+await bot.handleUpdate(msg('18.11')); c = take();
+check('Домашка по алгебре с сайта скрыта в дне', !/<b>Алгебра<\/b>/.test(text(c[0])) && /<b>Геометрия<\/b>/.test(text(c[0])));
 
 // своя домашка: предмет → урок → текст → сложность → важность → фото
 await bot.handleUpdate(cb('hn:')); c = take();
@@ -293,11 +306,20 @@ server.emojiSet = true;
 await storage.delete('emojiMap');
 await bot.handleUpdate(msg('👤 Профиль')); c = take();
 check('Значки: в профиле премиум-эмодзи (10 → E9, 27/50 → свой id)', text(c[0]).includes('<tg-emoji emoji-id="E9">🟩</tg-emoji>') && text(c[0]).includes(`emoji-id="E${12 + 21 + 26 + 31 + 41 + 27}"`));
+check('Иконки: заголовок профиля со своей иконкой', text(c[0]).startsWith('<h2><tg-emoji emoji-id="U11">👤</tg-emoji>'));
+await bot.handleUpdate(msg('📖 Домашка')); c = take();
+check('Иконки: в таблицах пока обычные эмодзи', /<table bordered>(?:(?!tg-emoji).)*<\/table>/s.test(text(c[0])));
+await bot.handleUpdate(msg('/emojitest')); c = take();
+check('/emojitest: оба варианта и кнопки', /Вариант 1/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data === 'et:1'));
+await bot.handleUpdate(cb('et:1')); take();
+await bot.handleUpdate(msg('📖 Домашка')); c = take();
+check('Иконки: после «таблица нормальная» — и в таблицах', /<table bordered>.*tg-emoji.*<\/table>/s.test(text(c[0])));
+await bot.handleUpdate(cb('et:0')); take();
 await bot.handleUpdate(msg('⚙️ Настройки')); c = take();
 check('Настройки: переключатель значков', kbOf(c[0]).some((b) => b.callback_data === 'se' && /вкл/.test(b.text)));
 await bot.handleUpdate(cb('se')); take();
 await bot.handleUpdate(msg('👤 Профиль')); c = take();
-check('Значки выключены → обычный текст', !text(c[0]).includes('tg-emoji') && text(c[0]).includes('<td>7 6 6 27/50</td>'));
+check('Значки выключены → обычный текст', !text(c[0]).includes('tg-emoji') && text(c[0]).includes('— 7 6 6 27/50</li>'));
 await bot.handleUpdate(cb('se')); take();
 server.emojiSet = false;
 await storage.delete('emojiMap');

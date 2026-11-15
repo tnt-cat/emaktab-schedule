@@ -3,7 +3,7 @@ import { humanDate, shortHuman, weekday, addDays, ddmm, MONTHS_GEN, WD_SHORT } f
 
 const WD_SHORT_LOWER = WD_SHORT.map((w) => w.toLowerCase());
 
-import { marksRow } from './emoji.js';
+import { marksRow, ic } from './emoji.js';
 
 const SHORT_NAMES = { 'Информатика и ИКТ': 'Информатика' };
 export const subjName = (n) => SHORT_NAMES[n] || n;
@@ -13,7 +13,7 @@ export const esc = (s) => String(s ?? '')
 
 function lessonsTable(lessons) {
   const rows = lessons.map((l) => {
-    const subj = l.canceled ? `<s>${esc(subjName(l.subj))}</s> ❌` : esc(subjName(l.subj));
+    const subj = l.canceled ? `<s>${esc(subjName(l.subj))}</s> ${ic('miss', { table: true })}` : esc(subjName(l.subj));
     return `<tr><td>${l.n}</td><td>${subj}</td><td>${l.start} – ${l.end}</td></tr>`;
   });
   return `<table bordered>${rows.join('')}</table>`;
@@ -23,11 +23,14 @@ export const DIFF = { 1: '🟢', 2: '🟡', 3: '🔴' };
 export const DIFF_NAME = { 1: 'Легко', 2: 'Средне', 3: 'Трудно' };
 export const IMP = { 1: '1️⃣', 2: '2️⃣', 3: '3️⃣', 4: '4️⃣' };
 
-export function hwLine(it, { withDate = false } = {}) {
-  const head = `${DIFF[it.diff] || ''}${IMP[it.imp] || ''}`;
+export const diffIc = (v, o) => ic(`d${v}`, o);
+export const impIc = (v, o) => ic(`i${v}`, o);
+
+export function hwLine(it, { withDate = false, table = false } = {}) {
+  const head = `${diffIc(it.diff, { table })}${impIc(it.imp, { table })}`;
   const date = withDate ? ` <i>(${shortHuman(it.date)})</i>` : '';
-  const text = it.done ? `<s>${esc(it.text)}</s> ✅` : esc(it.text);
-  const tags = `${it.own ? '' : ' 🏫'}${it.photos?.length ? ' 📷' : ''}`;
+  const text = it.done ? `<s>${esc(it.text)}</s> ${ic('done', { table })}` : esc(it.text);
+  const tags = `${it.own ? '' : ` ${ic('site', { table })}`}${it.photos?.length ? ` ${ic('photo', { table })}` : ''}`;
   return `${head} <b>${esc(subjName(it.subj))}</b>${date}: ${text}${tags}`;
 }
 
@@ -35,29 +38,29 @@ function homeworkBlock(items) {
   if (!items?.length) return '';
   const left = items.filter((i) => !i.done).length;
   const title = left === items.length ? `${items.length}` : `${left} из ${items.length}`;
-  return `<details><summary>📖 Домашка (${title})</summary><ul>${items.map((i) => `<li>${hwLine(i)}</li>`).join('')}</ul></details>`;
+  return `<details><summary>${ic('hw')} Домашка (${title})</summary><ul>${items.map((i) => `<li>${hwLine(i)}</li>`).join('')}</ul></details>`;
 }
 
 // status: 'ok' | 'free' (уроков нет) | 'sunday' | 'holiday' | 'nodata'
 export function emptyText(status) {
   return {
-    free: '🎉 Уроков нет',
-    sunday: '😴 Воскресенье — выходной',
-    holiday: '🎉 Праздник, уроков нет',
-    nodata: '🤷 Расписания на эту дату пока нет',
-  }[status] || '🤷 Нет данных';
+    free: `${ic('party')} Уроков нет`,
+    sunday: `${ic('party')} Воскресенье — выходной`,
+    holiday: `${ic('party')} Праздник, уроков нет`,
+    nodata: `${ic('wait')} Расписания на эту дату пока нет`,
+  }[status] || 'Нет данных';
 }
 
 export function dopsBlock(dops) {
   if (!dops?.length) return '';
-  return '<h3>🎓 Допы</h3><table bordered>' + dops.map((d) => `<tr><td>${esc(d.name)}</td><td>${d.start} – ${d.end}</td>`
-    + `<td>${d.task ? esc(d.task) + (d.taskDone ? ' ✅' : '') : '—'}</td></tr>`).join('') + '</table>';
+  return `<h3>${ic('dop')} Допы</h3><table bordered>` + dops.map((d) => `<tr><td>${esc(d.name)}</td><td>${d.start} – ${d.end}</td>`
+    + `<td>${d.task ? esc(d.task) + (d.taskDone ? ` ${ic('done', { table: true })}` : '') : '—'}</td></tr>`).join('') + '</table>';
 }
 
 export function dayHtml(iso, { status, day }, { banner, note, homework, dops } = {}) {
   let h = '';
   if (banner) h += `<p>${banner}</p>`;
-  h += `<h2>📅 ${humanDate(iso)}</h2>`;
+  h += `<h2>${ic('cal')} ${humanDate(iso)}</h2>`;
   if (status === 'ok') h += lessonsTable(day.lessons);
   else h += `<p>${emptyText(status)}</p>`;
   h += homeworkBlock(homework);
@@ -71,7 +74,7 @@ export function weekHtml(monday, days, { note } = {}) {
   const title = monday.slice(5, 7) === sat.slice(5, 7)
     ? `${+monday.slice(8)}–${+sat.slice(8)} ${MONTHS_GEN[+sat.slice(5, 7) - 1]}`
     : `${ddmm(monday)} – ${ddmm(sat)}`;
-  let h = `<h2>🗓 Неделя ${title}</h2>`;
+  let h = `<h2>${ic('cal')} Неделя ${title}</h2>`;
   for (let i = 0; i < 6; i++) {
     const iso = addDays(monday, i);
     const d = days[i];
@@ -91,7 +94,7 @@ const plural = (n, one, few, many) => {
 
 
 export function profileHtml(ctx, q, { periodName, today, lastCheck } = {}) {
-  let h = `<h2>👤 ${esc(ctx.name)}</h2><p>${esc(ctx.className)} · ${esc(ctx.school)} · ${ctx.studyYear}/${ctx.studyYear + 1}</p>`;
+  let h = `<h2>${ic('prof')} ${esc(ctx.name)}</h2><p>${esc(ctx.className)} · ${esc(ctx.school)} · ${ctx.studyYear}/${ctx.studyYear + 1}</p>`;
   if (!q) return h + '<p><i>Данные четверти пока недоступны</i></p>';
 
   const score = (s) => s.siteScore ?? (s.score || null);
@@ -111,27 +114,28 @@ export function profileHtml(ctx, q, { periodName, today, lastCheck } = {}) {
       rows.push(['До конца четверти', `${left} ${plural(left, 'день', 'дня', 'дней')} <i>(до ${+d} ${MONTHS_GEN[+m - 1]})</i>`]);
     }
   }
-  h += `<h3>📊 ${esc(periodName || 'Четверть')}</h3><table bordered>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
+  h += `<h3>${ic('chart')} ${esc(periodName || 'Четверть')}</h3><table bordered>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
 
   const sum = (k) => q.subjects.reduce((a, s) => a + s[k], 0);
   const nb = (t) => t.replace(/ /g, '\u00a0'); // неразрывные пробелы, чтобы «(П)» не переносилось
-  const abs = [[nb('🤒 По болезни (Б)'), sum('ill')], [nb('📝 По причине (П)'), sum('reason')]];
-  if (sum('other')) abs.push(['🚫 Без причины', sum('other')]);
-  abs.push(['⏰ Опоздания', sum('late')]);
-  h += `<h3>🏥 Пропуски</h3><table bordered>${abs.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
+  const abs = [[nb('По болезни (Б)'), sum('ill')], [nb('По причине (П)'), sum('reason')]];
+  if (sum('other')) abs.push(['Без причины', sum('other')]);
+  abs.push(['Опоздания', sum('late')]);
+  h += `<h3>${ic('sick')} Пропуски</h3><table bordered>${abs.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
 
   const name = (s) => esc(subjName(s.name)) + (s.half ? '*' : '');
   const few = q.subjects.filter((s) => s.simpleCount > 0 && s.simpleCount < 4);
   if (few.length) {
-    h += `<details><summary>⚠️ Мало оценок (${few.length})</summary>`
+    h += `<details><summary>${ic('warn')} Мало оценок (${few.length})</summary>`
       + '<p>Нужно минимум 4 оценки для четвертной, иначе баллы не выйдут.</p>'
       + `<table bordered>${few.map((s) => `<tr><td>${name(s)}</td><td>ещё ${4 - s.simpleCount}</td></tr>`).join('')}</table></details>`;
   }
+  // списком, а не таблицей: значки оценок в таблицах Telegram рисует криво
   const list = q.subjects.map((s) => {
-    const marks = marksRow(s) || '—';
-    return `<tr><td>${name(s)}</td><td>${marks}</td><td>${score(s) ?? '—'}</td></tr>`;
+    const sc = score(s);
+    return `<li><b>${name(s)}</b>${sc ? ` · <b>${sc}</b> б.` : ''} — ${marksRow(s) || '<i>нет оценок</i>'}</li>`;
   }).join('');
-  h += `<details><summary>📋 Оценки и баллы</summary><table bordered striped><tr><th>Предмет</th><th>Оценки</th><th>Баллы</th></tr>${list}</table>`;
+  h += `<details><summary>${ic('list')} Оценки и баллы</summary><ul>${list}</ul>`;
   if (q.subjects.some((s) => s.half)) h += '<p><i>* оценивается за полугодие, а не за четверть</i></p>';
   h += '</details>';
   if (lastCheck) h += `<p><i>Последняя проверка: ${lastCheck}</i></p>`;
@@ -142,9 +146,10 @@ export function hwListHtml(items, { title, empty }) {
   let h = `<h2>${title}</h2>`;
   if (!items.length) return h + `<p>${empty}</p>`;
   const rows = items.map((it, i) => {
-    const text = it.done ? `<s>${esc(it.text)}</s> ✅` : esc(it.text);
-    const tags = `${it.own ? '' : ' 🏫'}${it.photos?.length ? ' 📷' : ''}`;
-    return `<tr><td>${i + 1}</td><td>${DIFF[it.diff] || ''}${IMP[it.imp] || ''}</td>`
+    const t = { table: true };
+    const text = it.done ? `<s>${esc(it.text)}</s> ${ic('done', t)}` : esc(it.text);
+    const tags = `${it.own ? '' : ` ${ic('site', t)}`}${it.photos?.length ? ` ${ic('photo', t)}` : ''}`;
+    return `<tr><td>${i + 1}</td><td>${diffIc(it.diff, t)}${impIc(it.imp, t)}</td>`
       + `<td><b>${esc(subjName(it.subj))}</b> <i>${WD_SHORT_LOWER[weekday(it.date)]} ${ddmm(it.date)}</i></td><td>${text}${tags}</td></tr>`;
   });
   return h + `<table bordered>${rows.join('')}</table>`;
@@ -154,13 +159,14 @@ export function hwItemHtml(it) {
   const rows = [
     ['Предмет', esc(subjName(it.subj))],
     ['Урок', `${shortHuman(it.date)}${it.n ? `, ${it.n}-й урок` : ''}`],
-    ['Сложность', `${DIFF[it.diff]} ${DIFF_NAME[it.diff]}`],
-    ['Важность', IMP[it.imp]],
-    ['Откуда', it.own ? 'записал сам' : '🏫 с сайта'],
-    ['Статус', it.done ? '✅ сделано' : '⏳ не сделано'],
+    ['Сложность', DIFF_NAME[it.diff]],
+    ['Важность', String(it.imp)],
+    ['Откуда', it.own ? 'записал сам' : 'с сайта'],
+    ['Статус', it.done ? 'сделано' : 'не сделано'],
   ];
-  if (it.photos?.length) rows.push(['Фото', `📷 ${it.photos.length}`]);
-  return `<h2>📖 ${esc(subjName(it.subj))}</h2><blockquote>${esc(it.text)}</blockquote>`
+  if (it.photos?.length) rows.push(['Фото', String(it.photos.length)]);
+  const badges = `${diffIc(it.diff)}${impIc(it.imp)}${it.own ? '' : ic('site')}${it.done ? ic('done') : ''}${it.photos?.length ? ic('photo') : ''}`;
+  return `<h2>${ic('hw')} ${esc(subjName(it.subj))}</h2><p>${badges}</p><blockquote>${esc(it.text)}</blockquote>`
     + `<table bordered>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
 }
 

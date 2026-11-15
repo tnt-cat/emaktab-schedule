@@ -19,13 +19,33 @@ function square(label) {
   return v >= 8 ? '🟩' : v >= 5 ? '🟧' : '🟥';
 }
 
-let MAP = null;
-export const setEmojiMap = (m) => { MAP = m; };
+// Иконки интерфейса — тот же порядок, что в tools/ui_icons.py
+export const UI = {
+  cal: '📅', hw: '📖', site: '🏫', done: '✅', miss: '❌', wait: '⏳', photo: '📷', proj: '📂',
+  dop: '🎓', rem: '⏰', bell: '🔔', prof: '👤', gear: '⚙️', warn: '⚠️', grade: '📝', chart: '📊',
+  list: '📋', update: '🔄', party: '🎉', sick: '🏥', trend: '🔮', d1: '🟢', d2: '🟡', d3: '🔴',
+  i1: '1️⃣', i2: '2️⃣', i3: '3️⃣', i4: '4️⃣', i5: '5️⃣',
+};
+export const UI_KEYS = Object.keys(UI);
+
+let MAP = null;      // оценки → id
+let UIMAP = null;    // иконки → id
+let TABLE_OK = false; // показывать свои эмодзи внутри таблиц
+export function setEmojiMap(m, ui = null, tableOk = false) { MAP = m; UIMAP = ui; TABLE_OK = tableOk; }
 export const emojiOn = () => !!MAP;
+
+const tag = (id, fb) => `<tg-emoji emoji-id="${id}">${fb}</tg-emoji>`;
 
 export function chip(label, text = label) {
   const id = MAP?.[label];
-  return id ? `<tg-emoji emoji-id="${id}">${square(label)}</tg-emoji>` : text;
+  return id ? tag(id, square(label)) : text;
+}
+
+// Иконка интерфейса. В таблицах — только если проверено, что Telegram рисует их там нормально.
+export function ic(key, { table = false } = {}) {
+  const id = UIMAP?.[key];
+  if (!id || (table && !TABLE_OK)) return UI[key] || '';
+  return tag(id, UI[key]);
 }
 
 // Оценка из compactQuarter → значок (или текст, если значков нет).
@@ -44,4 +64,39 @@ export function marksRow(s) {
     ...(s.absences || []).map((a) => ({ date: a.date || '', html: ['Б', 'П'].includes(a.v) ? chip(a.v) : a.v })),
   ].sort((a, b) => a.date.localeCompare(b.date));
   return items.map((x) => x.html).join(MAP ? '' : ' ');
+}
+
+export function tableSafeChip(label) {
+  return TABLE_OK ? chip(label) : label;
+}
+
+// Заменяет обычные эмодзи в тексте сообщения на свои иконки (кнопки не трогаем — там нельзя).
+const REPLACE = [
+  ['📅', 'cal'], ['🗓', 'cal'], ['📖', 'hw'], ['🏫', 'site'], ['✅', 'done'], ['❌', 'miss'], ['⏳', 'wait'],
+  ['📷', 'photo'], ['📂', 'proj'], ['🎓', 'dop'], ['⏰', 'rem'], ['🔔', 'bell'], ['👤', 'prof'],
+  ['⚙️', 'gear'], ['⚙', 'gear'], ['⚠️', 'warn'], ['⚠', 'warn'], ['📝', 'grade'], ['📊', 'chart'],
+  ['📋', 'list'], ['🔄', 'update'], ['🎉', 'party'], ['🏥', 'sick'], ['🔮', 'trend'],
+  ['🟢', 'd1'], ['🟡', 'd2'], ['🔴', 'd3'],
+  ['1️⃣', 'i1'], ['2️⃣', 'i2'], ['3️⃣', 'i3'], ['4️⃣', 'i4'], ['5️⃣', 'i5'],
+];
+
+function swap(text) {
+  if (!UIMAP) return text;
+  let out = text;
+  for (const [emoji, key] of REPLACE) {
+    if (UIMAP[key] && out.includes(emoji)) out = out.split(emoji).join(`\u0000${key}\u0000`);
+  }
+  return out.replace(/\u0000(\w+)\u0000/g, (_, key) => tag(UIMAP[key], UI[key]));
+}
+
+export function decorate(html) {
+  if (!UIMAP || !html) return html;
+  return html.split(/(<tg-emoji[^>]*>[\s\S]*?<\/tg-emoji>|<table[\s\S]*?<\/table>)/).map((part) => {
+    if (part.startsWith('<tg-emoji')) return part;
+    if (part.startsWith('<table')) {
+      if (!TABLE_OK) return part;
+      return part.split(/(<tg-emoji[^>]*>[\s\S]*?<\/tg-emoji>)/).map((x) => (x.startsWith('<tg-emoji') ? x : swap(x))).join('');
+    }
+    return swap(part);
+  }).join('');
 }

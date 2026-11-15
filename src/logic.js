@@ -270,14 +270,14 @@ export class BotLogic {
     const today = todayISO();
     const from = date || today, to = date || addDays(today, 13);
     const { days, stale } = await this.getDays(from, to);
-    let items = await this.homeworkItems(days, { from, to });
-    await this.indexHw(items);
+    // в списке — только своя домашка; домашка с сайта видна в расписании дня и в напоминаниях
+    let items = (await this.homeworkItems(days, { from, to })).filter((i) => i.own);
     const diffs = new Set(items.filter((i) => !i.done).map((i) => i.diff));
     if (filter !== 'a') items = items.filter((i) => String(i.diff) === filter);
     this.sortHw(items);
     const shown = items.slice(0, 15);
-    const title = date ? `📖 Домашка на ${shortHuman(date)}` : '📖 Домашка на 2 недели';
-    let html = hwListHtml(shown, { title, empty: date ? 'На этот день заданий нет 🎉' : 'Заданий нет 🎉' });
+    const title = date ? `📖 Моя домашка на ${shortHuman(date)}` : '📖 Моя домашка';
+    let html = hwListHtml(shown, { title, empty: date ? 'На этот день своих заданий нет. Нажми «➕ Записать домашку».' : 'Своих заданий нет. Нажми «➕ Записать домашку» или просто пришли фото задания.' });
     if (items.length > shown.length) html += `<p><i>…и ещё ${items.length - shown.length}</i></p>`;
     if (stale) html += '<p><i>⚠️ eMaktab сейчас недоступен — показываю сохранённое</i></p>';
     const rows = [];
@@ -621,6 +621,7 @@ export class BotLogic {
       return void await this.reply(s.text, s.markup);
     }
     if (cmd === '/digest') return void await this.sendDigest();
+    if (cmd === '/emojitest') return void await this.emojiTest();
     if (cmd === '/check') {
       const n = await this.check();
       return void await this.reply(n ? `Проверил: изменений — ${n} (сообщения выше).` : '✅ Проверил: расписание не изменилось.');

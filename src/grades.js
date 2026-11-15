@@ -77,9 +77,8 @@ export const gradeMethods = {
     }
     await this.s.put('seenMarks', [...seen]);
     if (first || !fresh.length || !notify) return first ? 0 : fresh.length;
-    const rows = fresh.map(({ s, m }) => `<tr><td><b>${esc(subjName(s.name))}</b></td><td><b>${fmtMark(m)}</b></td>`
-      + `<td>${esc(m.work)}</td><td>${m.date ? ddmm(m.date) : ''}</td></tr>`).join('');
-    await this.tg.sendRich(this.owner, `<h2>📝 ${fresh.length === 1 ? 'Новая оценка' : `Новые оценки (${fresh.length})`}</h2><table bordered>${rows}</table>`,
+    const rows = fresh.map(({ s, m }) => `<li>${fmtMark(m)} <b>${esc(subjName(s.name))}</b> · ${esc(m.work)}${m.date ? ` · ${ddmm(m.date)}` : ''}</li>`).join('');
+    await this.tg.sendRich(this.owner, `<h2>📝 ${fresh.length === 1 ? 'Новая оценка' : `Новые оценки (${fresh.length})`}</h2><ul>${rows}</ul>`,
       { reply_markup: kb([[btn('📝 Все оценки', 'gl:')]]) });
     return fresh.length;
   },
@@ -113,9 +112,7 @@ export const gradeMethods = {
     let h = `<h2>📝 ${esc(subjName(s.name))}${s.half ? ' <i>(полугодие)</i>' : ''}</h2>`;
     if (s.marks.length) {
       const list = [...s.marks].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
-      h += '<table bordered striped><tr><th>Дата</th><th>Работа</th><th>Оценка</th></tr>'
-        + list.map((m) => `<tr><td>${m.date ? ddmm(m.date) : '—'}</td><td>${esc(m.work)}</td><td><b>${fmtMark(m)}</b></td></tr>`).join('')
-        + '</table>';
+      h += '<ul>' + list.map((m) => `<li>${fmtMark(m)} ${esc(m.work)} · ${m.date ? ddmm(m.date) : '—'}</li>`).join('') + '</ul>';
     } else h += '<p>Оценок пока нет.</p>';
 
     const sc = score(s);
@@ -139,8 +136,8 @@ export const gradeMethods = {
 
     if (s.absences?.length) {
       const names = { Б: 'болел', П: 'по причине' };
-      h += `<details><summary>🏥 Пропуски (${s.absences.length})</summary><table bordered>`
-        + s.absences.map((x) => `<tr><td>${x.date ? ddmm(x.date) : ''}</td><td>${chip(x.v)}</td><td>${names[x.v] || esc(x.v)}</td></tr>`).join('') + '</table></details>';
+      h += `<details><summary>🏥 Пропуски (${s.absences.length})</summary><ul>`
+        + s.absences.map((x) => `<li>${chip(x.v)} ${names[x.v] || esc(x.v)} · ${x.date ? ddmm(x.date) : ''}</li>`).join('') + '</ul></details>';
     }
     return {
       html: h,

@@ -2,6 +2,10 @@ name: Значки оценок
 
 on:
   workflow_dispatch:
+    inputs:
+      which:
+        description: "Какие наборы: all — все, grades — оценки, ui — иконки"
+        default: "all"
 
 jobs:
   emoji:
@@ -24,4 +28,4 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
         run: |
           export OWNER_ID=$(grep -oP 'OWNER_ID = "\K[0-9]+' wrangler.toml)
-          python tools/make_emoji.py
+          cd tools && python make_emoji.py "${{ inputs.which || 'all' }}"
