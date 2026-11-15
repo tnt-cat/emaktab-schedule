@@ -84,23 +84,31 @@ def png(im):
     return buf.getvalue()
 
 
-def upload(name, title, items):
+def upload(name, title, items, force=False):
     """items: [(ключевое слово, png, запасной эмодзи)] — порядок сохраняется."""
     print(f"Набор: {name} ({len(items)} шт.)")
     existing = call("getStickerSet", {"name": name})
     if isinstance(existing, dict) and existing.get("name") == name:
-        print("  набор уже есть — пересоздаю")
+        if len(existing["stickers"]) == len(items) and not force:
+            print("  набор уже есть и он полный — пропускаю (чтобы пересоздать: режим force)")
+            return
+        print("  набор есть, но неполный — удаляю и создаю заново")
         call("deleteStickerSet", {"name": name})
-        time.sleep(2)
+        time.sleep(5)
 
     def st(kw, emoji, i):
         return {"sticker": f"attach://f{i}", "format": "static", "emoji_list": [emoji], "keywords": [kw]}
 
     first = items[:50]
-    res = call("createNewStickerSet", {
-        "user_id": OWNER, "name": name, "title": title, "sticker_type": "custom_emoji",
-        "stickers": json.dumps([st(kw, em, i) for i, (kw, _, em) in enumerate(first)]),
-    }, {f"f{i}": (f"{i}.png", data, "image/png") for i, (_, data, _) in enumerate(first)})
+    for attempt in range(8):
+        res = call("createNewStickerSet", {
+            "user_id": OWNER, "name": name, "title": title, "sticker_type": "custom_emoji",
+            "stickers": json.dumps([st(kw, em, i) for i, (kw, _, em) in enumerate(first)]),
+        }, {f"f{i}": (f"{i}.png", data, "image/png") for i, (_, data, _) in enumerate(first)})
+        if res is True or "occupied" not in str(res).lower():
+            break
+        print("  имя набора ещё занято после удаления — жду 15 с")
+        time.sleep(15)
     if res is not True:
         print(f"Ошибка создания: {res}")
         sys.exit(1)
@@ -120,10 +128,12 @@ def upload(name, title, items):
 def main(which):
     from ui_icons import ICONS, FALLBACK, draw_icon
     bot = call("getMe")["username"]
+    force = which.endswith("force")
+    which = which.replace("-force", "").replace("force", "all") or "all"
     if which in ("all", "grades"):
-        upload(f"grades_by_{bot}", "Оценки eMaktab", [(l, draw(l), fallback(l)) for l in labels()])
+        upload(f"grades_by_{bot}", "Оценки eMaktab", [(l, draw(l), fallback(l)) for l in labels()], force)
     if which in ("all", "ui"):
-        upload(f"ui_by_{bot}", "Иконки бота", [(k, png(draw_icon(k)), FALLBACK[k]) for k, _, _ in ICONS])
+        upload(f"ui_by_{bot}", "Иконки бота", [(k, png(draw_icon(k)), FALLBACK[k]) for k, _, _ in ICONS], force)
 
 
 if __name__ == "__main__":
