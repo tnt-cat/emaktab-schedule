@@ -75,10 +75,12 @@ export const gradeMethods = {
         fresh.push({ s, m });
       }
     }
-    await this.s.put('seenMarks', [...seen]);
     const prevScores = (await this.s.get('lastScores')) || {};
-    await this.s.put('lastScores', Object.fromEntries(q.subjects.map((x) => [x.id, score(x)])));
-    if (first || !fresh.length || !notify) return first ? 0 : fresh.length;
+    const saveSeen = async () => {
+      await this.s.put('seenMarks', [...seen]);
+      await this.s.put('lastScores', Object.fromEntries(q.subjects.map((x) => [x.id, score(x)])));
+    };
+    if (first || !fresh.length || !notify) { await saveSeen(); return first ? 0 : fresh.length; }
 
     // точное время выставления есть в дневнике (createdDate, время UTC)
     const when = {};
@@ -104,8 +106,10 @@ export const gradeMethods = {
       return `<li>${fmtMark(m)} <b>${esc(subjName(s.name))}</b> · ${esc(m.work)} · 🕓 ${fmtWhen(m)}`
         + `${sc != null ? ` · баллы за ${s.half ? 'полугодие' : 'четверть'}: <b>${sc}</b>${diff}` : ''}</li>`;
     }).join('');
-    await this.tg.sendRich(this.owner, `<h2>📝 ${fresh.length === 1 ? 'Новая оценка' : `Новые оценки (${fresh.length})`}</h2><ul>${rows}</ul>`,
+    const r = await this.tg.sendRich(this.owner, `<h2>📝 ${fresh.length === 1 ? 'Новая оценка' : `Новые оценки (${fresh.length})`}</h2><ul>${rows}</ul>`,
       { reply_markup: kb([[btn('📝 Все оценки', 'gl:')]]) });
+    // отмечаем оценки «увиденными» только если уведомление дошло — иначе пришлём при следующей проверке
+    if (r?.ok) await saveSeen();
     return fresh.length;
   },
 
