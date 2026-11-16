@@ -319,10 +319,10 @@ check('Нижние кнопки тоже с иконками', c[0].payload.rep
 await bot.handleUpdate(msg('📖 Домашка')); c = take();
 check('Иконки: в таблицах пока обычные эмодзи', /<table bordered>(?:(?!tg-emoji).)*<\/table>/s.test(text(c[0])));
 await bot.handleUpdate(msg('/emojitest')); c = take();
-check('/emojitest: оба варианта и кнопки', /Вариант 1/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data === 'et:1'));
-await bot.handleUpdate(cb('et:1')); take();
+check('/emojitest: 4 варианта и кнопки', /Вариант 4/.test(text(c[0])) && /<table bordered compact>/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data === 'et:3'));
+await bot.handleUpdate(cb('et:3')); take();
 await bot.handleUpdate(msg('📖 Домашка')); c = take();
-check('Иконки: после «таблица нормальная» — и в таблицах', /<table bordered>.*tg-emoji.*<\/table>/s.test(text(c[0])));
+check('Иконки: после выбора способа 3 — в таблицах с неразрывным пробелом', /<table bordered>.*tg-emoji>\u00a0.*<\/table>/s.test(text(c[0])));
 await bot.handleUpdate(cb('et:0')); take();
 await bot.handleUpdate(msg('⚙️ Настройки')); c = take();
 check('Настройки: переключатель значков', kbOf(c[0]).some((b) => b.callback_data === 'se' && /: вкл/.test(b.text)));

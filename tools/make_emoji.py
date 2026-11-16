@@ -46,18 +46,29 @@ def center(d, text, font, cx, cy):
     d.text((cx - (b[2] - b[0]) / 2 - b[0], cy - (b[3] - b[1]) / 2 - b[1]), text, font=font, fill="white")
 
 
+NAVY = (27, 27, 86)
+
+
 def draw(label):
-    im = Image.new("RGBA", (100, 100), (0, 0, 0, 0))
+    """Значок оценки: цветной квадрат с тёмно-синей обводкой. Рисуем в 4 раза крупнее и уменьшаем."""
+    k = 4
+    im = Image.new("RGBA", (100 * k, 100 * k), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    d.rounded_rectangle((4, 4, 96, 96), radius=14, fill=color(label))
+    d.rounded_rectangle((3 * k, 3 * k, 97 * k, 97 * k), radius=15 * k, fill=color(label), outline=NAVY, width=6 * k)
+
+    def c(t, size, cy):
+        f = ImageFont.truetype(FONT, size * k)
+        b = d.textbbox((0, 0), t, font=f)
+        d.text((50 * k - (b[2] - b[0]) / 2 - b[0], cy * k - (b[3] - b[1]) / 2 - b[1]), t, font=f, fill="white")
+
     if "/" in label:
         n, m = label.split("/")
-        center(d, n, ImageFont.truetype(FONT, 52), 50, 40)
-        center(d, "/" + m, ImageFont.truetype(FONT, 26), 50, 80)
+        c(n, 50, 40)
+        c("/" + m, 25, 77)
     else:
-        center(d, label, ImageFont.truetype(FONT, 62 if len(label) == 1 else 50), 50, 50)
+        c(label, 60 if len(label) == 1 else 48, 50)
     buf = io.BytesIO()
-    im.save(buf, "PNG")
+    im.resize((100, 100), Image.LANCZOS).save(buf, "PNG")
     return buf.getvalue()
 
 

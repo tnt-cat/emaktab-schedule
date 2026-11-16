@@ -1,6 +1,6 @@
 // Этап 3: проекты (большие задачи), допы, напоминания, ежедневная сводка и отчёт за день.
 import { esc, subjName, DIFF, IMP } from './render.js';
-import { emojiLabels, setEmojiMap, UI_KEYS, ic, chip } from './emoji.js';
+import { emojiLabels, setEmojiMap, UI_KEYS, ic, chip, tableFix } from './emoji.js';
 import {
   todayISO, addDays, weekday, mondayOf, parseDateQuery, shortHuman, humanDate, ddmm, WEEKDAYS, WD_SHORT,
 } from './time.js';
@@ -98,23 +98,32 @@ export const taskMethods = {
       await this.s.put('emojiMap', cached);
     }
     // переключатель отключает только значки оценок; иконки интерфейса остаются всегда
-    setEmojiMap(st.emoji === false ? null : cached.map, cached.ui, !!st.emojiTables);
+    const mode = st.emojiTables === true ? 1 : Number(st.emojiTables) || 0;
+    setEmojiMap(st.emoji === false ? null : cached.map, cached.ui, mode);
   },
 
   // Проверка: рисует ли Telegram свои эмодзи внутри таблиц.
+  // Проверка: какой способ обойти баг Telegram со своими эмодзи в таблицах работает у тебя.
   async emojiTest() {
     await this.s.delete('emojiMap');
     await this.loadEmoji();
     const st = await this.settings();
-    const row = `${chip('9')}${chip('Б')}${chip('10')}${chip('40/50')}`;
-    const html = '<h3>Вариант 1 — в таблице</h3>'
-      + `<table bordered><tr><td>Воспитание</td><td>${row}</td><td>40</td></tr><tr><td>Англ.</td><td>${chip('10')}</td><td>—</td></tr></table>`
-      + '<h3>Вариант 2 — списком</h3>'
-      + `<ul><li><b>Воспитание</b> · 40 — ${row}</li><li><b>Англ.</b> — ${chip('10')}</li></ul>`
-      + `<p>${ic('hw')} ${ic('site')} ${ic('done')} ${ic('d3')}${ic('i4')} ${ic('proj')} ${ic('dop')} ${ic('bell')}</p>`;
+    const cached = await this.s.get('emojiMap');
+    setEmojiMap(cached.map, cached.ui, 0); // таблицы теста собираем сами
+    const sample = '<table bordered>'
+      + `<tr><td>1</td><td>${ic('d3')}${ic('i4')}</td><td><b>Физика</b></td><td>задачи 1-5</td></tr>`
+      + `<tr><td>2</td><td>${ic('d1')}${ic('i1')}</td><td><b>Химия</b></td><td>выучить формулы ${ic('site')}</td></tr>`
+      + `<tr><td>3</td><td>${chip('10')}</td><td><b>Англ.</b></td><td>—</td></tr></table>`;
+    const names = ['', 'как есть', 'компактная таблица', 'неразрывный пробел после значка', 'невидимые символы вокруг значка'];
+    let html = '<h2>Проверка таблиц</h2><p>Посмотри, в каком варианте строки обычной высоты (без пустого места).</p>';
+    for (let m = 1; m <= 4; m++) html += `<h3>Вариант ${m} — ${names[m]}</h3>${tableFix(sample, m)}`;
     await this.tg.sendRich(this.owner, html, {
-      reply_markup: kb([[btn('✅ Таблица нормальная', 'et:1'), btn('❌ Таблица сломана', 'et:0')]]),
+      reply_markup: kb([
+        [1, 2, 3, 4].map((m) => btn(`✅ ${m}`, `et:${m}`)),
+        [btn('❌ Все сломаны', 'et:0')],
+      ]),
     });
+    await this.loadEmoji();
     return st;
   },
 
@@ -531,9 +540,9 @@ export const taskMethods = {
       }
       case 'et': {
         const st = await this.settings();
-        await this.s.put('settings', { ...st, emojiTables: a === '1' });
+        await this.s.put('settings', { ...st, emojiTables: Number(a) || 0 });
         await this.loadEmoji();
-        await this.reply(a === '1' ? 'Понял: значки будут и в таблицах.' : 'Понял: в таблицах оставлю обычные эмодзи, а значки — в списках и заголовках.');
+        await this.reply(Number(a) ? `Понял: в таблицах будут значки, способ ${a}.` : 'Понял: в таблицах оставлю обычные эмодзи, а значки — в списках и заголовках.');
         return true;
       }
       case 'se': {

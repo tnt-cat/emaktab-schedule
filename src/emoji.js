@@ -30,8 +30,21 @@ export const UI_KEYS = Object.keys(UI);
 
 let MAP = null;      // оценки → id
 let UIMAP = null;    // иконки → id
-let TABLE_OK = false; // показывать свои эмодзи внутри таблиц
-export function setEmojiMap(m, ui = null, tableOk = false) { MAP = m; UIMAP = ui; TABLE_OK = tableOk; }
+// Режим своих эмодзи в таблицах (у Telegram баг: строки с ними растягиваются в высоту).
+// 0 — в таблицах обычные эмодзи; 1–4 — способы обойти баг (выбираются через /emojitest).
+let TABLE_MODE = 0;
+let TABLE_OK = false;
+export function setEmojiMap(m, ui = null, tableMode = 0) {
+  MAP = m; UIMAP = ui; TABLE_MODE = Number(tableMode) || 0; TABLE_OK = TABLE_MODE > 0;
+}
+
+// Обходы бага для таблиц
+export function tableFix(tableHtml, mode) {
+  if (mode === 2) return tableHtml.replace(/^<table([^>]*)>/, (_, a) => `<table${a.includes('compact') ? a : `${a} compact`}>`);
+  if (mode === 3) return tableHtml.replace(/<\/tg-emoji>/g, '</tg-emoji>\u00a0');
+  if (mode === 4) return tableHtml.replace(/<td>(?=<tg-emoji)/g, '<td>\u2060').replace(/<\/tg-emoji>(?=<\/td>)/g, '</tg-emoji>\u2060');
+  return tableHtml;
+}
 export const emojiOn = () => !!MAP;
 
 const tag = (id, fb) => `<tg-emoji emoji-id="${id}">${fb}</tg-emoji>`;
@@ -95,7 +108,8 @@ export function decorate(html) {
     if (part.startsWith('<tg-emoji')) return part;
     if (part.startsWith('<table')) {
       if (!TABLE_OK) return part;
-      return part.split(/(<tg-emoji[^>]*>[\s\S]*?<\/tg-emoji>)/).map((x) => (x.startsWith('<tg-emoji') ? x : swap(x))).join('');
+      const swapped = part.split(/(<tg-emoji[^>]*>[\s\S]*?<\/tg-emoji>)/).map((x) => (x.startsWith('<tg-emoji') ? x : swap(x))).join('');
+      return tableFix(swapped, TABLE_MODE);
     }
     return swap(part);
   }).join('');
