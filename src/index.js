@@ -17,6 +17,7 @@ export class Bot extends DurableObject {
   alarm() { return this.logic.onAlarm(); }
   update(u) { return this.logic.handleUpdate(u); }
   cron() { return this.logic.cron(); }
+  gradesCron() { return this.logic.gradesCron(); }
   setup(origin, secret) { return this.logic.setup(origin, secret); }
 }
 
@@ -44,6 +45,7 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(stub(env).cron());
+    const s = stub(env);
+    ctx.waitUntil(event.cron.startsWith('*/30') ? s.gradesCron() : s.cron());
   },
 };

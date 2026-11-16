@@ -446,9 +446,24 @@ server.mutateQ = (q) => {
   return q;
 };
 await bot.checkGrades({ notify: true }); c = take(); show(c);
-check('Новая оценка: уведомление', /Новая оценка/.test(text(c[0])) && /Химия/.test(text(c[0])) && /21\/25/.test(text(c[0])));
+check('Новая оценка: предмет, оценка, время и баллы', /Новая оценка/.test(text(c[0])) && /Химия/.test(text(c[0])) && /21\/25/.test(text(c[0])) && /🕓 \d\d\.\d\d/.test(text(c[0])) && /баллы за четверть: <b>\d+<\/b>/.test(text(c[0])));
 await bot.checkGrades({ notify: true }); c = take();
 check('Повторно не уведомляет', c.length === 0);
+// оценка за урок: время берётся из дневника (UTC → Ташкент)
+const prevMutate = server.mutateQ;
+server.mutateQ = (q) => {
+  q = prevMutate(q);
+  const chem = q.subjects.find((x) => x.name === 'Химия');
+  if (chem && q.periodId === quarter2.periodId) chem.works.push({ date: '1794787200', name: 'Ответ на уроке', type: {}, marks: [{ id: 'NEW2', value: '9', type: 'Mark10' }] });
+  return q;
+};
+server.mutate = (days) => days.map((d) => {
+  if (d.date === String(Date.parse('2026-11-16T00:00:00Z') / 1000)) d.lessons[0].workMarks = [{ workName: 'Ответ на уроке', marks: [{ id: 'NEW2', value: '9', createdDate: '2026-11-16T06:29:28.2' }] }];
+  return d;
+});
+await bot.checkGrades({ notify: true }); c = take(); show(c);
+check('Время выставления: 16.11 в 11:29', /16\.11 в 11:29/.test(text(c[0])));
+server.mutate = null;
 await bot.handleUpdate(msg('👤 Профиль')); c = take();
 check('Профиль: кнопки «Оценки» и «Итог»', kbOf(c[0]).some((b) => b.callback_data === 'gl:') && kbOf(c[0]).some((b) => b.callback_data === 'gy'));
 await bot.handleUpdate(cb('gl:')); c = take();

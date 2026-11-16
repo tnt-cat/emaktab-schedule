@@ -499,6 +499,17 @@ export class BotLogic {
     for (const [key, r] of await this.s.list({ prefix: 'rem:' })) if (r.date < monthAgo) await this.s.delete(key);
   }
 
+  // частая проверка только оценок (и подстраховка будильника сводки)
+  async gradesCron() {
+    try {
+      await this.checkGrades();
+    } catch (e) {
+      if (!(e instanceof AuthBlocked)) console.log('grades cron error', e.stack || e);
+    }
+    const at = await this.s.get('digestAt');
+    if (!at || Date.now() >= at) await this.onAlarm();
+  }
+
   async cron() {
     try {
       await this.check();

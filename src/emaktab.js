@@ -208,7 +208,9 @@ export function compactDiary(json) {
         theme: l.theme || '',
         hw: (l.homework?.text || '').trim(),
         hwDone: !!l.homework?.isCompleted,
-        marks: (l.workMarks || []).flatMap((w) => (w.marks || []).map((mk) => ({ v: mk.value, work: w.workName }))),
+        marks: (l.workMarks || []).flatMap((w) => (w.marks || []).map((mk) => ({
+          id: String(mk.id || ''), v: mk.value, work: w.workName, at: mk.createdDate || null,
+        }))),
       })).sort((a, b) => a.n - b.n),
     };
   }

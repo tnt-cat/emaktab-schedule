@@ -1,7 +1,7 @@
 // Этап 4: оценки — уведомления о новых, экран предмета, четверти, итог за год, прогноз.
 import { markHtml, chip } from './emoji.js';
 import { esc, subjName } from './render.js';
-import { todayISO, ddmm, MONTHS_GEN } from './time.js';
+import { todayISO, addDays, ddmm, MONTHS_GEN } from './time.js';
 
 const kb = (rows) => ({ inline_keyboard: rows });
 const btn = (text, data) => ({ text, callback_data: data });
@@ -76,8 +76,34 @@ export const gradeMethods = {
       }
     }
     await this.s.put('seenMarks', [...seen]);
+    const prevScores = (await this.s.get('lastScores')) || {};
+    await this.s.put('lastScores', Object.fromEntries(q.subjects.map((x) => [x.id, score(x)])));
     if (first || !fresh.length || !notify) return first ? 0 : fresh.length;
-    const rows = fresh.map(({ s, m }) => `<li>${fmtMark(m)} <b>${esc(subjName(s.name))}</b> · ${esc(m.work)}${m.date ? ` · ${ddmm(m.date)}` : ''}</li>`).join('');
+
+    // точное время выставления есть в дневнике (createdDate, время UTC)
+    const when = {};
+    try {
+      const today = todayISO();
+      const days = await this.fetchRange(addDays(today, -14), today);
+      for (const d of Object.values(days)) for (const l of d.lessons) for (const mk of l.marks) if (mk.id && mk.at) when[mk.id] = mk.at;
+    } catch (e) {
+      console.log('marks time error', e);
+    }
+    const fmtWhen = (m) => {
+      const at = when[m.id];
+      if (at) {
+        const local = new Date(Date.parse(`${at.slice(0, 19)}Z`) + 5 * 3600000).toISOString();
+        return `${ddmm(local.slice(0, 10))} в ${local.slice(11, 16)}`;
+      }
+      return m.date ? ddmm(m.date) : '';
+    };
+    const rows = fresh.map(({ s, m }) => {
+      const sc = score(s);
+      const was = prevScores[s.id];
+      const diff = sc != null && was != null && sc !== was ? ` (${sc > was ? '+' : ''}${sc - was})` : '';
+      return `<li>${fmtMark(m)} <b>${esc(subjName(s.name))}</b> · ${esc(m.work)} · 🕓 ${fmtWhen(m)}`
+        + `${sc != null ? ` · баллы за ${s.half ? 'полугодие' : 'четверть'}: <b>${sc}</b>${diff}` : ''}</li>`;
+    }).join('');
     await this.tg.sendRich(this.owner, `<h2>📝 ${fresh.length === 1 ? 'Новая оценка' : `Новые оценки (${fresh.length})`}</h2><ul>${rows}</ul>`,
       { reply_markup: kb([[btn('📝 Все оценки', 'gl:')]]) });
     return fresh.length;
