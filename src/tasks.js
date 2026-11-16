@@ -184,10 +184,11 @@ export const taskMethods = {
       + `<tr><td>Дни</td><td>${d.days.map((x) => WEEKDAYS[x]).join(', ')}</td></tr>`
       + `<tr><td>Время</td><td>${d.start} – ${d.end}</td></tr>`
       + `<tr><td>Следующее занятие</td><td>${next ? shortHuman(next) : '—'}</td></tr>`
-      + `<tr><td>Задание</td><td>${d.task ? esc(d.task) : '— не записано'}</td></tr>`
+      + `<tr><td>Задание</td><td>${d.task ? esc(d.task) : '— не записано'}${d.task && d.photos?.length ? ` 📷 ${d.photos.length}` : ''}</td></tr>`
       + `<tr><td>Статус</td><td>${d.task ? (d.taskDone ? '✅ сделано' : '⏳ не сделано') : '—'}</td></tr></table>`;
     const r = [[btn('✍️ Записать задание', `dt:${d.id}`)]];
     if (d.task) r[0].push(btn(d.taskDone ? '↩️ Не сделано' : '✅ Сделал', `dd:${d.id}`));
+    if (d.task && d.photos?.length) r.push([btn(`📷 Фото (${d.photos.length})`, `dph:${d.id}`)]);
     r.push([btn('🗑 Удалить', `dx:${d.id}`), btn('◀ Допы', 'sm:dp')]);
     return { html: h, markup: kb(r) };
   },
@@ -254,20 +255,9 @@ export const taskMethods = {
         await this.tg.sendRich(this.owner, `<p>✅ Допы добавлены</p>${c.html}`, { reply_markup: c.markup });
         return true;
       }
-      case 'dp_task': {
-        const d = await this.s.get(`dop:${state.id}`);
-        if (d) {
-          // если занятие сегодня и оно ещё не началось — задание к сегодняшнему
-          const nowHM = new Date(Date.now() + 5 * 3600000).toISOString().slice(11, 16);
-          const from = d.days.includes(weekday(today)) && nowHM < d.start ? today : addDays(today, 1);
-          const upd = { ...d, task: text.slice(0, 300), taskDone: false, taskFor: nextDopDate(d, from) };
-          await this.s.put(`dop:${d.id}`, upd);
-          const c = this.dopCard(upd);
-          await this.tg.sendRich(this.owner, c.html, { reply_markup: c.markup });
-        }
-        await this.s.delete('state');
+      case 'dp_task':
+        await this.saveDopTask(state.id, text, state.photos || []);
         return true;
-      }
       case 'rm_text':
         await this.s.put('state', { step: 'rm_date', text: text.slice(0, 300) });
         await ask('📅 На какую дату? Например: <code>25.11</code>');
@@ -284,6 +274,26 @@ export const taskMethods = {
       default:
         return false;
     }
+  },
+
+  // Задание к следующему занятию допов (если занятие сегодня и ещё не началось — к сегодняшнему).
+  async saveDopTask(id, text, photos = []) {
+    await this.s.delete('state');
+    const d = await this.s.get(`dop:${id}`);
+    if (!d) return;
+    const today = todayISO();
+    const nowHM = new Date(Date.now() + 5 * 3600000).toISOString().slice(11, 16);
+    const from = d.days.includes(weekday(today)) && nowHM < d.start ? today : addDays(today, 1);
+    const upd = { ...d, task: text.slice(0, 300), photos, taskDone: false, taskFor: nextDopDate(d, from) };
+    await this.s.put(`dop:${d.id}`, upd);
+    const c = this.dopCard(upd);
+    await this.tg.sendRich(this.owner, `<p>✅ Записал задание к допам</p>${c.html}`, { reply_markup: c.markup });
+  },
+
+  // Кнопки допов для выбора «куда записать домашку».
+  async dopButtons(onlyDay) {
+    const list = await this.listPrefix('dop:');
+    return list.filter((d) => !onlyDay || d.days.includes(weekday(onlyDay))).map((d) => btn(`🎓 ${d.name}`, `hk:${d.id}`));
   },
 
   dopDaysKeyboard(days) {
@@ -407,9 +417,37 @@ export const taskMethods = {
         return true;
       }
       case 'dt':
-        await this.s.put('state', { step: 'dp_task', id: a });
-        await this.reply('✍️ Какое задание к следующему занятию?', cancel);
+        await this.s.put('state', { step: 'dp_task', id: a, photos: [] });
+        await this.reply('✍️ Какое задание к следующему занятию? Можно прислать фото — с подписью или без.', cancel);
         return true;
+      // домашка для допов из общего «Записать» или из присланного фото
+      case 'hk': {
+        const d = await this.s.get(`dop:${a}`);
+        if (!d) return true;
+        const st = await this.s.get('state');
+        const photos = st?.step === 'hw_newphotos' ? st.photos : [];
+        if (st?.step === 'hw_newphotos' && st.caption) {
+          await editText(`🎓 <b>${esc(d.name)}</b> — 📷 ${photos.length}`);
+          await this.saveDopTask(a, st.caption, photos);
+          return true;
+        }
+        await this.s.put('state', { step: 'dp_task', id: a, photos, group: st?.group || null });
+        await editText(`🎓 <b>${esc(d.name)}</b>${photos.length ? ` — 📷 ${photos.length}` : ''}\n\n`
+          + (photos.length ? 'Напиши, что это за задание, или нажми «Без текста».' : 'Напиши задание к следующему занятию. Можно прислать фото.'),
+        kb([...(photos.length ? [[btn('📷 Без текста', 'hb')]] : []), [btn('✖️ Отмена', 'hc')]]));
+        return true;
+      }
+      case 'dph': {
+        const d = await this.s.get(`dop:${a}`);
+        if (d?.photos?.length === 1) await this.tg.call('sendPhoto', { chat_id: this.owner, photo: d.photos[0], caption: d.name });
+        else if (d?.photos?.length) {
+          await this.tg.call('sendMediaGroup', {
+            chat_id: this.owner,
+            media: d.photos.slice(0, 10).map((p, i) => ({ type: 'photo', media: p, ...(i ? {} : { caption: d.name }) })),
+          });
+        }
+        return true;
+      }
       case 'dd': {
         const d = await this.s.get(`dop:${a}`);
         if (!d) return true;

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       which:
-        description: "Какие наборы: all — все, grades — оценки, ui — иконки"
+        description: "all — создать недостающие; grades или ui — обновить картинки этого набора"
         default: "all"
 
 jobs:

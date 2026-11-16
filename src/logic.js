@@ -298,6 +298,7 @@ export class BotLogic {
       const st = await this.dayStatus(date, days);
       if (st.status !== 'ok') return { text: `В ${shortHuman(date)} уроков нет.`, markup: null };
       const rows = st.day.lessons.filter((l) => !l.canceled).map((l) => [btn(`${l.n}. ${subjName(l.subj)}`, `hw:${date}:${l.n}`)]);
+      for (const b of await this.dopButtons(date)) rows.push([b]);
       rows.push([btn('✖️ Отмена', 'hc')]);
       return { text: `✍️ На какой урок (${shortHuman(date)})?`, markup: kb(rows) };
     }
@@ -310,8 +311,10 @@ export class BotLogic {
     const list = [...subjects].sort((a, b) => a[1].localeCompare(b[1], 'ru'));
     const rows = [];
     for (let i = 0; i < list.length; i += 2) rows.push(list.slice(i, i + 2).map(([id, name]) => btn(subjName(name), `hj:${id}`)));
+    const dops = await this.dopButtons();
+    for (let i = 0; i < dops.length; i += 2) rows.push(dops.slice(i, i + 2));
     rows.push([btn('✖️ Отмена', 'hc')]);
-    return { text: '✍️ По какому предмету домашка?', markup: kb(rows) };
+    return { text: dops.length ? '✍️ Куда записать: предмет или допы?' : '✍️ По какому предмету домашка?', markup: kb(rows) };
   }
 
   async addHwPickLesson(subjId) {
@@ -558,6 +561,16 @@ export class BotLogic {
       if (!group) await this.reply(`📷 Добавил (${state.photos.length + 1}). Выбери предмет выше.`);
       return;
     }
+    if (state?.step === 'dp_task') {
+      const photos = [...(state.photos || []), photo];
+      if (caption) return this.saveDopTask(state.id, caption, photos);
+      await this.s.put('state', { ...state, photos, group });
+      if (!sameAlbum) {
+        await this.reply(`📷 Добавил (${photos.length}). Напиши, что это за задание, или нажми «Без текста».`,
+          kb([[btn('📷 Без текста', 'hb'), btn('✖️ Отмена', 'hc')]]));
+      }
+      return;
+    }
     if (state?.step === 'hw_text') {
       const photos = [...(state.photos || []), photo];
       if (sameAlbum) { await this.s.put('state', { ...state, photos }); return; }
@@ -589,6 +602,7 @@ export class BotLogic {
     const state = await this.s.get('state');
     if (state && isMenu) await this.s.delete('state');
     if (state?.step === 'hw_text' && !isMenu) return this.createOwnHw(state, text, state.photos || []);
+    if (state?.step === 'dp_task' && !isMenu) return this.saveDopTask(state.id, text, state.photos || []);
     if (state?.step === 'hw_newphotos' && !isMenu) {
       await this.s.put('state', { ...state, caption: text });
       return void await this.reply('Записал текст. Теперь выбери предмет выше 👆');
@@ -714,7 +728,10 @@ export class BotLogic {
       case 'hw': { const s = await this.addHwAskText(a, b); await editText(s.text, s.markup); break; }
       case 'hb': {
         const st = await this.s.get('state');
-        if (st?.step === 'hw_text') {
+        if (st?.step === 'dp_task') {
+          await editText(`🎓 Задание на фото — 📷 ${(st.photos || []).length}`);
+          await this.saveDopTask(st.id, '📷 Задание на фото', st.photos || []);
+        } else if (st?.step === 'hw_text') {
           await editText(`✍️ <b>${esc(subjName(st.subj))}</b>, ${shortHuman(st.date)} — 📷 ${(st.photos || []).length}`);
           await this.createOwnHw(st, '📷 Задание на фото', st.photos || []);
         }

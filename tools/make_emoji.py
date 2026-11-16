@@ -107,7 +107,22 @@ def try_create(name, title, items):
     return True
 
 
-def upload(prefix, bot, title, items):
+def replace_all(name, existing, items):
+    """Заменяет картинки в готовом наборе на месте — порядок и имя сохраняются."""
+    for k, ((kw, data, em), old) in enumerate(zip(items, existing["stickers"]), start=1):
+        st = {"sticker": "attach://f0", "format": "static", "emoji_list": [em], "keywords": [kw]}
+        r = call("replaceStickerInSet", {"user_id": OWNER, "name": name, "old_sticker": old["file_id"],
+                                         "sticker": json.dumps(st)}, {"f0": ("0.png", data, "image/png")})
+        if r is not True:
+            print(f"  ошибка на {kw}: {r}")
+            sys.exit(1)
+        if k % 20 == 0:
+            print(f"  обновлено {k} из {len(items)}")
+        time.sleep(0.3)
+    print(f"  обновлено: {len(items)} шт.")
+
+
+def upload(prefix, bot, title, items, update=False):
     """Telegram не даёт снова занять имя удалённого набора, поэтому пробуем prefix, prefix2, prefix3…
     Бот ищет набор в том же порядке и берёт первый полный."""
     for v in ["", "2", "3", "4", "5"]:
@@ -115,7 +130,11 @@ def upload(prefix, bot, title, items):
         existing = call("getStickerSet", {"name": name})
         if isinstance(existing, dict) and existing.get("name") == name:
             if len(existing["stickers"]) == len(items):
-                print(f"{name}: уже есть и полный — готово")
+                if update:
+                    print(f"{name}: обновляю картинки")
+                    replace_all(name, existing, items)
+                else:
+                    print(f"{name}: уже есть и полный — готово")
                 return
             print(f"{name}: есть, но неполный ({len(existing['stickers'])} из {len(items)}) — удаляю и беру следующее имя")
             call("deleteStickerSet", {"name": name})
@@ -137,10 +156,11 @@ def upload(prefix, bot, title, items):
 def main(which):
     from ui_icons import ICONS, FALLBACK, draw_icon
     bot = call("getMe")["username"]
+    # all — создать недостающее; grades / ui — создать или обновить картинки этого набора
     if which in ("all", "grades"):
-        upload("grades", bot, "Оценки eMaktab", [(l, draw(l), fallback(l)) for l in labels()])
+        upload("grades", bot, "Оценки eMaktab", [(l, draw(l), fallback(l)) for l in labels()], which == "grades")
     if which in ("all", "ui"):
-        upload("ui", bot, "Иконки бота", [(k, png(draw_icon(k)), FALLBACK[k]) for k, _, _ in ICONS])
+        upload("ui", bot, "Иконки бота", [(k, png(draw_icon(k)), FALLBACK[k]) for k, _, _ in ICONS], which == "ui")
 
 
 if __name__ == "__main__":

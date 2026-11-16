@@ -7,10 +7,12 @@ SYM = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 K = 4  # рисуем крупно и уменьшаем — так края гладкие
 W = 100 * K
 
+# Палитра по смыслу: синий — навигация и информация, зелёный — сделано, красный — плохо/пропуск,
+# оранжевый — внимание, жёлтый — задачи и напоминания, фиолетовый — допы, серый — служебное.
 C = {
-    "red": (208, 60, 60), "green": (78, 154, 46), "orange": (243, 144, 16), "amber": (234, 170, 0),
-    "blue": (37, 117, 214), "site": (0, 114, 188), "indigo": (88, 86, 214), "purple": (139, 92, 246),
-    "teal": (20, 160, 150), "slate": (96, 110, 130), "pink": (226, 72, 140), "gray": (150, 160, 175),
+    "blue": (47, 111, 219), "site": (0, 114, 188), "green": (78, 154, 46), "red": (208, 60, 60),
+    "orange": (243, 144, 16), "amber": (232, 164, 0), "purple": (124, 92, 224), "gray": (107, 122, 144),
+    "imp": (47, 111, 219),
 }
 WHITE = (255, 255, 255, 255)
 
@@ -158,15 +160,16 @@ def sym(ch, size=64, dy=0):
 
 # Порядок важен: бот сопоставляет значки по порядку в наборе.
 ICONS = [
-    ("cal", "red", calendar), ("hw", "blue", book), ("site", "site", school), ("done", "green", sym("✔")),
-    ("miss", "red", sym("✖", 56)), ("wait", "gray", clock), ("photo", "slate", camera), ("proj", "amber", folder),
-    ("dop", "purple", cap), ("rem", "teal", clock), ("bell", "amber", bell), ("prof", "indigo", person),
-    ("gear", "slate", sym("⚙", 70)), ("warn", "orange", warning), ("grade", "indigo", pencil),
-    ("chart", "teal", bars), ("list", "blue", lines), ("update", "blue", sym("↻", 70)),
-    ("party", "pink", sym("★", 66)), ("sick", "red", plus), ("trend", "purple", trend),
+    ("cal", "blue", calendar), ("hw", "blue", book), ("site", "site", school), ("done", "green", sym("✔")),
+    ("miss", "red", sym("✖", 56)), ("wait", "gray", clock), ("photo", "gray", camera), ("proj", "amber", folder),
+    ("dop", "purple", cap), ("rem", "amber", clock), ("bell", "amber", bell), ("prof", "blue", person),
+    ("gear", "gray", sym("⚙", 70)), ("warn", "orange", warning), ("grade", "blue", pencil),
+    ("chart", "blue", bars), ("list", "blue", lines), ("update", "blue", sym("↻", 70)),
+    ("party", "green", sym("★", 66)), ("sick", "red", plus), ("trend", "blue", trend),
     ("d1", "green", level(1)), ("d2", "amber", level(2)), ("d3", "red", level(3)),
-    ("i1", "slate", number(1)), ("i2", "blue", number(2)), ("i3", "purple", number(3)),
-    ("i4", "red", number(4)), ("i5", "amber", number(5)),
+    # важность — один цвет, отличается только цифрой; 5 — допы, их цвет
+    ("i1", "imp", number(1)), ("i2", "imp", number(2)), ("i3", "imp", number(3)),
+    ("i4", "imp", number(4)), ("i5", "purple", number(5)),
 ]
 
 FALLBACK = {

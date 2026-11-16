@@ -366,6 +366,19 @@ check('Допы созданы (вт, чт 17:00)', /Допы добавлены
 c = await ans('вторник');
 check('Допы видны в расписании вторника', /🎓 Допы/.test(text(c[0])) && /Математика<\/td><td>17:00 – 18:30/.test(text(c[0])));
 
+// домашка для допов: из фото и из «Записать» во вторник
+await bot.handleUpdate({ message: { chat: { id: 42 }, photo: [{ file_id: 'D1' }] } }); c = take();
+const dopBtn = kbOf(c[0]).find((b) => b.text === '🎓 Математика');
+check('Фото: в выборе есть допы', /Куда записать/.test(text(c[0])) && !!dopBtn);
+await bot.handleUpdate(cb(dopBtn.callback_data)); c = take();
+check('Допы из фото: просит текст или «Без текста»', kbOf(c[0]).some((b) => b.callback_data === 'hb'));
+c = await ans('варианты 3 и 4');
+const dopSaved = [...(await storage.list({ prefix: 'dop:' })).values()][0];
+check('Допы: задание с фото записано без вопроса про предмет', /Записал задание к допам/.test(text(c[0])) && dopSaved.task === 'варианты 3 и 4' && dopSaved.photos[0] === 'D1');
+await bot.handleUpdate(cb('hn:2026-11-17')); c = take();
+check('Записать во вторник: в списке есть допы', kbOf(c[0]).some((b) => b.text === '🎓 Математика'));
+await bot.handleUpdate(cb('hc')); take();
+
 // ---------- этап 3: напоминание, сводка, отчёт ----------
 await bot.handleUpdate(cb('rn')); take();
 await ans('Купить тетрадь');
