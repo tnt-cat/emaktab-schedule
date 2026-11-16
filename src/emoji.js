@@ -100,3 +100,32 @@ export function decorate(html) {
     return swap(part);
   }).join('');
 }
+
+// Кнопки: эмодзи в начале текста → своя иконка (icon_custom_emoji_id, Bot API 9.4) + цвет кнопки.
+const BUTTON_EXTRA = [['✍️', 'grade'], ['📎', 'photo'], ['✖️', 'miss'], ['🕓', 'wait'], ['🗑', 'miss'], ['🔙', 'update']];
+const STYLE = { '✅': 'success', '🗑': 'danger', '➕': 'primary' };
+
+function decorateButton(b) {
+  if (!b || typeof b.text !== 'string') return b;
+  const m = b.text.match(/^(• )?(\S+?)\s(.+)$/u);
+  if (!m) return b;
+  const [, mark = '', emoji, rest] = m;
+  const out = { ...b };
+  const style = STYLE[emoji.replace('\uFE0F', '')] || STYLE[emoji];
+  if (style) out.style = style;
+  const key = (REPLACE.find(([e]) => e === emoji) || BUTTON_EXTRA.find(([e]) => e === emoji))?.[1];
+  if (key && UIMAP?.[key]) {
+    out.icon_custom_emoji_id = UIMAP[key];
+    out.text = `${mark}${rest}`;
+  } else if (emoji === '➕') {
+    out.text = `${mark}${rest}`;
+  }
+  return out;
+}
+
+export function decorateMarkup(markup) {
+  if (!markup || !UIMAP) return markup;
+  if (markup.inline_keyboard) return { ...markup, inline_keyboard: markup.inline_keyboard.map((r) => r.map(decorateButton)) };
+  if (markup.keyboard) return { ...markup, keyboard: markup.keyboard.map((r) => r.map(decorateButton)) };
+  return markup;
+}

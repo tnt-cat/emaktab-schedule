@@ -1,5 +1,5 @@
 import { legacyHtml } from './render.js';
-import { decorate } from './emoji.js';
+import { decorate, decorateMarkup } from './emoji.js';
 
 export class Telegram {
   constructor(token, { api = 'https://api.telegram.org', fetchImpl } = {}) {
@@ -10,6 +10,7 @@ export class Telegram {
   async call(method, payload = {}) {
     if (payload.rich_message?.html) payload = { ...payload, rich_message: { ...payload.rich_message, html: decorate(payload.rich_message.html) } };
     else if (payload.text && payload.parse_mode === 'HTML') payload = { ...payload, text: decorate(payload.text) };
+    if (payload.reply_markup) payload = { ...payload, reply_markup: decorateMarkup(payload.reply_markup) };
     const res = await this.fetch(`${this.base}/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -592,7 +592,10 @@ export class BotLogic {
     await this.reply(`📷 Получил фото. ${s.text.replace('✍️ ', '')}`, s.markup);
   }
 
-  async onText(text) {
+  async onText(raw) {
+    // нижние кнопки могут прийти без эмодзи (иконка стоит отдельно) — приводим к виду из BTN
+    const plain = (t) => t.replace(/^\S+\s/u, '');
+    const text = Object.values(BTN).find((b) => b === raw || plain(b) === raw) || raw;
     const cmd = text.split(/[\s@]/)[0].toLowerCase();
     const isMenu = text.startsWith('/') || Object.values(BTN).includes(text);
     const state = await this.s.get('state');
