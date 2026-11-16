@@ -99,14 +99,16 @@ export const gradeMethods = {
       }
       return m.date ? ddmm(m.date) : '';
     };
-    const rows = fresh.map(({ s, m }) => {
+    // каждая оценка — отдельным блоком: заголовок (значок + предмет) и строка с деталями
+    const blocks = fresh.map(({ s, m }) => {
       const sc = score(s);
       const was = prevScores[s.id];
       const diff = sc != null && was != null && sc !== was ? ` (${sc > was ? '+' : ''}${sc - was})` : '';
-      return `<li>${fmtMark(m)} <b>${esc(subjName(s.name))}</b> · ${esc(m.work)} · 🕓 ${fmtWhen(m)}`
-        + `${sc != null ? ` · баллы за ${s.half ? 'полугодие' : 'четверть'}: <b>${sc}</b>${diff}` : ''}</li>`;
+      const details = [`🕓 ${fmtWhen(m)}`, esc(m.work)];
+      if (sc) details.push(`баллы за ${s.half ? 'полугодие' : 'четверть'}: <b>${sc}</b>${diff}`);
+      return `<h3>${fmtMark(m)} ${esc(subjName(s.name))}</h3><p>${details.join(' · ')}</p>`;
     }).join('');
-    const r = await this.tg.sendRich(this.owner, `<h2>📝 ${fresh.length === 1 ? 'Новая оценка' : `Новые оценки (${fresh.length})`}</h2><ul>${rows}</ul>`,
+    const r = await this.tg.sendRich(this.owner, `<h2>📝 ${fresh.length === 1 ? 'Новая оценка' : `Новые оценки (${fresh.length})`}</h2>${blocks}`,
       { reply_markup: kb([[btn('📝 Все оценки', 'gl:')]]) });
     // отмечаем оценки «увиденными» только если уведомление дошло — иначе пришлём при следующей проверке
     if (r?.ok) await saveSeen();
