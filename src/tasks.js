@@ -60,7 +60,7 @@ export const taskMethods = {
         [btn('📖 Домашка с сайта по предметам', 'sm:hw')],
         [btn('🎓 Допы', 'sm:dp'), btn('🎯 Хобби', 'sm:hb')],
         [btn('📂 Проекты', 'sm:pj'), btn('⏰ Напоминания', 'sm:rm')],
-        [btn(`🎨 Значки оценок: ${on ? 'вкл ✅' : 'выкл ❌'}`, 'se')],
+        [btn(`🎨 Значки и иконки: ${on ? 'вкл' : 'выкл'}`, 'se')],
       ]),
     };
   },
@@ -540,6 +540,7 @@ export const taskMethods = {
         const st = await this.settings();
         await this.s.put('settings', { ...st, emoji: st.emoji === false });
         await this.s.delete('emojiMap');
+        await this.loadEmoji(); // применяем сразу, иначе меню рисовалось со старым состоянием
         const m = await this.settingsMenu();
         await editText(m.text, m.markup);
         return st.emoji === false ? 'Значки включены' : 'Значки выключены';

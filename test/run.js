@@ -325,11 +325,15 @@ await bot.handleUpdate(msg('📖 Домашка')); c = take();
 check('Иконки: после «таблица нормальная» — и в таблицах', /<table bordered>.*tg-emoji.*<\/table>/s.test(text(c[0])));
 await bot.handleUpdate(cb('et:0')); take();
 await bot.handleUpdate(msg('⚙️ Настройки')); c = take();
-check('Настройки: переключатель значков', kbOf(c[0]).some((b) => b.callback_data === 'se' && /вкл/.test(b.text)));
-await bot.handleUpdate(cb('se')); take();
+check('Настройки: переключатель значков', kbOf(c[0]).some((b) => b.callback_data === 'se' && /: вкл/.test(b.text)));
+await bot.handleUpdate(cb('se')); c = take();
+const seMsg = c.find((x) => x.method === 'editMessageText');
+check('Выключение значков: меню сразу без иконок и с «выкл»', !JSON.stringify(seMsg.payload).includes('icon_custom_emoji_id') && JSON.stringify(seMsg.payload).includes('выкл'));
 await bot.handleUpdate(msg('👤 Профиль')); c = take();
 check('Значки выключены → обычный текст', !text(c[0]).includes('tg-emoji') && text(c[0]).includes('— 7 6 6 27/50</li>'));
-await bot.handleUpdate(cb('se')); take();
+await bot.handleUpdate(cb('se')); c = take();
+const seOn = c.find((x) => x.method === 'editMessageText');
+check('Включение значков: меню сразу с иконками и «вкл»', JSON.stringify(seOn.payload).includes('icon_custom_emoji_id') && JSON.stringify(seOn.payload).includes(': вкл'));
 server.emojiSet = false;
 await storage.delete('emojiMap');
 
