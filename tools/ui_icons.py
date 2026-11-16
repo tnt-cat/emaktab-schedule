@@ -28,7 +28,8 @@ def s(*v):
     return [x * K for x in v]
 
 
-def glyph(d, ch, size, font=SYM, dy=0, fill=WHITE):
+def glyph(d, ch, size, font=SYM, dy=0, fill=None):
+    fill = fill or WHITE
     f = ImageFont.truetype(font, size * K)
     b = d.textbbox((0, 0), ch, font=f)
     d.text(((W - (b[2] - b[0])) / 2 - b[0], (W - (b[3] - b[1])) / 2 - b[1] + dy * K), ch, font=f, fill=fill)
@@ -188,19 +189,37 @@ FALLBACK = {
 }
 
 
-def draw_icon(key):
+# Тестовая тема в цветах eMaktab: тёмно-синий фон, белые значки, жёлтые акценты.
+NAVY, YELLOW = (35, 35, 91), (240, 240, 32)
+YELLOW_GLYPH = {"done", "party", "bell", "warn", "i4", "i5", "hobby"}
+
+
+def draw_icon(key, theme="default"):
+    global WHITE
     for k, color, fn in ICONS:
-        if k == key:
+        if k != key:
+            continue
+        if theme == "emaktab":
+            saved = WHITE
+            WHITE = (*YELLOW, 255) if k in YELLOW_GLYPH or k in ("d1", "d2", "d3") else (255, 255, 255, 255)
+            try:
+                im, d = base(NAVY)
+                fn(d, NAVY)
+            finally:
+                WHITE = saved
+        else:
             im, d = base(C[color])
             fn(d, C[color])
-            return im.resize((100, 100), Image.LANCZOS)
+        return im.resize((100, 100), Image.LANCZOS)
     raise KeyError(key)
 
 
 if __name__ == "__main__":
+    import sys
+    theme = sys.argv[1] if len(sys.argv) > 1 else "default"
     sheet = Image.new("RGB", (10 * 104 + 4, 3 * 104 + 4), (33, 35, 40))
     for i, (k, _, _) in enumerate(ICONS):
-        im = draw_icon(k)
+        im = draw_icon(k, theme)
         sheet.paste(im, (4 + (i % 10) * 104, 4 + (i // 10) * 104), im)
-    sheet.save("ui_preview.png")
+    sheet.save(f"ui_preview_{theme}.png")
     print(len(ICONS), "иконок")

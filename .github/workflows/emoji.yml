@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       which:
-        description: "all — создать недостающие; grades или ui — обновить картинки этого набора"
+        description: "all — создать недостающие; grades или ui — обновить картинки; test — тестовый набор в цветах eMaktab"
         default: "all"
 
 jobs:

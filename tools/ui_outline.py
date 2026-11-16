@@ -1,0 +1,242 @@
+"""Тестовая тема иконок в стиле «линии»: белый фон, тёмно-синие контуры,
+иногда заливка жёлтым, зелёным или красным."""
+from PIL import Image, ImageDraw, ImageFont
+
+K = 4
+W = 100 * K
+N = (35, 35, 91)          # тёмно-синие линии
+Y = (240, 236, 32)        # жёлтый
+G = (78, 170, 60)         # зелёный
+R = (222, 62, 62)         # красный
+WH = (255, 255, 255)
+LW = 6                    # толщина линий
+FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+
+
+def s(*v):
+    return [x * K for x in v]
+
+
+def line(d, *pts, w=LW, fill=N):
+    d.line(s(*pts), fill=fill, width=w * K, joint="curve")
+    for i in range(0, len(pts), 2):  # круглые концы
+        x, y = pts[i], pts[i + 1]
+        d.ellipse(s(x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=fill)
+
+
+def rrect(d, box, r=8, fill=None, w=LW):
+    d.rounded_rectangle(s(*box), radius=r * K, fill=fill, outline=N, width=w * K)
+
+
+def circle(d, cx, cy, r, fill=None, w=LW):
+    d.ellipse(s(cx - r, cy - r, cx + r, cy + r), fill=fill, outline=N, width=w * K)
+
+
+def poly(d, pts, fill=None, w=LW):
+    if fill:
+        d.polygon(s(*pts), fill=fill)
+    p = list(pts) + list(pts[:2])
+    line(d, *p, w=w)
+
+
+def text(d, t, size, cx=50, cy=50, fill=N):
+    f = ImageFont.truetype(FONT, size * K)
+    b = d.textbbox((0, 0), t, font=f)
+    d.text((cx * K - (b[2] - b[0]) / 2 - b[0], cy * K - (b[3] - b[1]) / 2 - b[1]), t, font=f, fill=fill)
+
+
+# ---------- иконки ----------
+def cal(d):
+    rrect(d, (20, 26, 80, 80))
+    line(d, 20, 40, 80, 40)
+    line(d, 34, 18, 34, 30)
+    line(d, 66, 18, 66, 30)
+    d.rounded_rectangle(s(56, 56, 70, 70), radius=3 * K, fill=Y, outline=N, width=4 * K)
+    for x, y in ((32, 52), (44, 52), (32, 64), (44, 64)):
+        d.ellipse(s(x - 3, y - 3, x + 3, y + 3), fill=N)
+
+
+def hw(d):
+    poly(d, (50, 32, 50, 80, 16, 74, 16, 26), fill=WH)
+    poly(d, (50, 32, 50, 80, 84, 74, 84, 26), fill=WH)
+    for y in (40, 52, 64):
+        line(d, 24, y - 2, 42, y + 2, w=4)
+        line(d, 58, y + 2, 76, y - 2, w=4)
+
+
+def site(d):
+    poly(d, (50, 16, 86, 40, 14, 40), fill=Y)
+    rrect(d, (22, 40, 78, 82), r=3)
+    rrect(d, (42, 60, 58, 82), r=3, fill=N)
+    rrect(d, (28, 48, 38, 58), r=2, w=4)
+    rrect(d, (62, 48, 72, 58), r=2, w=4)
+
+
+def done(d):
+    circle(d, 50, 50, 32, fill=G)
+    line(d, 35, 51, 46, 62, 66, 38, w=8, fill=WH)
+
+
+def miss(d):
+    circle(d, 50, 50, 32, fill=R)
+    line(d, 38, 38, 62, 62, w=8, fill=WH)
+    line(d, 62, 38, 38, 62, w=8, fill=WH)
+
+
+def wait(d):
+    circle(d, 50, 50, 32)
+    line(d, 50, 50, 50, 30)
+    line(d, 50, 50, 64, 58)
+
+
+def photo(d):
+    rrect(d, (16, 32, 84, 78), r=10)
+    poly(d, (36, 32, 42, 22, 58, 22, 64, 32))
+    circle(d, 50, 55, 13, fill=Y)
+    d.ellipse(s(70, 39, 76, 45), fill=N)
+
+
+def proj(d):
+    poly(d, (16, 28, 40, 28, 46, 36, 84, 36, 84, 78, 16, 78), fill=Y)
+    line(d, 16, 46, 84, 46)
+
+
+def dop(d):
+    poly(d, (50, 22, 88, 40, 50, 58, 12, 40), fill=WH)
+    poly(d, (28, 50, 28, 70, 50, 78, 72, 70, 72, 50))
+    line(d, 50, 40, 80, 50, 80, 66)
+    circle(d, 80, 70, 4, fill=Y, w=3)
+
+
+def rem(d):
+    circle(d, 50, 54, 28, fill=Y)
+    line(d, 50, 54, 50, 38)
+    line(d, 50, 54, 62, 60)
+    line(d, 20, 30, 30, 20)
+    line(d, 80, 30, 70, 20)
+    line(d, 34, 80, 28, 86)
+    line(d, 66, 80, 72, 86)
+
+
+def bell(d):
+    d.pieslice(s(28, 22, 72, 66), 180, 360, fill=Y)
+    d.rectangle(s(28, 44, 72, 66), fill=Y)
+    d.arc(s(28, 22, 72, 66), 180, 360, fill=N, width=LW * K)
+    line(d, 28, 44, 28, 66, 20, 72, 80, 72, 72, 66, 72, 44)
+    circle(d, 50, 80, 6, fill=N, w=1)
+    circle(d, 50, 17, 4, fill=N, w=1)
+
+
+def prof(d):
+    circle(d, 50, 36, 14, fill=Y)
+    d.arc(s(22, 56, 78, 112), 180, 360, fill=N, width=LW * K)
+    line(d, 22, 84, 78, 84)
+
+
+def gear(d):
+    import math
+    pts = []
+    for i in range(16):
+        a = i * math.pi / 8
+        r = 34 if i % 2 == 0 else 26
+        pts += [50 + r * math.cos(a), 50 + r * math.sin(a)]
+    poly(d, pts, fill=Y)
+    circle(d, 50, 50, 10, fill=WH)
+
+
+def warn(d):
+    poly(d, (50, 16, 88, 82, 12, 82), fill=Y)
+    line(d, 50, 40, 50, 60, w=8)
+    d.ellipse(s(46, 67, 54, 75), fill=N)
+
+
+def grade(d):
+    poly(d, (66, 18, 82, 34, 40, 76, 24, 60), fill=Y)
+    poly(d, (24, 60, 40, 76, 18, 82))
+    line(d, 58, 26, 74, 42)
+
+
+def chart(d):
+    for x, h, c in ((16, 26, R), (40, 42, Y), (64, 58, G)):
+        rrect(d, (x, 80 - h, x + 20, 80), r=3, fill=c, w=5)
+
+
+def list_(d):
+    for y in (30, 50, 70):
+        circle(d, 23, y, 5, fill=Y, w=4)
+        line(d, 36, y, 80, y)
+
+
+def update(d):
+    d.arc(s(22, 22, 78, 78), 300, 230, fill=N, width=LW * K)
+    poly(d, (16, 36, 30, 22, 34, 42), fill=N, w=3)
+
+
+def party(d):
+    import math
+    pts = []
+    for i in range(10):
+        a = -math.pi / 2 + i * math.pi / 5
+        r = 34 if i % 2 == 0 else 15
+        pts += [50 + r * math.cos(a), 54 + r * math.sin(a)]
+    poly(d, pts, fill=Y)
+
+
+def sick(d):
+    poly(d, (40, 18, 60, 18, 60, 40, 82, 40, 82, 60, 60, 60, 60, 82, 40, 82, 40, 60, 18, 60, 18, 40, 40, 40), fill=R)
+
+
+def trend(d):
+    line(d, 18, 74, 40, 52, 56, 64, 80, 34, w=7, fill=G)
+    poly(d, (84, 26, 84, 46, 66, 30), fill=G, w=3)
+    line(d, 14, 84, 86, 84, w=4)
+
+
+def level(n, color):
+    def f(d):
+        for i in range(3):
+            x, h = 16 + i * 24, 24 + i * 18
+            rrect(d, (x, 80 - h, x + 20, 80), r=3, fill=color if i < n else WH, w=5)
+    return f
+
+
+def number(n, fill=None):
+    def f(d):
+        if fill:
+            circle(d, 50, 50, 32, fill=fill)
+        text(d, str(n), 56)
+    return f
+
+
+def hobby(d):
+    circle(d, 50, 50, 32)
+    circle(d, 50, 50, 21, fill=Y)
+    circle(d, 50, 50, 10, fill=R, w=4)
+
+
+DRAW = {
+    "cal": cal, "hw": hw, "site": site, "done": done, "miss": miss, "wait": wait, "photo": photo, "proj": proj,
+    "dop": dop, "rem": rem, "bell": bell, "prof": prof, "gear": gear, "warn": warn, "grade": grade,
+    "chart": chart, "list": list_, "update": update, "party": party, "sick": sick, "trend": trend,
+    "d1": level(1, G), "d2": level(2, Y), "d3": level(3, R),
+    "i1": number(1), "i2": number(2), "i3": number(3), "i4": number(4, Y), "i5": number(5, Y),
+    "hobby": hobby,
+}
+
+
+def draw_outline(key):
+    im = Image.new("RGBA", (W, W), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle(s(4, 4, 96, 96), radius=18 * K, fill=WH)
+    DRAW[key](d)
+    return im.resize((100, 100), Image.LANCZOS)
+
+
+if __name__ == "__main__":
+    from ui_icons import ICONS
+    sheet = Image.new("RGB", (10 * 104 + 4, 3 * 104 + 4), (33, 35, 40))
+    for i, (k, _, _) in enumerate(ICONS):
+        im = draw_outline(k)
+        sheet.paste(im, (4 + (i % 10) * 104, 4 + (i // 10) * 104), im)
+    sheet.save("ui_preview_outline.png")
+    print("ok")
