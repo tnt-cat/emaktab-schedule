@@ -60,7 +60,7 @@ export const taskMethods = {
         [btn('📖 Домашка с сайта по предметам', 'sm:hw')],
         [btn('🎓 Допы', 'sm:dp'), btn('🎯 Хобби', 'sm:hb')],
         [btn('📂 Проекты', 'sm:pj'), btn('⏰ Напоминания', 'sm:rm')],
-        [btn(`🎨 Значки и иконки: ${on ? 'вкл' : 'выкл'}`, 'se')],
+        [btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se')],
       ]),
     };
   },
@@ -68,7 +68,6 @@ export const taskMethods = {
   // Карты «оценка/иконка → id премиум-эмодзи» из наборов бота. Обновляются раз в сутки (если набора нет — раз в час).
   async loadEmoji() {
     const st = await this.settings();
-    if (st.emoji === false) { setEmojiMap(null, null); return; }
     let cached = await this.s.get('emojiMap');
     const full = cached?.map && cached?.ui && Object.keys(cached.ui).length === UI_KEYS.length;
     const ttl = full ? 24 * 3600 * 1000 : 3600 * 1000;
@@ -98,7 +97,8 @@ export const taskMethods = {
       cached = { at: Date.now(), map, ui };
       await this.s.put('emojiMap', cached);
     }
-    setEmojiMap(cached.map, cached.ui, !!st.emojiTables);
+    // переключатель отключает только значки оценок; иконки интерфейса остаются всегда
+    setEmojiMap(st.emoji === false ? null : cached.map, cached.ui, !!st.emojiTables);
   },
 
   // Проверка: рисует ли Telegram свои эмодзи внутри таблиц.
