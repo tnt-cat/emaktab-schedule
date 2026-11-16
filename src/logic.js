@@ -407,7 +407,8 @@ export class BotLogic {
     await this.indexHw(homework);
     const note = stale ? '⚠️ eMaktab сейчас недоступен — показываю сохранённое' : undefined;
     const dops = await this.dopsForDay(iso);
-    return { html: dayHtml(iso, st, { note, homework, dops, banner: opts.banner }), markup: this.dayKeyboard(iso, opts) };
+    const hobbies = await this.hobbiesForDay(iso);
+    return { html: dayHtml(iso, st, { note, homework, dops, hobbies, banner: opts.banner }), markup: this.dayKeyboard(iso, opts) };
   }
 
   async weekScreen(monday) {
@@ -542,6 +543,7 @@ export class BotLogic {
   }
 
   async onPhoto(m) {
+    const MAX = 4;
     const photo = m.photo.at(-1).file_id;
     const caption = (m.caption || '').trim();
     const group = m.media_group_id || null;
@@ -549,44 +551,38 @@ export class BotLogic {
     // ожидание «ещё фото» к готовому заданию живёт 10 минут, потом фото — это новая домашка
     if (state?.step === 'hw_photo' && state.at && Date.now() - state.at > 10 * 60 * 1000) state = null;
     const sameAlbum = group && state?.group === group;
+    const full = () => this.reply(`Можно прикрепить до ${MAX} фото — лишние не сохранил.`);
+    const noText = kb([[btn('📷 Без текста', 'hb'), btn('✖️ Отмена', 'hc')]]);
 
-    // остальные фото того же альбома — к уже начатой записи
-    if (sameAlbum && ['hw_diff', 'hw_imp'].includes(state.step)) {
+    // фото к уже записанному заданию (во время выбора сложности/важности или после «📎 Добавить фото»)
+    if (['hw_diff', 'hw_imp', 'hw_photo'].includes(state?.step)) {
       const it = await this.getHwItem(state.key);
-      if (it) await this.updateHw(state.key, { photos: [...(it.photos || []), photo] });
-      return;
-    }
-    if (state?.step === 'hw_newphotos' && (!group || sameAlbum)) {
-      await this.s.put('state', { ...state, photos: [...state.photos, photo], caption: state.caption || caption });
-      if (!group) await this.reply(`📷 Добавил (${state.photos.length + 1}). Выбери предмет выше.`);
-      return;
-    }
-    if (state?.step === 'dp_task') {
-      const photos = [...(state.photos || []), photo];
-      if (caption) return this.saveDopTask(state.id, caption, photos);
-      await this.s.put('state', { ...state, photos, group });
+      if (!it) return;
+      if ((it.photos || []).length >= MAX) return void (sameAlbum ? null : await full());
+      const photos = [...(it.photos || []), photo];
+      await this.updateHw(state.key, { photos });
       if (!sameAlbum) {
-        await this.reply(`📷 Добавил (${photos.length}). Напиши, что это за задание, или нажми «Без текста».`,
-          kb([[btn('📷 Без текста', 'hb'), btn('✖️ Отмена', 'hc')]]));
+        await this.s.put('state', { ...state, group, at: Date.now() });
+        if (state.step === 'hw_photo') {
+          await this.reply(`📷 Фото добавлено (${photos.length} из ${MAX}). Пришли ещё или нажми «Готово».`,
+            kb([[btn('✅ Готово', `hi:${state.key}:a:`)]]));
+        }
       }
       return;
     }
-    if (state?.step === 'hw_text') {
-      const photos = [...(state.photos || []), photo];
-      if (sameAlbum) { await this.s.put('state', { ...state, photos }); return; }
-      await this.createOwnHw({ ...state, group }, caption || '📷 Задание на фото', photos);
-      return;
-    }
-    if (state?.step === 'hw_photo') {
-      const it = await this.getHwItem(state.key);
-      if (it) {
-        const photos = [...(it.photos || []), photo];
-        await this.updateHw(state.key, { photos });
-        if (!sameAlbum) {
-          await this.s.put('state', { ...state, group, at: Date.now() });
-          await this.reply(`📷 Фото добавлено (${photos.length}). Пришли ещё или нажми «Готово».`,
-            kb([[btn('✅ Готово', `hi:${state.key}:a:`)]]));
-        }
+    // копим фото, пока не выбран предмет / не написан текст
+    if (['hw_newphotos', 'hw_text', 'dp_task'].includes(state?.step)) {
+      const have = state.photos || [];
+      if (have.length >= MAX) return void (sameAlbum ? null : await full());
+      const photos = [...have, photo];
+      const next = { ...state, photos, group: group || state.group, caption: state.caption || caption };
+      // подпись = текст задания: если урок уже выбран — сразу записываем
+      if (caption && state.step === 'hw_text') return this.createOwnHw({ ...state, group }, caption, photos);
+      if (caption && state.step === 'dp_task') return this.saveDopTask(state.id, caption, photos);
+      await this.s.put('state', next);
+      if (!sameAlbum) {
+        if (state.step === 'hw_newphotos') await this.reply(`📷 Добавил (${photos.length} из ${MAX}). Выбери, куда записать, выше 👆`);
+        else await this.reply(`📷 Добавил (${photos.length} из ${MAX}). Пришли ещё, напиши задание или нажми «Без текста».`, noText);
       }
       return;
     }

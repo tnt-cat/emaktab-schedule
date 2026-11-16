@@ -129,6 +129,18 @@ def upload(prefix, bot, title, items, update=False):
         name = f"{prefix}{v}_by_{bot}"
         existing = call("getStickerSet", {"name": name})
         if isinstance(existing, dict) and existing.get("name") == name:
+            have = len(existing["stickers"])
+            if have < len(items) and have > 0:
+                print(f"{name}: дописываю новые ({have} → {len(items)})")
+                for kw, data, em in items[have:]:
+                    st = {"sticker": "attach://f0", "format": "static", "emoji_list": [em], "keywords": [kw]}
+                    r = call("addStickerToSet", {"user_id": OWNER, "name": name, "sticker": json.dumps(st)},
+                             {"f0": ("0.png", data, "image/png")})
+                    if r is not True:
+                        print(f"  ошибка на {kw}: {r}")
+                        sys.exit(1)
+                    time.sleep(0.3)
+                existing = call("getStickerSet", {"name": name})
             if len(existing["stickers"]) == len(items):
                 if update:
                     print(f"{name}: обновляю картинки")

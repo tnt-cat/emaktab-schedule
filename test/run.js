@@ -211,7 +211,7 @@ check('Запись: спрашивает важность 1–4', /важнос
 await bot.handleUpdate(cb(ni.callback_data)); c = take();
 check('Запись: предлагает фото', /фото/.test(text(c[0])));
 await bot.handleUpdate({ message: { chat: { id: 42 }, photo: [{ file_id: 'small' }, { file_id: 'BIG' }] } }); c = take();
-check('Запись: фото добавлено', /Фото добавлено \(1\)/.test(text(c[0])));
+check('Запись: фото добавлено', /Фото добавлено \(1 из 4\)/.test(text(c[0])));
 const lessonDate = lesson.callback_data.split(':')[1];
 await bot.handleUpdate(msg(lessonDate.split('-').reverse().slice(0, 2).join('.'))); c = take(); show(c);
 check('Своя домашка видна в дне с 📷 (без подписи)', /стр\. 80 № 5, 7, 9 📷/.test(text(c[0])));
@@ -284,7 +284,7 @@ check('Фото без команды: спрашивает предмет', /П
 await bot.handleUpdate(photoMsg('A2', { media_group_id: 'G1' })); c = take();
 check('Второе фото альбома: без лишних сообщений', c.length === 0);
 await bot.handleUpdate(photoMsg('X0')); c = take();
-check('Ещё фото не из альбома: «Добавил (3)»', /Добавил \(3\)/.test(text(c[0])));
+check('Ещё фото не из альбома: «Добавил (3 из 4)»', /Добавил \(3 из 4\)/.test(text(c[0])));
 await bot.handleUpdate(cb(geo.find((b) => b.text === 'География').callback_data)); c = take();
 await bot.handleUpdate(cb(kbOf(c[0]).find((b) => b.text.startsWith('⭐')).callback_data)); c = take();
 check('После урока: просит название или «Без текста»', /Без текста|что это за задание/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data === 'hb'));
@@ -323,6 +323,15 @@ check('Значки выключены → обычный текст', !text(c[0
 await bot.handleUpdate(cb('se')); take();
 server.emojiSet = false;
 await storage.delete('emojiMap');
+
+// фото по одному после выбора урока — копятся, лимит 4
+await bot.handleUpdate(cb('hn:2026-11-19')); c = take();
+await bot.handleUpdate(cb(kbOf(c[0]).find((b) => / Химия$/.test(b.text)).callback_data)); take();
+for (const id of ['Q1', 'Q2', 'Q3', 'Q4', 'Q5']) { await bot.handleUpdate(photoMsg(id)); c = take(); }
+check('5-е фото: «до 4»', /до 4 фото/.test(text(c[0])));
+await bot.handleUpdate(msg('параграф 7')); take();
+check('Задание с 4 фото по одному', [...(await storage.list({ prefix: 'myhw:' })).values()].some((h) => h.text === 'параграф 7' && h.photos.join() === 'Q1,Q2,Q3,Q4'));
+await bot.handleUpdate(cb('hc')); take();
 
 // ---------- интерфейс ----------
 await bot.handleUpdate(msg('/start')); c = take();
@@ -366,6 +375,17 @@ check('Допы созданы (вт, чт 17:00)', /Допы добавлены
 c = await ans('вторник');
 check('Допы видны в расписании вторника', /🎓 Допы/.test(text(c[0])) && /Математика<\/td><td>17:00 – 18:30/.test(text(c[0])));
 
+// хобби
+await bot.handleUpdate(cb('on')); take();
+await ans('Футбол');
+for (const d of ['dw:0', 'dw:4', 'dw:ok']) { await bot.handleUpdate(cb(d)); take(); }
+c = await ans('18:00-19:30');
+check('Хобби добавлено (пн, пт)', /Хобби добавлено/.test(text(c[0])) && /Понедельник, Пятница/.test(text(c[0])));
+c = await ans('пятница');
+check('Хобби видно в расписании пятницы', /🎯 Хобби/.test(text(c[0])) && /Футбол<\/td><td>18:00 – 19:30/.test(text(c[0])));
+await bot.handleUpdate(msg('⚙️ Настройки')); c = take();
+check('Настройки: кнопка «Хобби»', kbOf(c[0]).some((b) => b.callback_data === 'sm:hb'));
+
 // домашка для допов: из фото и из «Записать» во вторник
 await bot.handleUpdate({ message: { chat: { id: 42 }, photo: [{ file_id: 'D1' }] } }); c = take();
 const dopBtn = kbOf(c[0]).find((b) => b.text === '🎓 Математика');
@@ -386,6 +406,9 @@ c = await ans('16.11');
 check('Напоминание сохранено', /Напомню/.test(text(c[0])));
 c = await ans('/digest'); show(c);
 const dg = text(c[0]);
+const order = ['📖 Домашка', 'Допы и 🎯 хобби', '📂 Проекты', 'Купить тетрадь'].map((x) => dg.indexOf(x));
+check('Сводка: порядок — домашка, допы и хобби, проекты, напоминания', order.every((v, i) => v >= 0 && (i === 0 || v > order[i - 1])));
+check('Сводка: сегодняшнее хобби', /Сегодня: 🎯 <b>Футбол<\/b> 18:00 – 19:30/.test(dg));
 check('Сводка: одно сообщение со всеми разделами', c.length === 1 && /📖 Домашка/.test(dg) && /📂 Проекты/.test(dg) && /🎓 Допы/.test(dg) && /Купить тетрадь/.test(dg));
 check('Сводка: домашка с сайта подписана, пропущенное за сегодня', /🏫/.test(dg) && /❌ Пропустил/.test(dg));
 const dgBtn = kbOf(c[0]).find((b) => b.callback_data.startsWith('dg:rm|'));

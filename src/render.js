@@ -57,7 +57,12 @@ export function dopsBlock(dops) {
     + `<td>${d.task ? esc(d.task) + (d.taskDone ? ` ${ic('done', { table: true })}` : '') : '—'}</td></tr>`).join('') + '</table>';
 }
 
-export function dayHtml(iso, { status, day }, { banner, note, homework, dops } = {}) {
+export function hobbiesBlock(list) {
+  if (!list?.length) return '';
+  return `<h3>🎯 Хобби</h3><table bordered>` + list.map((x) => `<tr><td>${esc(x.name)}</td><td>${x.start} – ${x.end}</td></tr>`).join('') + '</table>';
+}
+
+export function dayHtml(iso, { status, day }, { banner, note, homework, dops, hobbies } = {}) {
   let h = '';
   if (banner) h += `<p>${banner}</p>`;
   h += `<h2>${ic('cal')} ${humanDate(iso)}</h2>`;
@@ -65,6 +70,7 @@ export function dayHtml(iso, { status, day }, { banner, note, homework, dops } =
   else h += `<p>${emptyText(status)}</p>`;
   h += homeworkBlock(homework);
   h += dopsBlock(dops);
+  h += hobbiesBlock(hobbies);
   if (note) h += `<p><i>${note}</i></p>`;
   return h;
 }

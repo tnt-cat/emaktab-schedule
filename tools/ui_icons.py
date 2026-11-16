@@ -12,7 +12,7 @@ W = 100 * K
 C = {
     "blue": (47, 111, 219), "site": (0, 114, 188), "green": (78, 154, 46), "red": (208, 60, 60),
     "orange": (243, 144, 16), "amber": (232, 164, 0), "purple": (124, 92, 224), "gray": (107, 122, 144),
-    "imp": (47, 111, 219),
+    "imp": (47, 111, 219), "hobby": (226, 72, 140),
 }
 WHITE = (255, 255, 255, 255)
 
@@ -131,6 +131,13 @@ def pencil(d, color):
     d.line(s(60, 24, 76, 40), fill=color, width=4 * K)
 
 
+def target(d, color):
+    d.ellipse(s(18, 18, 82, 82), fill=WHITE)
+    d.ellipse(s(29, 29, 71, 71), fill=color)
+    d.ellipse(s(40, 40, 60, 60), fill=WHITE)
+    d.ellipse(s(46, 46, 54, 54), fill=color)
+
+
 def trend(d, color):
     d.line(s(18, 72, 40, 50, 56, 62, 80, 32), fill=WHITE, width=8 * K, joint="curve")
     d.polygon(s(84, 26, 84, 46, 64, 28), fill=WHITE)
@@ -170,13 +177,14 @@ ICONS = [
     # важность — один цвет, отличается только цифрой; 5 — допы, их цвет
     ("i1", "imp", number(1)), ("i2", "imp", number(2)), ("i3", "imp", number(3)),
     ("i4", "imp", number(4)), ("i5", "purple", number(5)),
+    ("hobby", "hobby", target),  # новые — только в конец, порядок важен
 ]
 
 FALLBACK = {
     "cal": "📅", "hw": "📖", "site": "🏫", "done": "✅", "miss": "❌", "wait": "⏳", "photo": "📷", "proj": "📂",
     "dop": "🎓", "rem": "⏰", "bell": "🔔", "prof": "👤", "gear": "⚙️", "warn": "⚠️", "grade": "📝", "chart": "📊",
     "list": "📋", "update": "🔄", "party": "🎉", "sick": "🏥", "trend": "🔮", "d1": "🟢", "d2": "🟡", "d3": "🔴",
-    "i1": "1️⃣", "i2": "2️⃣", "i3": "3️⃣", "i4": "4️⃣", "i5": "5️⃣",
+    "i1": "1️⃣", "i2": "2️⃣", "i3": "3️⃣", "i4": "4️⃣", "i5": "5️⃣", "hobby": "🎯",
 }
 
 

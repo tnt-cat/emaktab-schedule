@@ -58,8 +58,8 @@ export const taskMethods = {
       text: '⚙️ <b>Настройки</b>',
       markup: kb([
         [btn('📖 Домашка с сайта по предметам', 'sm:hw')],
-        [btn('📂 Проекты', 'sm:pj'), btn('🎓 Допы', 'sm:dp')],
-        [btn('⏰ Напоминания', 'sm:rm')],
+        [btn('🎓 Допы', 'sm:dp'), btn('🎯 Хобби', 'sm:hb')],
+        [btn('📂 Проекты', 'sm:pj'), btn('⏰ Напоминания', 'sm:rm')],
         [btn(`🎨 Значки оценок: ${on ? 'вкл ✅' : 'выкл ❌'}`, 'se')],
       ]),
     };
@@ -70,14 +70,16 @@ export const taskMethods = {
     const st = await this.settings();
     if (st.emoji === false) { setEmojiMap(null, null); return; }
     let cached = await this.s.get('emojiMap');
-    const ttl = cached?.map && cached?.ui ? 24 * 3600 * 1000 : 3600 * 1000;
+    const full = cached?.map && cached?.ui && Object.keys(cached.ui).length === UI_KEYS.length;
+    const ttl = full ? 24 * 3600 * 1000 : 3600 * 1000;
     if (!cached || Date.now() - cached.at > ttl) {
       // набор мог пересоздаваться под именем prefix2, prefix3… — берём первый полный
       const load = async (prefix, bot, keys) => {
         for (const v of ['', '2', '3', '4', '5']) {
           const set = await this.tg.call('getStickerSet', { name: `${prefix}${v}_by_${bot}` });
-          if (set?.ok && set.result.stickers.length === keys.length) {
-            return Object.fromEntries(keys.map((k, i) => [k, set.result.stickers[i].custom_emoji_id]));
+          if (set?.ok && set.result.stickers.length) {
+            const st = set.result.stickers;
+            return Object.fromEntries(keys.slice(0, st.length).map((k, i) => [k, st[i].custom_emoji_id]));
           }
         }
         return null;
@@ -136,6 +138,27 @@ export const taskMethods = {
     const text = '🎓 <b>Допы</b> — дополнительные занятия. Видны в расписании дня, а в дни между занятиями '
       + 'я напоминаю про задание.' + (list.length ? '' : '\n\nПока допов нет.');
     return { text, markup: kb(rows) };
+  },
+
+  async hobbiesMenu() {
+    const list = await this.listPrefix('hobby:');
+    const rows = list.map((h) => [btn(`🎯 ${h.name} · ${h.days.map((x) => WD_SHORT[x]).join(', ')} ${h.start}`, `oc:${h.id}`)]);
+    rows.push([btn('➕ Новое хобби', 'on')], [btn('◀ Настройки', 'sm:')]);
+    const text = '🎯 <b>Хобби</b> — секции и занятия по расписанию. Видны в расписании дня и в сводке.'
+      + (list.length ? '' : '\n\nПока хобби нет.');
+    return { text, markup: kb(rows) };
+  },
+
+  hobbyCard(h) {
+    const html = `<h2>🎯 ${esc(h.name)}</h2><table bordered>`
+      + `<tr><td>Дни</td><td>${h.days.map((x) => WEEKDAYS[x]).join(', ')}</td></tr>`
+      + `<tr><td>Время</td><td>${h.start} – ${h.end}</td></tr></table>`;
+    return { html, markup: kb([[btn('🗑 Удалить', `ox:${h.id}`), btn('◀ Хобби', 'sm:hb')]]) };
+  },
+
+  async hobbiesForDay(iso) {
+    const wd = weekday(iso);
+    return (await this.listPrefix('hobby:')).filter((h) => h.days.includes(wd)).sort((x, y) => x.start.localeCompare(y.start));
   },
 
   async remindersMenu() {
@@ -242,15 +265,22 @@ export const taskMethods = {
         return true;
       }
       case 'dp_name':
-        await this.s.put('state', { step: 'dp_days', name: text.slice(0, 40), days: [] });
-        await this.reply(`🎓 <b>${esc(text)}</b>\n\nВ какие дни? Нажми нужные и потом «Готово».`, this.dopDaysKeyboard([]));
+        await this.s.put('state', { step: 'dp_days', kind: state.kind || 'dop', name: text.slice(0, 40), days: [] });
+        await this.reply(`${state.kind === 'hobby' ? '🎯' : '🎓'} <b>${esc(text)}</b>\n\nВ какие дни? Нажми нужные и потом «Готово».`, this.dopDaysKeyboard([]));
         return true;
       case 'dp_time': {
         const t = parseTimeRange(text);
         if (!t) { await ask('Напиши время так: <code>17:00-18:30</code>'); return true; }
+        await this.s.delete('state');
+        if (state.kind === 'hobby') {
+          const h = { id: newId(), name: state.name, days: state.days, ...t };
+          await this.s.put(`hobby:${h.id}`, h);
+          const c = this.hobbyCard(h);
+          await this.tg.sendRich(this.owner, `<p>✅ Хобби добавлено</p>${c.html}`, { reply_markup: c.markup });
+          return true;
+        }
         const d = { id: newId(), name: state.name, days: state.days, ...t, task: '', taskDone: false };
         await this.s.put(`dop:${d.id}`, d);
-        await this.s.delete('state');
         const c = this.dopCard(d);
         await this.tg.sendRich(this.owner, `<p>✅ Допы добавлены</p>${c.html}`, { reply_markup: c.markup });
         return true;
@@ -338,7 +368,8 @@ export const taskMethods = {
     switch (kind) {
       case 'sm': {
         const s = a === 'hw' ? await this.settingsScreen() : a === 'pj' ? await this.projectsMenu()
-          : a === 'dp' ? await this.dopsMenu() : a === 'rm' ? await this.remindersMenu() : await this.settingsMenu();
+          : a === 'dp' ? await this.dopsMenu() : a === 'hb' ? await this.hobbiesMenu()
+            : a === 'rm' ? await this.remindersMenu() : await this.settingsMenu();
         await editText(s.text, s.markup);
         return true;
       }
@@ -402,13 +433,29 @@ export const taskMethods = {
         if (a === 'ok') {
           if (!st.days.length) return 'Выбери хотя бы один день';
           await this.s.put('state', { ...st, step: 'dp_time' });
-          await editText(`🎓 <b>${esc(st.name)}</b>: ${st.days.map((x) => WD_SHORT[x]).join(', ')}\n\n⏰ Во сколько? Например: <code>17:00-18:30</code>`, cancel);
+          await editText(`${st.kind === 'hobby' ? '🎯' : '🎓'} <b>${esc(st.name)}</b>: ${st.days.map((x) => WD_SHORT[x]).join(', ')}\n\n⏰ Во сколько? Например: <code>17:00-18:30</code>`, cancel);
           return true;
         }
         const i = Number(a);
         const days = st.days.includes(i) ? st.days.filter((x) => x !== i) : [...st.days, i].sort();
         await this.s.put('state', { ...st, days });
         await this.tg.call('editMessageReplyMarkup', { chat_id: this.owner, message_id: msgId, reply_markup: this.dopDaysKeyboard(days) });
+        return true;
+      }
+      // хобби
+      case 'on':
+        await this.s.put('state', { step: 'dp_name', kind: 'hobby' });
+        await this.reply('🎯 Как называется хобби? Например: <code>Футбол</code>', cancel);
+        return true;
+      case 'oc': {
+        const h = await this.s.get(`hobby:${a}`);
+        if (h) { const c = this.hobbyCard(h); await this.tg.sendRich(this.owner, c.html, { reply_markup: c.markup }); }
+        return true;
+      }
+      case 'ox': {
+        await this.s.delete(`hobby:${a}`);
+        const s = await this.hobbiesMenu();
+        await editText(`🗑 Хобби удалено\n\n${s.text}`, s.markup);
         return true;
       }
       case 'dc': {
@@ -620,6 +667,25 @@ export const taskMethods = {
           + `<td>${esc(x.it.text)}${x.it.own ? '' : ' 🏫'}</td></tr>`;
       }).join('') + '</table>';
     }
+    // допы и хобби: сегодняшние занятия + задания к следующим допам
+    const dp = items.filter((x) => x.kind === 'dp');
+    const todayDops = await this.dopsForDay(today);
+    const todayHobbies = await this.hobbiesForDay(today);
+    if (dp.length || todayDops.length || todayHobbies.length) {
+      h += '<h3>🎓 Допы и 🎯 хобби</h3>';
+      const sessions = [
+        ...todayDops.map((d) => `🎓 <b>${esc(d.name)}</b> ${d.start} – ${d.end}`),
+        ...todayHobbies.map((x) => `🎯 <b>${esc(x.name)}</b> ${x.start} – ${x.end}`),
+      ];
+      if (sessions.length) h += `<p>Сегодня: ${sessions.join(' · ')}</p>`;
+      if (dp.length) {
+        h += '<table bordered>' + dp.map((x) => {
+          num.set(++n, x);
+          const task = x.d.task && x.d.taskFor === x.next ? esc(x.d.task) : '<i>задание не записано</i>';
+          return `<tr><td>${n}</td><td><b>${esc(x.d.name)}</b> <i>${x.next ? `${WD_SHORT[weekday(x.next)].toLowerCase()} ${x.d.start}` : ''}</i></td><td>${task}</td></tr>`;
+        }).join('') + '</table>';
+      }
+    }
     const pj = items.filter((x) => x.kind === 'pj');
     if (pj.length) {
       h += '<h3>📂 Проекты</h3><table bordered>' + pj.map((x) => {
@@ -627,14 +693,6 @@ export const taskMethods = {
         const left = daysBetween(today, x.p.deadline) + 1;
         const plan = x.p.kind === 'count' ? `сегодня ${x.p.log?.[today] || 0}/${x.p.perDay}` : `осталось ${x.st.total - x.st.done} пункт.`;
         return `<tr><td>${n}</td><td><b>${esc(x.p.name)}</b></td><td>${plan}</td><td>${x.st.done}/${x.st.total} · ${left} дн.</td></tr>`;
-      }).join('') + '</table>';
-    }
-    const dp = items.filter((x) => x.kind === 'dp');
-    if (dp.length) {
-      h += '<h3>🎓 Допы</h3><table bordered>' + dp.map((x) => {
-        num.set(++n, x);
-        const task = x.d.task && x.d.taskFor === x.next ? esc(x.d.task) : '<i>задание не записано</i>';
-        return `<tr><td>${n}</td><td><b>${esc(x.d.name)}</b> <i>${x.next ? `${WD_SHORT[weekday(x.next)].toLowerCase()} ${x.d.start}` : ''}</i></td><td>${task}</td></tr>`;
       }).join('') + '</table>';
     }
     const rm = items.filter((x) => x.kind === 'rm');
