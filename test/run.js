@@ -113,7 +113,7 @@ await new Promise((r) => setTimeout(r, 200));
 let r = await bot.setup('https://example.workers.dev', 'sec');
 let c = take();
 check('setup: webhook + команды + первый снимок', r.webhook && r.commands && r.firstCheck === 'ok');
-check('setup: без лишних сообщений', !c.some((x) => x.method.startsWith('send')));
+check('setup: без лишних сообщений (разве что пропущенная сводка)', c.filter((x) => x.method.startsWith('send')).every((x) => /Напоминания/.test(text(x))));
 check('setup: вход выполнен один раз', server.logins === 1);
 
 await bot.handleUpdate(msg('/start')); c = take();
@@ -431,7 +431,8 @@ await bot.handleUpdate(cb('rp:2026-11-16')); c = take(); show(c);
 check('Отчёт за день', /📊 Отчёт/.test(text(c[0])) && /❌|✅/.test(text(c[0])));
 check('Время сводки: через час после уроков (пн → 13:20)', await bot.digestTime('2026-11-16') === '13:20');
 check('Время сводки: воскресенье → 14:00', await bot.digestTime('2026-11-22') === '14:00');
-await storage.delete('digestSent');
+await storage.delete('digestAutoSent');
+check('Ручной /digest не отменяет плановую сводку', !(await storage.get('digestAutoSent')));
 await bot.scheduleDigest(); take();
 check('Будильник сводки поставлен', typeof alarmAt === 'number' && alarmAt > Date.now() - 86400000);
 

@@ -634,6 +634,18 @@ export class BotLogic {
       return void await this.reply(s.text, s.markup);
     }
     if (cmd === '/digest') return void await this.sendDigest();
+    if (cmd === '/status') {
+      const fmt = (ms) => (ms ? new Date(ms + 5 * 3600000).toISOString().slice(0, 16).replace('T', ' ') : '—');
+      const auth = (await this.s.get('auth')) || {};
+      const lines = [
+        '<b>Состояние бота</b>',
+        `Следующая сводка: ${fmt(await this.s.get('digestAt'))}`,
+        `Последняя сводка: ${(await this.s.get('digestAutoSent')) || '—'}`,
+        `Проверка eMaktab: ${(await this.s.get('lastCheck')) || '—'}`,
+        `Вход в eMaktab: ${auth.pausedUntil && Date.now() < auth.pausedUntil ? `⚠️ пауза до ${fmt(auth.pausedUntil)}` : 'ок'}`,
+      ];
+      return void await this.reply(lines.join('\n'));
+    }
     if (cmd === '/emojitest') return void await this.emojiTest();
     if (cmd === '/check') {
       const n = await this.check();

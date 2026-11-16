@@ -583,10 +583,10 @@ export const taskMethods = {
   // Ставит будильник на ближайшую сводку. Если сегодняшняя не отправлена и время прошло — отправляет сразу.
   async scheduleDigest() {
     const today = todayISO();
-    const sent = await this.s.get('digestSent');
+    const sent = await this.s.get('digestAutoSent');
     const todayAt = Date.parse(`${today}T${await this.digestTime(today)}:00+05:00`);
     if (sent !== today && Date.now() >= todayAt) {
-      await this.sendDigest();
+      await this.sendDigest({ auto: true });
       return this.scheduleDigest();
     }
     const day = sent === today ? addDays(today, 1) : today;
@@ -713,9 +713,10 @@ export const taskMethods = {
     return { html: h, markup: rows.length ? kb(rows) : undefined, count: n };
   },
 
-  async sendDigest() {
+  // auto — плановая сводка (помечаем день отправленным); /digest вручную день не «съедает»
+  async sendDigest({ auto = false } = {}) {
     const today = todayISO();
-    await this.s.put('digestSent', today);
+    if (auto) await this.s.put('digestAutoSent', today);
     const d = await this.digestHtml(today);
     await this.tg.sendRich(this.owner, d.html, d.markup ? { reply_markup: d.markup } : {});
   },
