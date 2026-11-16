@@ -119,12 +119,16 @@ def rem(d):
 
 
 def bell(d):
-    d.pieslice(s(28, 22, 72, 66), 180, 360, fill=Y)
-    d.rectangle(s(28, 44, 72, 66), fill=Y)
-    d.arc(s(28, 22, 72, 66), 180, 360, fill=N, width=LW * K)
-    line(d, 28, 44, 28, 66, 20, 72, 80, 72, 72, 66, 72, 44)
-    circle(d, 50, 80, 6, fill=N, w=1)
-    circle(d, 50, 17, 4, fill=N, w=1)
+    # купол
+    d.pieslice(s(28, 20, 72, 64), 180, 360, fill=Y)
+    d.polygon(s(28, 42, 72, 42, 76, 66, 24, 66), fill=Y)
+    d.arc(s(28, 20, 72, 64), 180, 360, fill=N, width=LW * K)
+    line(d, 28, 42, 24, 66)
+    line(d, 72, 42, 76, 66)
+    line(d, 16, 68, 84, 68)
+    # язычок и ушко
+    d.chord(s(42, 70, 58, 86), 0, 180, fill=N)
+    line(d, 50, 13, 50, 20)
 
 
 def prof(d):
@@ -168,8 +172,14 @@ def list_(d):
 
 
 def update(d):
-    d.arc(s(22, 22, 78, 78), 300, 230, fill=N, width=LW * K)
-    poly(d, (16, 36, 30, 22, 34, 42), fill=N, w=3)
+    import math
+    d.arc(s(22, 22, 78, 78), 60, 330, fill=N, width=LW * K)
+    a = math.radians(330)
+    ex, ey = 50 + 28 * math.cos(a), 50 + 28 * math.sin(a)
+    tx, ty = -math.sin(a), math.cos(a)           # направление дуги в конце
+    nx, ny = -ty, tx                               # перпендикуляр
+    tip = (ex + tx * 12, ey + ty * 12)
+    d.polygon(s(tip[0], tip[1], ex + nx * 10, ey + ny * 10, ex - nx * 10, ey - ny * 10), fill=N)
 
 
 def party(d):
@@ -200,11 +210,10 @@ def level(n, color):
     return f
 
 
-def number(n, fill=None):
+def number(n, fill=WH, color=N):
     def f(d):
-        if fill:
-            circle(d, 50, 50, 32, fill=fill)
-        text(d, str(n), 56)
+        circle(d, 50, 50, 32, fill=fill)
+        text(d, str(n), 46, fill=color)
     return f
 
 
@@ -219,7 +228,8 @@ DRAW = {
     "dop": dop, "rem": rem, "bell": bell, "prof": prof, "gear": gear, "warn": warn, "grade": grade,
     "chart": chart, "list": list_, "update": update, "party": party, "sick": sick, "trend": trend,
     "d1": level(1, G), "d2": level(2, Y), "d3": level(3, R),
-    "i1": number(1), "i2": number(2), "i3": number(3), "i4": number(4, Y), "i5": number(5, Y),
+    # важность растёт: белый → жёлтый → красный; 5 — допы, зелёный
+    "i1": number(1), "i2": number(2), "i3": number(3, Y), "i4": number(4, R, WH), "i5": number(5, G, WH),
     "hobby": hobby,
 }
 

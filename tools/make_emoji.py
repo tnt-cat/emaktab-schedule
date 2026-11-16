@@ -171,8 +171,9 @@ def main(which):
     # all — создать недостающее; grades / ui — создать или обновить картинки этого набора
     if which in ("all", "grades"):
         upload("grades", bot, "Оценки eMaktab", [(l, draw(l), fallback(l)) for l in labels()], which == "grades")
+    from ui_outline import draw_outline  # основной стиль: белый фон, синие линии
     if which in ("all", "ui"):
-        upload("ui", bot, "Иконки бота", [(k, png(draw_icon(k)), FALLBACK[k]) for k, _, _ in ICONS], which == "ui")
+        upload("ui", bot, "Иконки бота", [(k, png(draw_outline(k)), FALLBACK[k]) for k, _, _ in ICONS], which == "ui")
     if which == "test":
         # тестовый набор «линии»: белый фон, синие контуры, цветные заливки. Бот его не использует.
         from ui_outline import draw_outline
