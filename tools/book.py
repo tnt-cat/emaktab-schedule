@@ -282,21 +282,43 @@ def analyse(pdf, pages):
 
 
 def toc_paras(lines, n, offset):
-    """Нет «§» — берём уроки из оглавления: строки «Название ... 51» по порядку → урок 1, 2, 3…"""
+    """Нет «§» — берём разделы из оглавления: «4.1. Законы наследственности ..... 107» → п4.1,
+    без номеров — по порядку (урок 1, 2, 3…)."""
     pages = [i for i in list(range(1, min(n, 12) + 1)) + list(range(max(1, n - 11), n + 1))
              if any(re.search(r"(?i)содержание|оглавление|mundarija", l[4]) for l in lines.get(i, []))]
-    starts = []
+    # продолжение оглавления на следующих страницах (уже без слова «Содержание»)
+    toc_like = lambda i: sum(1 for l in lines.get(i, []) if re.search(r"[\s.…]\d{1,3}\s*$", l[4]) and l[2] > 0.6) >= 5
+    for i in list(pages):
+        j = i + 1
+        while j <= n and j <= i + 4 and toc_like(j):
+            pages.append(j)
+            j += 1
+    entries, pending = [], None  # (номер раздела или None, страница)
     for i in sorted(set(pages)):
         for x0, y0, x1, y1, t in sorted(lines[i], key=lambda l: (l[1], l[0])):
-            m = re.search(r"(?:^|\s)(\d{1,3})\s*$", t)
-            if m and x1 > 0.6:
-                pg = int(m.group(1)) + offset
-                if 1 <= pg <= n and (not starts or pg > starts[-1]):
-                    starts.append(pg)
+            t = t.strip()
+            key = re.match(r"^(\d{1,2}(?:\.\d{1,2})?)\.?\s+\S", t)
+            pg = re.search(r"(?:^|[\s.…])(\d{1,3})\s*$", t)
+            if key and re.fullmatch(r"\d{1,3}", t):
+                key = None
+            if pg and x1 > 0.6:
+                k = key.group(1) if key else pending
+                entries.append((k, int(pg.group(1)) + offset))
+                pending = None
+            elif key:
+                pending = key.group(1)  # название перенеслось, страница будет строкой ниже
+    starts, keys = [], []
+    for k, pg in entries:
+        if 1 <= pg <= n and (not starts or pg >= starts[-1]) and (k is None or k not in keys):
+            starts.append(pg)
+            keys.append(k)
+    numbered = sum(1 for k in keys if k) >= len(keys) / 2
     out = {}
-    for k, a in enumerate(starts, start=1):
-        b = starts[k] - 1 if k < len(starts) else min(n, a + 9)
-        out[str(k)] = [a, max(a, min(b, a + 39))]
+    for j, a in enumerate(starts):
+        name = keys[j] if numbered and keys[j] else str(j + 1)
+        nxt = starts[j + 1] if j + 1 < len(starts) else None
+        b = (nxt - 1 if nxt > a else a) if nxt else min(n, a + 9)
+        out[name] = [a, max(a, min(b, a + 39))]
     return out
 
 

@@ -59,7 +59,7 @@ function taskTo(from, to) {
 
 // Ссылки в тексте задания → список запросов к книге:
 // «стр 51», «стр. 51-53», «92-стр», «п18», «§ 18», «18-§», «упр 245», «№5», «п18 №5», «стр 51 упр 3»
-const REF = new RegExp('(?:^|[\\s,;(])(?:(?:п|пар|параграф|урок|§|mavzu)\\s*(\\d{1,3})(?!\\d)|(\\d{1,3})\\s*-?\\s*§|(?:стр|с|page|bet)\\s*(\\d{1,4})(?:\\s*[-–]\\s*(\\d{1,4}))?|(\\d{1,4})\\s*-\\s*(?:стр|bet)'
+const REF = new RegExp('(?:^|[\\s,;(])(?:(?:п|пар|параграф|урок|§|mavzu)\\s*(\\d{1,3}(?:\\.\\d{1,2})?)(?![\\d])|(\\d{1,3}(?:\\.\\d{1,2})?)\\s*-?\\s*§|(?:стр|с|page|bet)\\s*(\\d{1,4})(?:\\s*[-–]\\s*(\\d{1,4}))?|(\\d{1,4})\\s*-\\s*(?:стр|bet)'
   + `|(?:№|упр|упражнение|задание|зад|mashq)\\s*${TNUM}(?:\\s*[-–]\\s*${TNUM})?|${TNUM}\\s*-\\s*(?:упр|mashq|topshiriq))`, 'g');
 
 export function parseRefs(text) {
@@ -70,7 +70,7 @@ export function parseRefs(text) {
     const para = m[1] || m[2], page = m[3] || m[5], task = m[6] || m[8];
     if (para || page) {
       if (ctx && !used) out.push(ctx);
-      ctx = para ? { para: Number(para) } : { from: Number(page), to: Number(m[4] || page) };
+      ctx = para ? { para: String(para) } : { from: Number(page), to: Number(m[4] || page) };
       if (ctx.to < ctx.from || ctx.to - ctx.from > 60) ctx.to = ctx.from;
       used = false;
     } else if (task) {
@@ -84,9 +84,9 @@ export function parseRefs(text) {
 
 const qCode = (q) => `${q.para ? `p${q.para}` : q.from ? `s${q.from}-${q.to}` : ''}${q.task ? `t${q.task}${q.taskTo && q.taskTo !== q.task ? `_${q.taskTo}` : ''}` : ''}${q.icon ? `i${q.icon.replace(/[^a-zа-я]/g, '').slice(0, 20)}` : ''}`;
 function qDecode(code) {
-  const m = code.match(/^(?:p(\d+)|s(\d+)-(\d+))?(?:t([\d.]+)(?:_([\d.]+))?)?(?:i([a-zа-я]+))?$/);
+  const m = code.match(/^(?:p([\d.]+)|s(\d+)-(\d+))?(?:t([\d.]+)(?:_([\d.]+))?)?(?:i([a-zа-я]+))?$/);
   if (!m) return null;
-  return { ...(m[1] ? { para: +m[1] } : {}), ...(m[2] ? { from: +m[2], to: +m[3] } : {}), ...(m[4] ? { task: m[4] } : {}),
+  return { ...(m[1] ? { para: m[1] } : {}), ...(m[2] ? { from: +m[2], to: +m[3] } : {}), ...(m[4] ? { task: m[4] } : {}),
     ...(m[5] ? { taskTo: m[5] } : {}), ...(m[6] ? { icon: m[6] } : {}) };
 }
 
@@ -330,13 +330,13 @@ export const bookMethods = {
   // «рус стр 51», «рус п18 №5», «англ курсы упр 12», «стр 51» (без предмета)
   parseBookQuery(text) {
     const t = norm(text);
-    const m = t.match(new RegExp('^(.*?)\\s*(?:(?:п|пар|параграф|урок|§)\\s*(\\d{1,3})|(?:стр|с|page)\\s*(\\d{1,4})(?:\\s*[-–]\\s*(\\d{1,4}))?)?\\s*'
+    const m = t.match(new RegExp('^(.*?)\\s*(?:(?:п|пар|параграф|урок|§)\\s*(\\d{1,3}(?:\\.\\d{1,2})?)|(?:стр|с|page)\\s*(\\d{1,4})(?:\\s*[-–]\\s*(\\d{1,4}))?)?\\s*'
       + `(?:(?:№|упр|упражнение|задание|зад|з)\\s*${TNUM}(?:\\s*[-–]\\s*${TNUM})?|([a-zа-я][a-zа-я ]{1,30}))?$`));
     if (!m || !(m[2] || m[3] || m[5])) return null;
     const q = { who: m[1].trim() };
     if (m[7]) q.icon = m[7].trim();
     if (m[6]) q.taskTo = taskTo(m[5], m[6]);
-    if (m[2]) q.para = Number(m[2]);
+    if (m[2]) q.para = String(m[2]);
     if (m[3]) { q.from = Number(m[3]); q.to = Number(m[4] || m[3]); if (q.to < q.from) return null; }
     if (m[5]) q.task = m[5];
     return q;
@@ -381,9 +381,9 @@ export const bookMethods = {
     if (q.icon) return this.sendIconTasks(book, q);
     if (!q.task) return this.sendBookPart(book, q);
     // «№18» без страницы: если такого задания в книге нет, а тема/параграф 18 есть — это он (так пишут в дневнике)
-    if (!q.para && !q.from && !q.taskTo && /^\d+$/.test(String(q.task)) && book.paras?.[q.task]) {
+    if (!q.para && !q.from && !q.taskTo && book.paras?.[q.task]) {
       const hasTask = Object.values(book.tasks || {}).some((l) => l.some(([n]) => String(n) === String(q.task)));
-      if (!hasTask || book.taskKind === 'icons') return this.sendBookPart(book, { para: Number(q.task) });
+      if (!hasTask || book.taskKind === 'icons') return this.sendBookPart(book, { para: String(q.task) });
     }
     if (book.taskKind === 'icons' && !q.para && !q.from) {
       await this.reply(`📚 В книге «${esc(name)}» задания без номеров. Укажи страницу: <code>стр 51 №3</code> (третье на странице)`
