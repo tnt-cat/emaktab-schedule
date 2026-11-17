@@ -599,6 +599,7 @@ export class BotLogic {
     }
     const at = await this.s.get('digestAt');
     if (!at || Date.now() >= at) await this.onAlarm();
+    await this.recoverBookJobs().catch((e) => console.log('books recover', e.stack || e));
   }
 
   async cron() {

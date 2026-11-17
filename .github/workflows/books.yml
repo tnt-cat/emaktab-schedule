@@ -15,7 +15,7 @@ on:
 permissions:
   contents: write
 
-concurrency: books
+# без concurrency: иначе GitHub отменяет книги, ждущие в очереди (оставляет только одну)
 
 jobs:
   book:

@@ -658,7 +658,13 @@ check('«курсы стр 2» → страница из книги допов',
 
 await bot.handleUpdate(msg('https://drive.google.com/file/d/ABCDEFGHIJKLMNOPQRSTUVWX/view?usp=sharing')); c = take();
 check('Ссылка на Google Диск → обработка', server.gh.some((g) => g.body?.inputs?.url?.includes('drive.google.com')) && /Принял/.test(text(c[0])));
-await bot.bookDone({ id: server.gh.at(-1).body.inputs.id, ok: false, error: 'это не PDF' }); c = take();
+// обработка «пропала» (GitHub отменил) — через 45 минут бот запускает её снова
+const lostId = server.gh.at(-1).body.inputs.id;
+await storage.put(`bookjob:${lostId}`, { ...(await storage.get(`bookjob:${lostId}`)), at: Date.now() - 50 * 60 * 1000 });
+const n0 = server.gh.length;
+await bot.recoverBookJobs(); take();
+check('Пропавшая обработка запускается снова', server.gh.length === n0 + 1 && server.gh.at(-1).body.inputs.id === lostId && (await storage.get(`bookjob:${lostId}`)).tries === 1);
+await bot.bookDone({ id: lostId, ok: false, error: 'это не PDF' }); c = take();
 check('Ошибка обработки — сообщает и даёт «Повторить»', /Не получилось обработать книгу/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data.startsWith('bre:')));
 const ghBefore = server.gh.length;
 await bot.handleUpdate(cb(kbOf(c[0]).find((b) => b.callback_data.startsWith('bre:')).callback_data)); take();

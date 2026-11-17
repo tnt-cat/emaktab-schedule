@@ -182,17 +182,38 @@ export const bookMethods = {
       return void await this.reply(`📚 Не влезет: книги уже занимают ${sizeMB(used)} из 2 ГБ, а эта — ${sizeMB(job.size)}. Удали ненужную в ⚙️ Настройки → 📚 Книги.`);
     }
     const id = newId();
-    const origin = await this.s.get('origin');
-    await this.s.put(`bookjob:${id}`, { ...job, id, at: Date.now() });
-    const r = await this.ghDispatch('books.yml', {
-      id, file_id: job.fileId || '', url: job.url || '', name: job.name || '', callback: origin || '', chat: String(channel.id),
-    });
+    await this.s.put(`bookjob:${id}`, { ...job, id, at: Date.now(), tries: 0 });
+    const r = await this.dispatchBook({ ...job, id }, channel);
     if (!r.ok) {
       await this.s.delete(`bookjob:${id}`);
       return void await this.reply(`⚠️ Не смог запустить обработку на GitHub: ${esc(r.error)}`);
     }
     await this.reply(`📚 Принял${job.name ? ` «${esc(job.name)}»` : ' книгу'}.\n\n⏳ Обработка займёт 2–5 минут (большие книги — до 15). `
       + `Страницы складываю в канал «${esc(channel.title)}». Напишу, когда будет готово.`);
+  },
+
+  async dispatchBook(job, channel) {
+    return this.ghDispatch('books.yml', {
+      id: job.id, file_id: job.fileId || '', url: job.url || '', name: job.name || '',
+      callback: (await this.s.get('origin')) || '', chat: String(channel.id), release: job.src === 'release' ? '1' : '',
+    });
+  },
+
+  // Обработка, которая не ответила больше 45 минут (GitHub её отменил или она застряла), — запускаем снова, до 2 раз
+  async recoverBookJobs() {
+    const channel = await this.s.get('bookChannel');
+    if (!channel || !this.env.GH_TOKEN) return;
+    for (const [key, job] of await this.s.list({ prefix: 'bookjob:' })) {
+      if (Date.now() - (job.at || 0) < 45 * 60 * 1000) continue;
+      if ((job.tries || 0) >= 2) {
+        await this.s.delete(key);
+        await this.s.put(`bookfail:${job.id}`, job);
+        await this.reply(`❌ Книга${job.name ? ` «${esc(job.name)}»` : ''} так и не обработалась.`, kb([[btn('🔄 Повторить', `bre:${job.id}`)]]));
+        continue;
+      }
+      const r = await this.dispatchBook(job, channel);
+      if (r.ok) await this.s.put(key, { ...job, at: Date.now(), tries: (job.tries || 0) + 1 });
+    }
   },
 
   async ghDispatch(workflow, inputs) {
@@ -553,7 +574,8 @@ export const bookMethods = {
     const lines = books.map((b) => `• <b>${esc(b.target?.name || '—')}</b> — ${b.pages.length} стр., ${sizeMB(b.size || 0)}`);
     const ch = await this.s.get('bookChannel');
     const text = `📚 <b>Книги на GitHub:</b> ${books.length} шт · ${sizeMB(used)} из 2 ГБ\n`
-      + `📦 Канал для страниц: ${ch ? `«${esc(ch.title)}»` : 'не подключён'}\n\n`
+      + `📦 Канал для страниц: ${ch ? `«${esc(ch.title)}»` : 'не подключён'}\n`
+      + `${(await this.s.list({ prefix: 'bookjob:' })).size ? `⏳ В обработке: ${(await this.s.list({ prefix: 'bookjob:' })).size}\n` : ''}\n`
       + (lines.length ? lines.join('\n') : 'Пока пусто. Пришли PDF прямо в чат (до 20 МБ) или ссылку на Google Диск.')
       + '\n\nСтраницы: <code>рус стр 51</code>, <code>рус стр 51-53</code>\nПараграф: <code>инфа п18</code>\nЗадание: <code>рус п18 №5</code>, <code>рус стр 51 №3</code>, <code>рус №245</code>';
     const rows = books.map((b) => [btn(`📚 ${b.target?.name || b.name}`.slice(0, 40), `bo:${b.id}`)]);
@@ -621,8 +643,9 @@ export const bookMethods = {
         if (!book) return 'Книга не найдена';
         const channel = await this.s.get('bookChannel');
         if (!channel) { await this.reply(`📦 Сначала подключи канал.\n\n${CHANNEL_HELP}`); return true; }
-        await this.s.put(`bookjob:${a}`, { id: a, src: 'release', name: book.name, size: book.size, reprocess: true, at: Date.now() });
-        const r = await this.ghDispatch('books.yml', { id: a, name: book.name, callback: (await this.s.get('origin')) || '', chat: String(channel.id), release: '1' });
+        const job = { id: a, src: 'release', name: book.name, size: book.size, reprocess: true, at: Date.now(), tries: 0 };
+        await this.s.put(`bookjob:${a}`, job);
+        const r = await this.dispatchBook(job, channel);
         await editText(r.ok ? `🔄 Обрабатываю «${esc(book.name)}» заново — 2–5 минут. Старая версия работает, пока не будет готова новая.`
           : `⚠️ Не смог запустить: ${esc(r.error)}`);
         return true;
