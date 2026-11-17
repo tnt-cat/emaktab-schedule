@@ -655,6 +655,8 @@ c = take();
 check('Книга для допов сама привязалась по названию', /Курсы английского/.test(text(c[0])) && /Книга готова/.test(text(c[0])));
 await bot.handleUpdate(msg('курсы стр 2')); c = take();
 check('«курсы стр 2» → страница из книги допов', c[0]?.payload.photo === 'E2');
+await bot.handleUpdate(msg('англ курсы стр 3')); c = take();
+check('«англ курсы стр 3» — слова в любом порядке', c[0]?.payload.photo === 'E3');
 
 await bot.handleUpdate(msg('https://drive.google.com/file/d/ABCDEFGHIJKLMNOPQRSTUVWX/view?usp=sharing')); c = take();
 check('Ссылка на Google Диск → обработка', server.gh.some((g) => g.body?.inputs?.url?.includes('drive.google.com')) && /Принял/.test(text(c[0])));

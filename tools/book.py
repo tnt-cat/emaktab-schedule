@@ -285,7 +285,7 @@ def toc_paras(lines, n, offset):
     """Нет «§» — берём разделы из оглавления: «4.1. Законы наследственности ..... 107» → п4.1,
     без номеров — по порядку (урок 1, 2, 3…)."""
     pages = [i for i in list(range(1, min(n, 12) + 1)) + list(range(max(1, n - 11), n + 1))
-             if any(re.search(r"(?i)содержание|оглавление|mundarija", l[4]) for l in lines.get(i, []))]
+             if any(re.search(r"(?i)содержание|оглавление|mundarija", re.sub(r"\s", "", l[4])) for l in lines.get(i, []))]
     # продолжение оглавления на следующих страницах (уже без слова «Содержание»)
     toc_like = lambda i: sum(1 for l in lines.get(i, []) if re.search(r"[\s.…]\d{1,3}\s*$", l[4]) and l[2] > 0.6) >= 5
     for i in list(pages):
@@ -295,9 +295,24 @@ def toc_paras(lines, n, offset):
             j += 1
     entries, pending = [], None  # (номер раздела или None, страница)
     for i in sorted(set(pages)):
-        for x0, y0, x1, y1, t in sorted(lines[i], key=lambda l: (l[1], l[0])):
+        # номер страницы часто отдельный кусок справа — склеиваем всё, что на одной высоте
+        rows = []
+        for l in sorted(lines[i], key=lambda l: (l[1], l[0])):
+            if l[1] < 0.05 or l[1] > 0.93:
+                continue  # колонтитулы и номер самой страницы
+            cy = (l[1] + l[3]) / 2
+            row = next((r for r in rows if abs(r["cy"] - cy) < 0.008), None)
+            if row:
+                row["parts"].append(l)
+            else:
+                rows.append({"cy": cy, "parts": [l]})
+        merged = []
+        for r in rows:
+            ps = sorted(r["parts"], key=lambda l: l[0])
+            merged.append((ps[0][0], min(p[1] for p in ps), max(p[2] for p in ps), max(p[3] for p in ps), " ".join(p[4] for p in ps)))
+        for x0, y0, x1, y1, t in merged:
             t = t.strip()
-            key = re.match(r"^(\d{1,2}(?:\.\d{1,2})?)\.?\s+\S", t)
+            key = re.match(r"(?i)^(?:(?:тема|урок|параграф|§|mavzu|dars)\s*)?(\d{1,2}(?:\.\d{1,2})?)\.?\s+\S", t)
             pg = re.search(r"(?:^|[\s.…])(\d{1,3})\s*$", t)
             if key and re.fullmatch(r"\d{1,3}", t):
                 key = None
@@ -315,7 +330,9 @@ def toc_paras(lines, n, offset):
     numbered = sum(1 for k in keys if k) >= len(keys) / 2
     out = {}
     for j, a in enumerate(starts):
-        name = keys[j] if numbered and keys[j] else str(j + 1)
+        if numbered and not keys[j]:
+            continue  # «Введение», «Приложения» — без номера, только граница для соседей
+        name = keys[j] if numbered else str(j + 1)
         nxt = starts[j + 1] if j + 1 < len(starts) else None
         b = (nxt - 1 if nxt > a else a) if nxt else min(n, a + 9)
         out[name] = [a, max(a, min(b, a + 39))]

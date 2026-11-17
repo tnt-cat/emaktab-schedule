@@ -357,7 +357,19 @@ export const bookMethods = {
       // 1) точное название/сокращение; 2) начало названия допов, хобби, проектов («курсы» → «Курсы английского»)
       let hits = targets.filter((t) => t.aliases.includes(q.who));
       if (!hits.length) {
-        hits = targets.filter((t) => t.type !== 's' && t.aliases.some((a) => a.startsWith(q.who) || a.split(' ').some((w) => w.startsWith(q.who))));
+        // по началу слов в любом порядке: «всемир ист», «ист всемир», «курсы англ»
+        const tokens = q.who.split(' ').filter(Boolean);
+        const covers = (alias) => {
+          const words = alias.split(' ');
+          const used = new Set();
+          return tokens.every((tk) => {
+            const i = words.findIndex((w, k) => !used.has(k) && w.startsWith(tk));
+            if (i < 0) return false;
+            used.add(i);
+            return true;
+          });
+        };
+        hits = targets.filter((t) => t.aliases.some(covers));
       }
       if (!hits.length) return false; // это не про книги
       list = hits.map((t) => this.bookFor(books, t.type, t.id)).filter(Boolean);
