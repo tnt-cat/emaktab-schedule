@@ -182,6 +182,25 @@ ICONS = [
     # для кнопок; рисуются только в ui_outline.py
     ("back", "blue", None), ("next", "blue", None), ("paint", "blue", None), ("edit", "blue", None),
     ("num", "blue", None), ("star", "amber", None), ("box", "gray", None),
+    # нарисованы пользователем (tools/icons/<ключ>.png)
+    ("house", "blue", None),
+    ("globe", "blue", None),
+    ("trophy", "blue", None),
+    ("okc", "blue", None),
+    ("plus", "blue", None),
+    ("minus", "blue", None),
+    ("eyeoff", "blue", None),
+    ("trash", "blue", None),
+    ("clip", "blue", None),
+    ("doc", "blue", None),
+    ("clock", "blue", None),
+    ("calclock", "blue", None),
+    ("alert", "blue", None),
+    ("question", "blue", None),
+    ("clap", "blue", None),
+    ("confused", "blue", None),
+    ("books", "blue", None),
+    ("package", "blue", None),
 ]
 
 FALLBACK = {
@@ -190,6 +209,7 @@ FALLBACK = {
     "list": "📋", "update": "🔄", "party": "🎉", "sick": "🏥", "trend": "🔮", "d1": "🟢", "d2": "🟡", "d3": "🔴",
     "i1": "1️⃣", "i2": "2️⃣", "i3": "3️⃣", "i4": "4️⃣", "i5": "5️⃣", "hobby": "🎯",
     "back": "◀️", "next": "▶️", "paint": "🎨", "edit": "✏️", "num": "🔢", "star": "⭐", "box": "⬜",
+    "house": "🏠", "globe": "🌐", "trophy": "🏆", "okc": "✔️", "plus": "➕", "minus": "➖", "eyeoff": "🙈", "trash": "🗑", "clip": "📎", "doc": "📄", "clock": "🕓", "calclock": "🗓", "alert": "❗", "question": "❓", "clap": "👏", "confused": "😕", "books": "📚", "package": "📦",
 }
 
 

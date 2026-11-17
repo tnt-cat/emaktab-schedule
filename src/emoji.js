@@ -26,6 +26,7 @@ export const UI = {
   list: '📋', update: '🔄', party: '🎉', sick: '🏥', trend: '🔮', d1: '🟢', d2: '🟡', d3: '🔴',
   i1: '1️⃣', i2: '2️⃣', i3: '3️⃣', i4: '4️⃣', i5: '5️⃣', hobby: '🎯',
   back: '◀️', next: '▶️', paint: '🎨', edit: '✏️', num: '🔢', star: '⭐', box: '⬜',
+  house: '🏠', globe: '🌐', trophy: '🏆', okc: '✔️', plus: '➕', minus: '➖', eyeoff: '🙈', trash: '🗑', clip: '📎', doc: '📄', clock: '🕓', calclock: '🗓', alert: '❗', question: '❓', clap: '👏', confused: '😕', books: '📚', package: '📦',
 };
 export const UI_KEYS = Object.keys(UI);
 
@@ -87,7 +88,8 @@ export function tableSafeChip(label) {
 
 // Заменяет обычные эмодзи в тексте сообщения на свои иконки (кнопки не трогаем — там нельзя).
 const REPLACE = [
-  ['📅', 'cal'], ['🗓', 'cal'], ['📖', 'hw'], ['🏫', 'site'], ['✅', 'done'], ['❌', 'miss'], ['⏳', 'wait'],
+  ['📅', 'cal'], ['🗓', 'calclock'], ['📚', 'books'], ['📦', 'package'], ['📸', 'photo'], ['🏆', 'trophy'],
+  ['❗', 'alert'], ['❓', 'question'], ['👏', 'clap'], ['😕', 'confused'], ['🏠', 'house'], ['🌐', 'globe'], ['📖', 'hw'], ['🏫', 'site'], ['✅', 'done'], ['❌', 'miss'], ['⏳', 'wait'],
   ['📷', 'photo'], ['📂', 'proj'], ['🎓', 'dop'], ['⏰', 'rem'], ['🔔', 'bell'], ['👤', 'site'],
   ['⚙️', 'gear'], ['⚙', 'gear'], ['⚠️', 'warn'], ['⚠', 'warn'], ['📝', 'grade'], ['📊', 'chart'],
   ['📋', 'list'], ['🔄', 'update'], ['🎉', 'party'], ['🏥', 'sick'], ['🔮', 'trend'],
@@ -118,7 +120,7 @@ export function decorate(html) {
 }
 
 // Кнопки: эмодзи в начале текста → своя иконка (icon_custom_emoji_id, Bot API 9.4) + цвет кнопки.
-const BUTTON_EXTRA = [['✍️', 'grade'], ['📎', 'photo'], ['✖️', 'miss'], ['🕓', 'wait'], ['🗑', 'miss'], ['🔙', 'back'],
+const BUTTON_EXTRA = [['✍️', 'grade'], ['📎', 'clip'], ['✖️', 'miss'], ['🕓', 'clock'], ['🗑', 'trash'], ['🔙', 'back'], ['➕', 'plus'], ['➖', 'minus'], ['🙈', 'eyeoff'], ['📄', 'doc'],
   ['◀', 'back'], ['◀️', 'back'], ['▶', 'next'], ['▶️', 'next'], ['➡️', 'next'], ['➡', 'next'],
   ['🎨', 'paint'], ['✏️', 'edit'], ['✏', 'edit'], ['🔢', 'num'], ['⭐', 'star'], ['⬜', 'box']];
 const STYLE = { '✅': 'success', '🗑': 'danger', '➕': 'primary' };

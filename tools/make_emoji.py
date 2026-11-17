@@ -182,9 +182,16 @@ def main(which):
     # all — создать недостающее; grades / ui — создать или обновить картинки этого набора
     if which in ("all", "grades"):
         upload("grades", bot, "Оценки eMaktab", [(l, draw(l), fallback(l)) for l in labels()], which == "grades")
-    from ui_outline import draw_outline  # основной стиль: белый фон, синие линии
+    from ui_outline import draw_outline  # запасной стиль, если своей картинки нет
+
+    def ui_png(k):
+        f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", f"{k}.png")
+        if os.path.exists(f):  # иконки, нарисованные пользователем
+            return png(Image.open(f).convert("RGBA").resize((100, 100)))
+        return png(draw_outline(k))
+
     if which in ("all", "ui"):
-        upload("ui", bot, "Иконки бота", [(k, png(draw_outline(k)), FALLBACK[k]) for k, _, _ in ICONS], which == "ui")
+        upload("ui", bot, "Иконки бота", [(k, ui_png(k), FALLBACK[k]) for k, _, _ in ICONS], which == "ui")
     if which == "test":
         # тестовый набор «линии»: белый фон, синие контуры, цветные заливки. Бот его не использует.
         from ui_outline import draw_outline
