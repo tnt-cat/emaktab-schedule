@@ -114,6 +114,43 @@ def ocr(img):
     return words
 
 
+def text_layer(pdf):
+    """Строки текстового слоя PDF (если он есть): {страница: [(x0, y0, x1, y1, текст)]} в долях страницы."""
+    out_html = os.path.join(WORK, "text.html")
+    r = subprocess.run(["pdftotext", "-bbox-layout", pdf, out_html], capture_output=True)
+    if r.returncode != 0 or not os.path.exists(out_html):
+        return {}
+    html = open(out_html, encoding="utf-8", errors="replace").read()
+    pages = {}
+    for i, pm in enumerate(re.finditer(r'<page width="([\d.]+)" height="([\d.]+)">(.*?)</page>', html, re.S), start=1):
+        W, H = float(pm.group(1)), float(pm.group(2))
+        lines = []
+        for lm in re.finditer(r'<line xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</line>', pm.group(3), re.S):
+            words = re.findall(r"<word[^>]*>(.*?)</word>", lm.group(5), re.S)
+            t = " ".join(w.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"') for w in words).strip()
+            if t:
+                lines.append((float(lm.group(1)) / W, float(lm.group(2)) / H, float(lm.group(3)) / W, float(lm.group(4)) / H, t))
+        pages[i] = lines
+    return pages
+
+
+def ocr_lines(img):
+    """Строки через распознавание (если у страницы нет текстового слоя), в тех же долях страницы."""
+    from PIL import Image
+    W, H = Image.open(img).size
+    groups = {}
+    for w in ocr(img):
+        groups.setdefault((w["block"], w["par"], w["line"]), []).append(w)
+    out = []
+    for ws in groups.values():
+        ws.sort(key=lambda w: w["x"])
+        x0 = min(w["x"] for w in ws) / W
+        y0 = min(w["y"] for w in ws) / H
+        y1 = max(w["y"] + w["h"] for w in ws) / H
+        out.append((x0, y0, x0 + 0.01 * len(" ".join(w["t"] for w in ws)), y1, " ".join(w["t"] for w in ws)))
+    return sorted(out, key=lambda l: (l[1], l[0]))
+
+
 def lines_of(words):
     groups = {}
     for w in words:
@@ -150,16 +187,25 @@ def edge_numbers(img):
     return nums
 
 
-def analyse(pages):
-    from PIL import Image
+def analyse(pdf, pages):
+    """Возвращает (сдвиг номеров страниц, параграфы, строки всех страниц)."""
     n = len(pages)
+    layer = text_layer(pdf)
+    need_ocr = [i for i in range(1, n + 1) if sum(len(l[4]) for l in layer.get(i, [])) < 40]
+    log(f"текстовый слой: {n - len(need_ocr)} стр., распознаю: {len(need_ocr)} стр.")
     with ThreadPoolExecutor(4) as ex:
-        all_words = list(ex.map(ocr, pages))
-        edges = list(ex.map(edge_numbers, pages))
+        ocred = dict(zip(need_ocr, ex.map(lambda i: ocr_lines(pages[i - 1]), need_ocr)))
+        edges = dict(zip(need_ocr, ex.map(lambda i: edge_numbers(pages[i - 1]), need_ocr)))
+    lines = {i: (ocred[i] if i in ocred else layer.get(i, [])) for i in range(1, n + 1)}
+
     # номера страниц: числа у верхнего/нижнего края → самый частый сдвиг
     votes = Counter()
-    for i, nums in enumerate(edges, start=1):
-        for k in set(nums):
+    for i in range(1, n + 1):
+        nums = set(edges.get(i, []))
+        for x0, y0, x1, y1, t in lines[i]:
+            if (y0 < 0.08 or y1 > 0.92) and re.fullmatch(r"\d{1,3}", t.strip()):
+                nums.add(int(t))
+        for k in nums:
             if 0 < k <= n + 50:
                 votes[i - k] += 1
     offset = 0
@@ -168,22 +214,21 @@ def analyse(pages):
         if cnt >= max(3, n // 10):
             offset = off
     log("сдвиг номеров страниц:", offset, votes.most_common(3))
-    # параграфы: первое появление «§N» (страницы оглавления, где их много, пропускаем)
-    occ = {}  # номер параграфа → все страницы, где он встречается
-    for i, (img, words) in enumerate(zip(pages, all_words), start=1):
-        H = Image.open(img).size[1]
+
+    # параграфы: первое появление «§N» по порядку (страницы оглавления, где их много, пропускаем)
+    occ = {}
+    for i in range(1, n + 1):
         found = {}
-        for y, text in lines_of(words):
+        for x0, y0, x1, y1, text in lines[i]:
             for rx in PARA:
                 for m in rx.finditer(text):
                     k = int(m.group(1))
                     if 0 < k < 400:
-                        found.setdefault(k, y / H)
+                        found.setdefault(k, y0)
         if len(found) >= 3:
-            continue  # оглавление
+            continue
         for k, rel in found.items():
             occ.setdefault(k, []).append((i, rel))
-    # параграфы идут по порядку: для каждого берём первое появление не раньше предыдущего
     starts, clean, last = {}, [], 0
     for k in sorted(occ):
         hit = next((o for o in occ[k] if o[0] >= last), None)
@@ -196,12 +241,90 @@ def analyse(pages):
         a = starts[k][0]
         if j + 1 < len(clean):
             nb, rel = starts[clean[j + 1]]
-            b = nb if rel > 0.25 else max(a, nb - 1)  # следующий начинается не с самого верха — его страница тоже наша
+            b = nb if rel > 0.25 else max(a, nb - 1)
         else:
             b = min(n, a + 9)
         paras[str(k)] = [a, max(a, min(b, a + 39))]
     log("параграфов:", len(paras))
-    return offset, paras
+    return offset, paras, lines
+
+
+# ---------- задания ----------
+EXPLICIT = [
+    re.compile(r"(?i)^(?:упражнение|упр\.?|задание|задача|mashq|topshiriq|exercise|task)\s*№?\s*(\d{1,4})(?!\d)"),
+    re.compile(r"(?i)^(\d{1,4})\s*[-–]\s*(?:mashq|topshiriq|упражнение|задание)"),
+    re.compile(r"^№\s*(\d{1,4})(?!\d)"),
+]
+BARE = re.compile(r"^(\d{1,3})\s*[.)]\s*\S")
+
+
+def find_tasks(lines):
+    """Начала заданий на страницах: {страница: [(номер, x0, y0)]}."""
+    explicit, bare = {}, {}
+    for i, ls in lines.items():
+        for x0, y0, x1, y1, t in ls:
+            t = t.strip()
+            for rx in EXPLICIT:
+                m = rx.match(t)
+                if m:
+                    explicit.setdefault(i, []).append((int(m.group(1)), x0, y0))
+                    break
+            else:
+                m = BARE.match(t)
+                if m:
+                    bare.setdefault(i, []).append((int(m.group(1)), x0, y0))
+    total = sum(len(v) for v in explicit.values())
+    if total >= 10:
+        return explicit
+    # «5.» в начале строки — только у левого края колонки и по порядку (чтобы не ловить пункты внутри задания)
+    out = {}
+    for i, items in bare.items():
+        lefts = [l[0] for l in lines[i]]
+        col_lefts = [min([x for x in lefts if x < 0.45] or [1]), min([x for x in lefts if x >= 0.45] or [1])]
+        good = [it for it in items if any(abs(it[1] - c) < 0.03 for c in col_lefts)]
+        seq = [it for j, it in enumerate(good) if j == 0 or it[0] == good[j - 1][0] + 1 or (j + 1 < len(good) and good[j + 1][0] == it[0] + 1)]
+        if len(seq) >= 2 or (len(seq) == 1 and explicit.get(i)):
+            out[i] = seq
+    for i, v in explicit.items():
+        out.setdefault(i, []).extend(v)
+    return out
+
+
+def two_columns(ls):
+    left = [l for l in ls if l[0] < 0.4 and l[2] < 0.55]
+    right = [l for l in ls if l[0] > 0.45]
+    return len(left) >= 5 and len(right) >= 5
+
+
+def crop_tasks(pages, lines, tasks):
+    """Вырезает каждое задание (от его начала до следующего в той же колонке). → [(страница, номер, файл)]"""
+    from PIL import Image
+    os.makedirs(f"{WORK}/t", exist_ok=True)
+    out = []
+    for i, items in sorted(tasks.items()):
+        im = Image.open(pages[i - 1])
+        W, H = im.size
+        ls = lines[i]
+        cols = two_columns(ls)
+        for n, x0, y0 in items:
+            if cols:
+                col = (0.0, 0.52) if x0 < 0.45 else (0.48, 1.0)
+            else:
+                col = (0.0, 1.0)
+            same = [t for t in items if (not cols or (t[1] < 0.45) == (x0 < 0.45)) and t[2] > y0 + 0.005]
+            if same:
+                y_end = min(t[2] for t in same) - 0.005
+            else:
+                below = [l[3] for l in ls if l[1] >= y0 and (not cols or (l[0] < 0.45) == (x0 < 0.45)) and l[3] < 0.93]
+                y_end = (max(below) if below else 0.95) + 0.01
+            box = (int(col[0] * W), max(0, int((y0 - 0.012) * H)), int(col[1] * W), min(H, int(y_end * H)))
+            if box[3] - box[1] < 20:
+                continue
+            path = f"{WORK}/t/{i}-{n}.jpg"
+            im.crop(box).convert("RGB").save(path, quality=88)
+            out.append((i, n, path))
+    log("заданий вырезано:", len(out))
+    return out
 
 
 # ---------- 4. в Telegram ----------
@@ -249,9 +372,16 @@ def main():
     asset_path, asset = to_release(path)
     pages = render(asset_path)
     log("страниц:", len(pages))
-    offset, paras = analyse(pages)
+    offset, paras, lines = analyse(asset_path, pages)
+    crops = crop_tasks(pages, lines, find_tasks(lines))
     ids = upload(pages)
-    report({"id": BOOK_ID, "ok": True, "name": name, "size": size, "asset": asset, "pages": ids, "offset": offset, "paras": paras})
+    tasks = {}
+    if crops:
+        tids = upload([c[2] for c in crops])
+        for (i, num, _), fid in zip(crops, tids):
+            tasks.setdefault(str(i), []).append([num, fid])
+    report({"id": BOOK_ID, "ok": True, "name": name, "size": size, "asset": asset, "pages": ids,
+            "offset": offset, "paras": paras, "tasks": tasks})
 
 
 if __name__ == "__main__":

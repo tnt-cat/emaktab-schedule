@@ -582,7 +582,34 @@ check('Вторая книга по русскому: спрашивает (за
 await bot.handleUpdate(cb(rep.callback_data)); take();
 check('Замена: старая удалена (и с GitHub)', !(await storage.get(`book:${bid}`)) && server.gh.some((g) => g.method === 'DELETE' && g.path.endsWith('/releases/assets/7')));
 await bot.handleUpdate(cb('sm:bk')); c = take();
-check('Настройки → Книги: сколько занято из 2 ГБ', /1 шт · 4,0 МБ из 2 ГБ/.test(text(c[0])));
+check('Настройки → Книги: сколько занято из 2 ГБ', /1 шт · 4,0 МБ из 2 ГБ/.test(text(c[0])) && /рус п18 №5/.test(text(c[0])));
+// задания: вырезанные картинки по номеру
+const nb = [...(await storage.list({ prefix: 'book:' })).values()][0];
+await storage.put(`book:${nb.id}`, { ...nb, pages, offset: 2, paras: { 5: [4, 6] }, tasks: { 5: [[1, 'T1'], [2, 'T2']], 6: [[3, 'T3']], 9: [[1, 'T1b']] } });
+await bot.handleUpdate(msg('рус стр 3 №1')); c = take();
+check('«рус стр 3 №1» → вырезанное задание', c[0]?.method === 'sendPhoto' && c[0].payload.photo === 'T1' && /№1/.test(c[0].payload.caption));
+await bot.handleUpdate(msg('рус п5 упр 2')); c = take();
+check('«рус п5 упр 2» → задание из параграфа', c[0]?.payload.photo === 'T2');
+await bot.handleUpdate(msg('рус №3')); c = take();
+check('«рус №3» (номер один на книгу) → сразу задание', c[0]?.payload.photo === 'T3');
+await bot.handleUpdate(msg('рус №1')); c = take();
+const k1 = kbOf(c[0]).find((b) => b.callback_data === `bq:${nb.id}:k1-9`);
+check('«рус №1» встречается дважды → спрашивает, в каком параграфе', !!k1);
+await bot.handleUpdate(cb(k1.callback_data)); c = take();
+check('…выбрал → прислал то самое задание', c.some((x) => x.payload.photo === 'T1b'));
+await storage.put('myhw:bk2', { id: 'bk2', subj: 'Рус.яз', subjId: rusId, date: '2026-11-18', n: 1, text: 'п5 №2 и №3', diff: 2, imp: 1, done: false, photos: [] });
+await bot.handleUpdate(cb('hg:mbk2')); c = take();
+check('«Начать» с «п5 №2 и №3» → оба задания', c.filter((x) => x.method === 'sendPhoto').map((x) => x.payload.photo).join() === 'T2,T3');
+// допы: ищем по началу названия
+await storage.put('dop:dx', { id: 'dx', name: 'Курсы английского', days: [0], start: '15:00', end: '16:00' });
+server.gh.length = 0;
+await bot.handleUpdate(docMsg('Курсы английского Unit 1-5.pdf', 1024 * 1024)); take();
+await bot.bookDone({ id: server.gh[0].body.inputs.id, ok: true, name: 'Курсы английского Unit 1-5.pdf', size: 1024 * 1024, asset: 9, pages: ['E1', 'E2', 'E3'], offset: 0, paras: {} });
+c = take();
+check('Книга для допов сама привязалась по названию', /Курсы английского/.test(text(c[0])) && /Книга готова/.test(text(c[0])));
+await bot.handleUpdate(msg('курсы стр 2')); c = take();
+check('«курсы стр 2» → страница из книги допов', c[0]?.payload.photo === 'E2');
+
 await bot.handleUpdate(msg('https://drive.google.com/file/d/ABCDEFGHIJKLMNOPQRSTUVWX/view?usp=sharing')); c = take();
 check('Ссылка на Google Диск → обработка', server.gh.some((g) => g.body?.inputs?.url?.includes('drive.google.com')) && /Принял/.test(text(c[0])));
 await bot.bookDone({ id: server.gh.at(-1).body.inputs.id, ok: false, error: 'это не PDF' }); c = take();
