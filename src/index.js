@@ -46,6 +46,6 @@ export default {
 
   async scheduled(event, env, ctx) {
     const s = stub(env);
-    ctx.waitUntil(event.cron.startsWith('*/30') ? s.gradesCron() : s.cron());
+    ctx.waitUntil(event.cron.startsWith('*/') ? s.gradesCron() : s.cron());
   },
 };

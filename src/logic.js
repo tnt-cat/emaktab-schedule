@@ -13,7 +13,8 @@ import {
 
 const HOUR = 3600 * 1000;
 const WEEK_FRESH = 2 * HOUR;        // неделя в кэше считается свежей 2 часа
-const LOGIN_PAUSE = 6 * HOUR;       // после неудачного входа не пытаемся 6 часов
+const LOGIN_PAUSE = 6 * HOUR;       // после капчи не пытаемся 6 часов
+const LOGIN_PAUSE_SOFT = HOUR;      // после другой ошибки — час
 
 const BTN = {
   today: '📅 Сегодня', tomorrow: '➡️ Завтра', week: '🗓 Неделя',
@@ -70,22 +71,41 @@ export class BotLogic {
 
   // ======================= eMaktab =======================
 
-  async relogin({ force = false } = {}) {
+  // Вход в eMaktab. Одновременно идёт только один вход: если проверка оценок и расписания
+  // сработали в одну минуту, второй ждёт первый, а не сбрасывает ему cookies.
+  relogin(opts = {}) {
+    if (!this._login) this._login = this._relogin(opts).finally(() => { this._login = null; });
+    return this._login;
+  }
+
+  async _relogin({ force = false } = {}) {
     const auth = (await this.s.get('auth')) || { fails: 0 };
     if (!force && auth.pausedUntil && Date.now() < auth.pausedUntil) throw new AuthBlocked();
-    const r = await this.em.doLogin();
+    let r = await this.em.doLogin();
+    // «не тот пароль» бывает случайным сбоем сайта — пробуем ещё раз через пару секунд
+    if (!r.ok && r.reason === 'wrong') {
+      await new Promise((ok) => setTimeout(ok, 3000));
+      r = await this.em.doLogin();
+    }
+    const day = todayISO();
+    const logins = auth.logins?.day === day ? auth.logins.n + 1 : 1;
     if (r.ok) {
-      await this.s.put('auth', { fails: 0 });
+      await this.s.put('auth', { fails: 0, lastOk: Date.now(), logins: { day, n: logins } });
       if (auth.notified) await this.tg.send(this.owner, '✅ Снова получилось войти в eMaktab.');
       return { recovered: !!auth.notified };
     }
-    await this.s.put('auth', { fails: auth.fails + 1, pausedUntil: Date.now() + LOGIN_PAUSE, notified: true, reason: r.reason });
+    const pause = r.reason === 'captcha' ? LOGIN_PAUSE : LOGIN_PAUSE_SOFT;
+    await this.s.put('auth', {
+      ...auth, fails: (auth.fails || 0) + 1, pausedUntil: Date.now() + pause, notified: true,
+      reason: r.reason, detail: r.detail || null, failedAt: Date.now(), logins: { day, n: logins },
+    });
     if (!auth.notified || force) {
       const why = r.reason === 'captcha' ? 'eMaktab просит капчу.'
-        : r.reason === 'wrong' ? 'Логин или пароль не подошли.' : 'Не нашёл форму входа.';
+        : r.reason === 'wrong' ? 'Сайт не пустил с логином и паролем (2 попытки).' : 'Не нашёл форму входа.';
+      const site = r.detail?.text ? `\nСайт пишет: «${r.detail.text}»` : '';
       await this.tg.send(this.owner,
-        `⚠️ Не могу войти в eMaktab. ${why}\n\nЗайди на сайт сам с телефона (если есть капча — пройди её), `
-        + 'потом нажми /retry. Пока что показываю сохранённые данные.');
+        `⚠️ Не могу войти в eMaktab. ${why}${site}\n\nСам попробую снова через ${pause === HOUR ? 'час' : '6 часов'}. `
+        + 'Если на сайте капча — зайди сам и пройди её, потом нажми /retry. Пока показываю сохранённые данные.');
     }
     throw new AuthBlocked();
   }
@@ -657,7 +677,14 @@ export class BotLogic {
         `Последняя сводка: ${(await this.s.get('digestAutoSent')) || '—'}`,
         `Проверка eMaktab: ${(await this.s.get('lastCheck')) || '—'}`,
         `Вход в eMaktab: ${auth.pausedUntil && Date.now() < auth.pausedUntil ? `⚠️ пауза до ${fmt(auth.pausedUntil)}` : 'ок'}`,
+        `Последний удачный вход: ${fmt(auth.lastOk)}`,
+        `Входов сегодня: ${auth.logins?.day === todayISO() ? auth.logins.n : 0}`,
       ];
+      if (auth.failedAt) {
+        const d = auth.detail || {};
+        lines.push(`Последняя ошибка: ${fmt(auth.failedAt)} — ${auth.reason}`
+          + `${d.status ? ` (код ${d.status}, ${esc(d.path || '')})` : ''}${d.text ? `\nСайт: «${esc(d.text)}»` : ''}`);
+      }
       return void await this.reply(lines.join('\n'));
     }
     if (cmd === '/emojitest') return void await this.emojiTest();
@@ -798,6 +825,9 @@ export class BotLogic {
   // ======================= первичная настройка =======================
 
   async setup(origin, secret) {
+    // после обновления бота — сразу новая попытка входа, без ожидания паузы
+    const auth = await this.s.get('auth');
+    if (auth?.pausedUntil) await this.s.put('auth', { ...auth, pausedUntil: 0 });
     const hook = await this.tg.call('setWebhook', {
       url: `${origin}/tg`,
       secret_token: secret,

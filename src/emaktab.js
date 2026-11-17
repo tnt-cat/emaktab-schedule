@@ -32,6 +32,18 @@ export function extractJsonObject(text, start) {
   throw new Error('JSON не закрыт');
 }
 
+// Что сайт написал на странице входа (для диагностики): текст ошибки, адрес, код ответа.
+function loginDetail(r, html) {
+  const u = new URL(r.url);
+  const msgs = [];
+  const re = /<([a-z]+)[^>]*class="[^"]*(?:error|message|alert|validation|warning)[^"]*"[^>]*>([\s\S]*?)<\/\1>/gi;
+  for (const m of html.matchAll(re)) {
+    const t = decode(m[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    if (t && !msgs.includes(t)) msgs.push(t);
+  }
+  return { status: r.res.status, path: u.pathname + (u.search.length > 60 ? u.search.slice(0, 60) + '…' : u.search), text: msgs.join(' | ').slice(0, 300) };
+}
+
 export class Emaktab {
   constructor({ storage, login, password, loginUrl, site, fetchImpl }) {
     this.storage = storage;
@@ -141,7 +153,7 @@ export class Emaktab {
     const text = await r.res.text();
     if (this.isLoginUrl(r.url)) {
       const captcha = /name="exceededAttempts"[^>]*value="True"/i.test(text);
-      return { ok: false, reason: captcha ? 'captcha' : 'wrong' };
+      return { ok: false, reason: captcha ? 'captcha' : 'wrong', detail: loginDetail(r, text) };
     }
     await this.saveJar();
     return { ok: true, reason: null };

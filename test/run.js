@@ -265,10 +265,18 @@ check('вход не удался: показано сохранённое', c.s
 const logins = server.logins;
 await bot.handleUpdate(msg('сегодня')); c = take();
 check('пауза после неудачи: не долбим сайт', server.logins === logins && !c.some((x) => /Не могу войти/.test(text(x))));
+await bot.handleUpdate(msg('/status')); c = take();
+check('/status: видно ошибку входа', /Последняя ошибка: .* — wrong/.test(text(c[0])) && /Входов сегодня/.test(text(c[0])));
 
 server.password = 'secret';
 await bot.handleUpdate(msg('/retry')); c = take(); show(c);
 check('/retry: вход снова работает', c.length === 1 && c.some((x) => /Снова получилось|работает/.test(text(x))));
+// две проверки в одну минуту при истёкшей сессии — один вход, а не два
+server.sessions.clear();
+for (const k of ['week:2026-11-16', 'ctx']) { const v = await storage.get(k); if (v) await storage.put(k, { ...v, at: 0 }); }
+const lb = server.logins;
+await Promise.all([bot.handleUpdate(msg('сегодня')), bot.handleUpdate(msg('завтра'))]); take();
+check('одновременные проверки: один вход', server.logins === lb + 1);
 
 await bot.handleUpdate({ message: { chat: { id: 999 }, text: '/start' } }); c = take();
 check('чужой человек: «личный бот»', /личный/.test(text(c[0])));
