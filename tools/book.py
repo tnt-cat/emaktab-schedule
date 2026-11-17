@@ -53,11 +53,19 @@ def download():
         if not info.get("ok"):
             raise RuntimeError(f"Telegram не отдал файл: {info.get('description')}")
         url = f"https://api.telegram.org/file/bot{TOKEN}/{info['result']['file_path']}"
-        with requests.get(url, stream=True, timeout=300) as r:
-            r.raise_for_status()
-            with open(path, "wb") as f:
-                for chunk in r.iter_content(1 << 20):
-                    f.write(chunk)
+        for attempt in range(5):
+            try:
+                with requests.get(url, stream=True, timeout=300) as r:
+                    r.raise_for_status()
+                    with open(path, "wb") as f:
+                        for chunk in r.iter_content(1 << 20):
+                            f.write(chunk)
+                break
+            except requests.RequestException as e:
+                log("скачивание прервалось:", e)
+                if attempt == 4:
+                    raise
+                time.sleep(5 * (attempt + 1))
     else:
         m = re.search(r"/d/([\w-]{20,})|[?&]id=([\w-]{20,})", URL)
         if m and "google" in URL:
@@ -440,9 +448,23 @@ def crop_tasks(pages, lines, tasks):
 
 
 # ---------- 4. в Telegram ----------
-def tg_post(method, **kw):
-    while True:
-        r = requests.post(f"{TG}/{method}", timeout=300, **kw).json()
+CHAT = os.environ.get("BOOK_CHAT") or OWNER  # канал для книг (архив); без канала — чат с владельцем
+
+
+def tg_post(method, data=None, files=None):
+    """Запрос к Telegram с повторами: сеть иногда рвётся, Telegram просит подождать."""
+    for attempt in range(6):
+        try:
+            opened = {k: open(v, "rb") for k, v in (files or {}).items()}
+            try:
+                r = requests.post(f"{TG}/{method}", data=data, files=opened or None, timeout=300).json()
+            finally:
+                for f in opened.values():
+                    f.close()
+        except requests.RequestException as e:
+            log(f"сеть ({method}): {e}, повтор")
+            time.sleep(5 * (attempt + 1))
+            continue
         if r.get("ok"):
             return r["result"]
         retry = (r.get("parameters") or {}).get("retry_after")
@@ -450,28 +472,62 @@ def tg_post(method, **kw):
             time.sleep(retry + 1)
             continue
         raise RuntimeError(f"Telegram {method}: {r.get('description')}")
+    raise RuntimeError(f"Telegram {method}: нет связи")
+
+
+def fit_for_telegram(path):
+    """Telegram не принимает слишком вытянутые фото (сторона больше другой в 20 раз) — добавляем поля."""
+    from PIL import Image
+    im = Image.open(path)
+    w, h = im.size
+    if max(w, h) / max(1, min(w, h)) <= 12 and w + h <= 9000 and min(w, h) >= 30:
+        return path
+    if w + h > 9000:
+        k = 9000 / (w + h)
+        im = im.resize((max(1, int(w * k)), max(1, int(h * k))))
+        w, h = im.size
+    W, H = max(w, h // 12, 30), max(h, w // 12, 30)
+    canvas = Image.new("RGB", (W, H), "white")
+    canvas.paste(im.convert("RGB"), ((W - w) // 2, (H - h) // 2))
+    out = path.rsplit(".", 1)[0] + "-fit.jpg"
+    canvas.save(out, quality=88)
+    return out
+
+
+def send_photos(chunk):
+    """Отправляет до 10 фото; если группа не прошла — по одному. → список file_id (None, если фото не принято)."""
+    paths = [fit_for_telegram(p) for p in chunk]
+    base = {"chat_id": CHAT, "disable_notification": "true"}
+    try:
+        if len(paths) == 1:
+            msgs = [tg_post("sendPhoto", data=base, files={"photo": paths[0]})]
+        else:
+            media = [{"type": "photo", "media": f"attach://f{k}"} for k in range(len(paths))]
+            msgs = tg_post("sendMediaGroup", data={**base, "media": json.dumps(media)}, files={f"f{k}": p for k, p in enumerate(paths)})
+        ids = [max(m["photo"], key=lambda p: p.get("width", 0))["file_id"] for m in msgs]
+        return ids, [m["message_id"] for m in msgs]
+    except RuntimeError as e:
+        if len(paths) == 1:
+            log("фото не принято:", chunk[0], e)
+            return [None], []
+        ids, mids = [], []
+        for p in chunk:
+            i, m = send_photos([p])
+            ids += i
+            mids += m
+        return ids, mids
 
 
 def upload(pages):
     ids = []
     for i in range(0, len(pages), 10):
-        chunk = pages[i:i + 10]
-        files = {f"f{k}": open(p, "rb") for k, p in enumerate(chunk)}
-        try:
-            if len(chunk) == 1:
-                msgs = [tg_post("sendPhoto", data={"chat_id": OWNER, "disable_notification": "true"}, files={"photo": files["f0"]})]
-            else:
-                media = [{"type": "photo", "media": f"attach://f{k}"} for k in range(len(chunk))]
-                msgs = tg_post("sendMediaGroup", data={"chat_id": OWNER, "disable_notification": "true", "media": json.dumps(media)}, files=files)
-        finally:
-            for f in files.values():
-                f.close()
-        for m in msgs:
-            ids.append(max(m["photo"], key=lambda p: p.get("width", 0))["file_id"])
-        try:
-            tg_post("deleteMessages", data={"chat_id": OWNER, "message_ids": json.dumps([m["message_id"] for m in msgs])})
-        except RuntimeError as e:
-            log("не удалил:", e)
+        got, mids = send_photos(pages[i:i + 10])
+        ids += got
+        if CHAT == OWNER and mids:  # без канала — убираем из чата
+            try:
+                tg_post("deleteMessages", data={"chat_id": CHAT, "message_ids": json.dumps(mids)})
+            except RuntimeError as e:
+                log("не удалил:", e)
         log(f"загружено {len(ids)}/{len(pages)}")
         time.sleep(2)
     return ids
@@ -496,6 +552,8 @@ def main():
     if crops:
         tids = upload([c[2] for c in crops])
         for (i, num, _, typ), fid in zip(crops, tids):
+            if fid is None:
+                continue
             tasks.setdefault(str(i), []).append([str(num), fid] + ([typ] if typ is not None else []))
     icon_list = []
     if kind == "icons" and samples:
@@ -508,6 +566,8 @@ def main():
             im.crop((int(x0 * W) - 6, int(y0 * H) - 6, int(x1 * W) + 6, int(y1 * H) + 6)).resize((160, 160)).convert("RGB").save(f, quality=92)
             files.append(f)
         for (pg, _, cnt), fid in zip(samples, upload(files)):
+            if fid is None:
+                continue
             icon_list.append({"fid": fid, "count": cnt, "names": []})
     report({"id": BOOK_ID, "ok": True, "name": name, "size": size, "asset": asset, "pages": ids,
             "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind})

@@ -613,6 +613,10 @@ export class BotLogic {
   // ======================= Telegram =======================
 
   async handleUpdate(u) {
+    if (u.my_chat_member) {
+      if (u.my_chat_member.chat?.type === 'channel') await this.onChannelMember(u.my_chat_member);
+      return;
+    }
     const chatId = String(u.message?.chat?.id ?? u.callback_query?.message?.chat?.id ?? '');
     if (!chatId) return;
     if (chatId !== this.owner) {
@@ -932,7 +936,7 @@ export class BotLogic {
     const hook = await this.tg.call('setWebhook', {
       url: `${origin}/tg`,
       secret_token: secret,
-      allowed_updates: ['message', 'callback_query'],
+      allowed_updates: ['message', 'callback_query', 'my_chat_member'],
       drop_pending_updates: true,
     });
     const cmds = await this.tg.call('setMyCommands', {

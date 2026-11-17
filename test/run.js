@@ -543,12 +543,19 @@ await bot.handleUpdate(cb('gy')); c = take(); show(c);
 check('Итог за год: Алгебра 60 (3) в 1 четверти', /<td>Алгебра<\/td><td>60 <b>\(3\)<\/b><\/td>/.test(text(c[0])));
 
 // ===================== книги =====================
+await bot.handleUpdate(cb('bch')); take();
+// без канала книга ждёт; добавили бота в канал — обработка стартует сама
+await bot.handleUpdate({ message: { chat: { id: 42 }, document: { file_id: 'DOCW', file_name: 'Литература 10.pdf', mime_type: 'application/pdf', file_size: 1000 } } }); c = take();
+check('Книга без канала: ждёт и объясняет, как подключить', /подключи канал/.test(text(c[0])) && server.gh.length === 0);
+await bot.handleUpdate({ my_chat_member: { chat: { id: -100777, type: 'channel', title: 'Книги' }, from: { id: 42 }, new_chat_member: { status: 'administrator', can_post_messages: true } } }); c = take();
+check('Бота добавили в канал: подключён и книга пошла в обработку', /Канал «Книги» подключён/.test(text(c[0])) && server.gh.some((g) => g.body?.inputs?.chat === '-100777' && g.body.inputs.file_id === 'DOCW'));
+server.gh.length = 0; take();
 const docMsg = (name, size) => ({ message: { chat: { id: 42 }, document: { file_id: 'DOC1', file_name: name, mime_type: 'application/pdf', file_size: size } } });
 await bot.handleUpdate(docMsg('Большая.pdf', 30 * 1024 * 1024)); c = take();
 check('Книга > 20 МБ: просит ссылку на Google Диск', /Google Диск/.test(text(c[0])) && server.gh.length === 0);
 await bot.handleUpdate(docMsg('Русский язык 10 класс.pdf', 5 * 1024 * 1024)); c = take();
 const disp = server.gh.find((g) => g.path.endsWith('/actions/workflows/books.yml/dispatches'));
-check('Книга: запуск обработки на GitHub + предупреждение', !!disp && disp.body.inputs.file_id === 'DOC1' && /2–5 минут/.test(text(c[0])));
+check('Книга: запуск обработки на GitHub + предупреждение', !!disp && disp.body.inputs.file_id === 'DOC1' && /2–5 минут/.test(text(c[0])) && /канал «Книги»/.test(text(c[0])));
 const bid = disp.body.inputs.id;
 const pages = Array.from({ length: 20 }, (_, i) => `P${i + 1}`);
 await bot.bookDone({ id: bid, ok: true, name: 'Русский язык 10 класс.pdf', size: 5 * 1024 * 1024, asset: 7, pages, offset: 2, paras: { 5: [4, 6] } });
@@ -638,7 +645,10 @@ check('«курсы стр 2» → страница из книги допов',
 await bot.handleUpdate(msg('https://drive.google.com/file/d/ABCDEFGHIJKLMNOPQRSTUVWX/view?usp=sharing')); c = take();
 check('Ссылка на Google Диск → обработка', server.gh.some((g) => g.body?.inputs?.url?.includes('drive.google.com')) && /Принял/.test(text(c[0])));
 await bot.bookDone({ id: server.gh.at(-1).body.inputs.id, ok: false, error: 'это не PDF' }); c = take();
-check('Ошибка обработки — сообщает', /Не получилось обработать книгу/.test(text(c[0])));
+check('Ошибка обработки — сообщает и даёт «Повторить»', /Не получилось обработать книгу/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data.startsWith('bre:')));
+const ghBefore = server.gh.length;
+await bot.handleUpdate(cb(kbOf(c[0]).find((b) => b.callback_data.startsWith('bre:')).callback_data)); take();
+check('«Повторить» запускает обработку заново', server.gh.length === ghBefore + 1 && server.gh.at(-1).body.inputs.url.includes('drive.google.com'));
 
 console.log(fails ? `\n❌ Ошибок: ${fails}` : '\n✅ Все проверки прошли');
 process.exit(fails ? 1 : 0);

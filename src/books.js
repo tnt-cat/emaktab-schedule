@@ -8,6 +8,10 @@ const decorateFree = (m) => m;
 const btn = (text, data) => ({ text, callback_data: data });
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 
+const CHANNEL_HELP = 'Как подключить канал:\n1. Создай закрытый канал (любое название, например «Книги»).\n'
+  + '2. Канал → Управление → Администраторы → Добавить → найди этого бота.\n3. Оставь право «Публикация сообщений» и сохрани.\n'
+  + 'Бот сам поймёт, что его добавили, и напишет сюда.';
+
 export const BOOKS_LIMIT = 2 * 1024 ** 3; // 2 ГБ на все книги
 const TG_LIMIT = 20 * 1024 * 1024;        // столько бот может скачать из Telegram
 const MAX_PAGES = 40;                     // больше за раз не присылаем
@@ -110,6 +114,26 @@ export const bookMethods = {
     return out;
   },
 
+  // Бота добавили (или убрали) в канал
+  async onChannelMember(u) {
+    const ch = u.chat, st = u.new_chat_member?.status;
+    if (String(u.from?.id) !== this.owner) return;
+    const cur = await this.s.get('bookChannel');
+    if (['administrator'].includes(st)) {
+      if (u.new_chat_member.can_post_messages === false) {
+        return void await this.reply(`📦 Меня добавили в «${esc(ch.title)}», но без права публиковать сообщения. Включи «Публикация сообщений» в правах бота.`);
+      }
+      await this.s.put('bookChannel', { id: ch.id, title: ch.title || 'канал' });
+      await this.reply(`✅ Канал «${esc(ch.title)}» подключён — страницы книг будут складываться туда, в этот чат ничего не придёт.`);
+      const waiting = (await this.s.get('bookWaiting')) || [];
+      await this.s.delete('bookWaiting');
+      for (const job of waiting) await this.startBook(job);
+    } else if (cur && String(cur.id) === String(ch.id) && ['left', 'kicked', 'member', 'restricted'].includes(st)) {
+      await this.s.delete('bookChannel');
+      await this.reply(`⚠️ Меня убрали из админов канала «${esc(ch.title)}». Уже загруженные книги работают, а для новых нужно снова добавить меня в канал.`);
+    }
+  },
+
   async books() {
     return (await this.listPrefix('book:')).filter((b) => b.pages?.length);
   },
@@ -147,6 +171,12 @@ export const bookMethods = {
     if (!this.env.GH_TOKEN) {
       return void await this.reply('📚 Для книг нужен ключ GitHub (секрет GH_TOKEN) — его ещё нет. Попроси Claude, он подскажет.');
     }
+    const channel = await this.s.get('bookChannel');
+    if (!channel) {
+      const waiting = (await this.s.get('bookWaiting')) || [];
+      await this.s.put('bookWaiting', [...waiting, job].slice(-10));
+      return void await this.reply(`📚 Книгу запомнил. Но сначала подключи канал — туда бот будет складывать страницы, чтобы ничего не падало в этот чат.\n\n${CHANNEL_HELP}\n\nКак только добавишь — сразу начну обработку.`);
+    }
     const used = (await this.books()).reduce((s, b) => s + (b.size || 0), 0);
     if (job.size && used + job.size > BOOKS_LIMIT) {
       return void await this.reply(`📚 Не влезет: книги уже занимают ${sizeMB(used)} из 2 ГБ, а эта — ${sizeMB(job.size)}. Удали ненужную в ⚙️ Настройки → 📚 Книги.`);
@@ -155,14 +185,14 @@ export const bookMethods = {
     const origin = await this.s.get('origin');
     await this.s.put(`bookjob:${id}`, { ...job, id, at: Date.now() });
     const r = await this.ghDispatch('books.yml', {
-      id, file_id: job.fileId || '', url: job.url || '', name: job.name || '', callback: origin || '',
+      id, file_id: job.fileId || '', url: job.url || '', name: job.name || '', callback: origin || '', chat: String(channel.id),
     });
     if (!r.ok) {
       await this.s.delete(`bookjob:${id}`);
       return void await this.reply(`⚠️ Не смог запустить обработку на GitHub: ${esc(r.error)}`);
     }
     await this.reply(`📚 Принял${job.name ? ` «${esc(job.name)}»` : ' книгу'}.\n\n⏳ Обработка займёт 2–5 минут (большие книги — до 15). `
-      + 'Пока она идёт, в чате могут мелькать страницы — я их сразу удаляю. Напишу, когда будет готово.');
+      + `Страницы складываю в канал «${esc(channel.title)}». Напишу, когда будет готово.`);
   },
 
   async ghDispatch(workflow, inputs) {
@@ -199,7 +229,9 @@ export const bookMethods = {
     if (!job) return { ok: false, error: 'unknown job' };
     await this.s.delete(`bookjob:${data.id}`);
     if (!data.ok) {
-      await this.reply(`❌ Не получилось обработать книгу${job.name ? ` «${esc(job.name)}»` : ''}: ${esc(String(data.error || '').slice(0, 300))}`);
+      await this.s.put(`bookfail:${data.id}`, job);
+      await this.reply(`❌ Не получилось обработать книгу${job.name ? ` «${esc(job.name)}»` : ''}: ${esc(String(data.error || '').slice(0, 300))}`,
+        kb([[btn('🔄 Повторить', `bre:${data.id}`)]]));
       return { ok: true };
     }
     const books = await this.books();
@@ -447,7 +479,7 @@ export const bookMethods = {
         : `📚 В книге «${esc(name)}» нет такой страницы (всего ${book.pages.length - (book.offset || 0)}).`);
       return false;
     }
-    let ids = book.pages.slice(r.from - 1, r.to);
+    let ids = book.pages.slice(r.from - 1, r.to).filter(Boolean);
     let note = '';
     if (ids.length > MAX_PAGES) { ids = ids.slice(0, MAX_PAGES); note = ` (первые ${MAX_PAGES})`; }
     for (let i = 0; i < ids.length; i += 10) {
@@ -494,11 +526,14 @@ export const bookMethods = {
     const used = books.reduce((s, b) => s + (b.size || 0), 0);
     const st = await this.settings();
     const lines = books.map((b) => `• <b>${esc(b.target?.name || '—')}</b> — ${b.pages.length} стр., ${sizeMB(b.size || 0)}`);
-    const text = `📚 <b>Книги на GitHub:</b> ${books.length} шт · ${sizeMB(used)} из 2 ГБ\n\n`
+    const ch = await this.s.get('bookChannel');
+    const text = `📚 <b>Книги на GitHub:</b> ${books.length} шт · ${sizeMB(used)} из 2 ГБ\n`
+      + `📦 Канал для страниц: ${ch ? `«${esc(ch.title)}»` : 'не подключён'}\n\n`
       + (lines.length ? lines.join('\n') : 'Пока пусто. Пришли PDF прямо в чат (до 20 МБ) или ссылку на Google Диск.')
       + '\n\nСтраницы: <code>рус стр 51</code>, <code>рус стр 51-53</code>\nПараграф: <code>инфа п18</code>\nЗадание: <code>рус п18 №5</code>, <code>рус стр 51 №3</code>, <code>рус №245</code>';
     const rows = books.map((b) => [btn(`📚 ${b.target?.name || b.name}`.slice(0, 40), `bo:${b.id}`)]);
     rows.push([btn(`📖 Страницы при «Начать»: ${st.bookPages === false ? 'выкл' : 'вкл'}`, 'bt')]);
+    rows.push([btn(ch ? '📦 Сменить канал' : '📦 Подключить канал', 'bch')]);
     rows.push([btn('◀ Настройки', 'sm:')]);
     return { text, markup: kb(rows) };
   },
@@ -554,6 +589,15 @@ export const bookMethods = {
         return 'Удалено';
       }
       case 'bn': await this.askIconNames(a, Number(b) || 0); return true;
+      case 'bch': await this.reply(`📦 ${CHANNEL_HELP}`); return true;
+      case 'bre': {
+        const job = await this.s.get(`bookfail:${a}`);
+        if (!job) return 'Уже нечего повторять';
+        await this.s.delete(`bookfail:${a}`);
+        await editText('🔄 Повторяю…');
+        await this.startBook({ src: job.src, fileId: job.fileId, url: job.url, name: job.name, size: job.size });
+        return true;
+      }
       case 'bo': {
         const book = await this.s.get(`book:${a}`);
         if (!book) return 'Книга не найдена';
