@@ -698,5 +698,36 @@ const ghBefore = server.gh.length;
 await bot.handleUpdate(cb(kbOf(c[0]).find((b) => b.callback_data.startsWith('bre:')).callback_data)); take();
 check('«Повторить» запускает обработку заново', server.gh.length === ghBefore + 1 && server.gh.at(-1).body.inputs.url.includes('drive.google.com'));
 
+// ===================== сестра =====================
+const sisCalls = [];
+bot.sister = () => ({
+  registerSister: async (id) => { sisCalls.push(['reg', id]); return true; },
+  sisterUpdate: async (u) => { sisCalls.push(['upd', u.message?.text]); },
+  sisterPanel: async () => '<p>оценки сестры</p>',
+});
+bot.env.EMAKTAB_LOGIN_SISTER = 'sis';
+const sisMsg = (t) => ({ message: { chat: { id: 77 }, from: { id: 77, first_name: 'Мадина' }, text: t } });
+await bot.handleUpdate(sisMsg('/start')); c = take();
+const sisBtn = c.find((x) => x.payload.chat_id === '42' || x.payload.chat_id === 42);
+check('Сестра пишет боту → тебе вопрос «Это сестра?»', /Мадина/.test(text(sisBtn)) && kbOf(sisBtn).some((b) => b.callback_data === 'sis:77') && c.some((x) => String(x.payload.chat_id) === '77'));
+await bot.handleUpdate(sisMsg('ещё раз')); c = take();
+check('…спрашивает один раз', c.length === 0);
+await bot.handleUpdate(cb('sis:77')); take();
+check('«Да» → её бот подключён', sisCalls.some(([k, id]) => k === 'reg' && id === '77') && (await storage.get('sisterId')) === '77');
+await bot.handleUpdate(sisMsg('сегодня')); take();
+check('Её сообщения уходят в её бота', sisCalls.some(([k, t]) => k === 'upd' && t === 'сегодня'));
+await bot.handleUpdate(msg('👤 Профиль')); c = take();
+check('В профиле — кнопка «👧 Сестра»', kbOf(c[0]).some((b) => b.callback_data === 'sisp'));
+await bot.handleUpdate(cb('sisp')); c = take();
+check('«Сестра» → её оценки', /Сестра/.test(text(c[0])) && /оценки сестры/.test(text(c[0])));
+// упрощённый бот: без книг
+const lite = new BotLogic({ storage: new MemStorage(), scheduler: () => {}, env: { ...bot.env, OWNER_ID: '77', LITE: '1' }, fetchImpl: bot.http });
+await lite.handleUpdate({ message: { chat: { id: 77 }, document: { file_id: 'X', file_name: 'a.pdf', mime_type: 'application/pdf', file_size: 10 } } }); c = take();
+check('Бот сестры: книги не принимает', /Книги в этом боте не подключены/.test(text(c[0])));
+await lite.handleUpdate({ message: { chat: { id: 77 }, text: '/settings' } }); c = take();
+check('Бот сестры: в настройках нет «Книги»', !kbOf(c[0]).some((b) => b.callback_data === 'sm:bk'));
+await lite.handleUpdate({ message: { chat: { id: 77 }, text: '/help' } }); c = take();
+check('Бот сестры: в помощи нет книг', !/Книги/.test(text(c[0])));
+
 console.log(fails ? `\n❌ Ошибок: ${fails}` : '\n✅ Все проверки прошли');
 process.exit(fails ? 1 : 0);

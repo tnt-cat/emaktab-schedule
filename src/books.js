@@ -161,6 +161,7 @@ export const bookMethods = {
 
   // ---------- загрузка ----------
   async onDocument(m) {
+    if (this.lite) return void await this.reply('📚 Книги в этом боте не подключены.');
     const d = m.document;
     const name = d.file_name || 'книга.pdf';
     if (!/pdf/i.test(d.mime_type || '') && !/\.pdf$/i.test(name)) return void await this.reply('📚 Книги принимаю в PDF.');
@@ -205,6 +206,7 @@ export const bookMethods = {
 
   // Обработка, которая не ответила больше 45 минут (GitHub её отменил или она застряла), — запускаем снова, до 2 раз
   async recoverBookJobs() {
+    if (this.lite) return;
     const channel = await this.s.get('bookChannel');
     if (!channel || !this.env.GH_TOKEN) return;
     for (const [key, job] of await this.s.list({ prefix: 'bookjob:' })) {
@@ -347,6 +349,7 @@ export const bookMethods = {
   },
 
   async onBookQuery(text) {
+    if (this.lite) return false;
     const q = this.parseBookQuery(text);
     if (!q) return false;
     const books = await this.books();
@@ -633,6 +636,7 @@ export const bookMethods = {
 
   // Страницы/задания по ссылкам в тексте задания (стр 51, п18, №5) из книги цели
   async sendPagesForText(type, id, text) {
+    if (this.lite) return 'nobook';
     const st = await this.settings();
     if (st.bookPages === false) return 'off';
     const book = this.bookFor(await this.books(), type, id);

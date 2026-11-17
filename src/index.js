@@ -8,12 +8,45 @@ async function webhookSecret(env, kind = 'webhook') {
   return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 48);
 }
 
-// Всё состояние бота живёт в одном Durable Object.
+// Состояние бота живёт в Durable Object: «main» — твой бот, «sister» — бот сестры
+// (свой аккаунт eMaktab, свои cookies, своё расписание сводки).
 export class Bot extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.logic = new BotLogic({ storage: ctx.storage, env, scheduler: (t) => ctx.storage.setAlarm(t) });
+    this.c = ctx;
+    this.e = env;
+    this.profile = null;
+    this.build();
+    ctx.blockConcurrencyWhile(async () => {
+      this.profile = (await ctx.storage.get('profile')) || null;
+      this.build();
+    });
   }
+
+  build() {
+    const p = this.profile;
+    const env = p ? {
+      ...this.e, OWNER_ID: p.ownerId, LITE: '1',
+      EMAKTAB_LOGIN: this.e.EMAKTAB_LOGIN_SISTER, EMAKTAB_PASSWORD: this.e.EMAKTAB_PASSWORD_SISTER,
+    } : this.e;
+    this.logic = new BotLogic({
+      storage: this.c.storage, env, scheduler: (t) => this.c.storage.setAlarm(t),
+      sister: p ? null : () => sisterStub(this.e),
+    });
+  }
+
+  // ---- бот сестры ----
+  async registerSister(ownerId) {
+    this.profile = { ownerId: String(ownerId) };
+    await this.c.storage.put('profile', this.profile);
+    this.build();
+    return this.logic.sisterWelcome();
+  }
+  sisterUpdate(u) { return this.profile ? this.logic.handleUpdate(u) : null; }
+  sisterCron() { return this.profile ? this.logic.cron() : null; }
+  sisterGradesCron() { return this.profile ? this.logic.gradesCron() : null; }
+  sisterPanel() { return this.profile ? this.logic.profileScreen() : 'Бот сестры ещё не подключён.'; }
+
   alarm() { return this.logic.onAlarm(); }
   update(u) { return this.logic.handleUpdate(u); }
   cron() { return this.logic.cron(); }
@@ -23,6 +56,7 @@ export class Bot extends DurableObject {
 }
 
 const stub = (env) => env.BOT.get(env.BOT.idFromName('main'));
+const sisterStub = (env) => env.BOT.get(env.BOT.idFromName('sister'));
 
 export default {
   async fetch(request, env) {
@@ -52,6 +86,13 @@ export default {
 
   async scheduled(event, env, ctx) {
     const s = stub(env);
-    ctx.waitUntil(event.cron.startsWith('*/') ? s.gradesCron() : s.cron());
+    const grades = event.cron.startsWith('*/');
+    ctx.waitUntil(grades ? s.gradesCron() : s.cron());
+    if (env.EMAKTAB_LOGIN_SISTER) {
+      const sis = sisterStub(env);
+      // оценки сестры — раз в час, расписание — как у тебя
+      if (!grades) ctx.waitUntil(sis.sisterCron());
+      else if (new Date(event.scheduledTime).getUTCMinutes() === 0) ctx.waitUntil(sis.sisterGradesCron());
+    }
   },
 };

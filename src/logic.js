@@ -55,10 +55,12 @@ const btn = (text, data) => ({ text, callback_data: data });
 export class AuthBlocked extends Error {}
 
 export class BotLogic {
-  constructor({ storage, env, fetchImpl, scheduler }) {
+  constructor({ storage, env, fetchImpl, scheduler, sister }) {
     this.s = storage;
     this.scheduler = scheduler;
     this.env = env;
+    this.lite = env.LITE === '1';      // упрощённый бот (сестра): без книг
+    this.sister = sister || null;      // доступ к боту сестры (только у основного)
     this.http = fetchImpl || ((...a) => fetch(...a));
     this.owner = String(env.OWNER_ID);
     this.tg = new Telegram(env.BOT_TOKEN, { api: env.TG_API, fetchImpl });
@@ -621,6 +623,21 @@ export class BotLogic {
     const chatId = String(u.message?.chat?.id ?? u.callback_query?.message?.chat?.id ?? '');
     if (!chatId) return;
     if (chatId !== this.owner) {
+      if (this.sister) {
+        const sid = await this.s.get('sisterId');
+        if (sid && chatId === String(sid)) return void await this.sister().sisterUpdate(u);
+        // новый человек и есть логин сестры — спрашиваем владельца
+        if (!sid && this.env.EMAKTAB_LOGIN_SISTER && u.message) {
+          if (await this.s.get(`sisAsked:${chatId}`)) return;
+          await this.s.put(`sisAsked:${chatId}`, 1);
+          const f = u.message.from || {};
+          const name = [f.first_name, f.last_name].filter(Boolean).join(' ') || f.username || 'без имени';
+          await this.tg.send(chatId, 'Привет! Подожди немного — брат должен подтвердить, что это ты 🙂');
+          await this.tg.send(this.owner, `👧 Боту написал(а) <b>${esc(name)}</b>${f.username ? ` (@${esc(f.username)})` : ''}. Это сестра?`,
+            { reply_markup: kb([[btn('✅ Да, это сестра', `sis:${chatId}`), btn('❌ Нет', 'sisno')]]) });
+          return;
+        }
+      }
       if (u.message) await this.tg.send(chatId, 'Это личный бот 🙂');
       return;
     }
@@ -729,8 +746,8 @@ export class BotLogic {
 
     const today = todayISO();
     const rich = (html, markup) => this.tg.sendRich(this.owner, html, markup ? { reply_markup: markup } : {});
-    if (cmd === '/start') return void await this.reply(`Привет! 👋\n\n${HELP}`, MAIN_KEYBOARD);
-    if (cmd === '/help') return void await this.reply(HELP, MAIN_KEYBOARD);
+    if (cmd === '/start') return void await this.reply(`Привет! 👋\n\n${this.help()}`, MAIN_KEYBOARD);
+    if (cmd === '/help') return void await this.reply(this.help(), MAIN_KEYBOARD);
     if (cmd === '/today' || text === BTN.today) return this.showDay(today);
     if (cmd === '/tomorrow' || text === BTN.tomorrow) return this.showDay(addDays(today, 1));
     if (cmd === '/week' || text === BTN.week) {
@@ -742,7 +759,9 @@ export class BotLogic {
       return void await rich(s.html, s.markup);
     }
     if (cmd === '/profile' || text === BTN.profile) {
-      return void await rich(await this.profileScreen(), kb([[btn('📝 Оценки', 'gl:'), btn('📅 Итог за год', 'gy')]]));
+      const prow = [[btn('📝 Оценки', 'gl:'), btn('📅 Итог за год', 'gy')]];
+      if (this.sister && await this.s.get('sisterId')) prow.push([btn('👧 Сестра', 'sisp')]);
+      return void await rich(await this.profileScreen(), kb(prow));
     }
     if (cmd === '/grades') {
       const s = await this.gradesList('');
@@ -797,7 +816,7 @@ export class BotLogic {
     if (await this.onBookQuery(text)) return;
     const iso = parseDateQuery(text, today);
     if (iso) return this.showDay(iso);
-    await this.reply(`Не понял 🤔\n\n${HELP}`, MAIN_KEYBOARD);
+    await this.reply(`Не понял 🤔\n\n${this.help()}`, MAIN_KEYBOARD);
   }
 
   async onCallback(q) {
@@ -920,6 +939,25 @@ export class BotLogic {
         await editText(s.text, s.markup);
         break;
       }
+      case 'sis': { // это сестра — подключаем её бота
+        if (!this.sister) break;
+        await this.s.put('sisterId', String(a));
+        await edit('👧 Подключаю бота сестры…');
+        try {
+          await this.sister().registerSister(String(a));
+          await edit('✅ Сестра подключена. Её оценки — в 👤 Профиль → 👧 Сестра.');
+        } catch (e) {
+          await edit(`⚠️ Не получилось: ${esc(String(e.message || e))}`);
+        }
+        break;
+      }
+      case 'sisno': await edit('Ок, игнорирую.'); break;
+      case 'sisp': {
+        if (!this.sister) break;
+        const html = await this.sister().sisterPanel().catch((e) => `⚠️ ${esc(String(e.message || e))}`);
+        await this.tg.sendRich(this.owner, `<h2>👧 Сестра</h2>${html}`);
+        break;
+      }
       default: {
         const r = (await this.onTaskCallback(kind, a, b, msgId)) || (await this.onGradeCallback(kind, a, b, msgId))
           || (await this.onBookCallback(kind, a, b, c, msgId));
@@ -930,6 +968,18 @@ export class BotLogic {
   }
 
   // ======================= первичная настройка =======================
+
+  help() {
+    return this.lite ? HELP.split('\n').filter((l) => !/Книги|книги/.test(l)).join('\n') : HELP;
+  }
+
+  // Бот сестры: первое сообщение после подтверждения
+  async sisterWelcome() {
+    await this.tg.send(this.owner, `Привет! 👋 Брат подключил тебе бота с твоим дневником.\n\n${this.help()}`, { reply_markup: MAIN_KEYBOARD });
+    try { await this.check({ notify: false }); } catch (e) { console.log('sister first check', e.stack || e); }
+    await this.scheduleDigest().catch(() => {});
+    return true;
+  }
 
   async setup(origin, secret) {
     await this.s.put('origin', origin);
