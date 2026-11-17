@@ -81,6 +81,12 @@ export class BotLogic {
   async _relogin({ force = false } = {}) {
     const auth = (await this.s.get('auth')) || { fails: 0 };
     if (!force && auth.pausedUntil && Date.now() < auth.pausedUntil) throw new AuthBlocked();
+    // сначала без пароля — вдруг сайт ещё помнит бота
+    if (await this.em.softLogin().catch(() => false)) {
+      await this.s.put('auth', { fails: 0, lastOk: Date.now(), logins: auth.logins, soft: (auth.soft || 0) + 1 });
+      if (auth.notified) await this.tg.send(this.owner, '✅ Снова получилось войти в eMaktab.');
+      return { recovered: !!auth.notified };
+    }
     let r = await this.em.doLogin();
     // «не тот пароль» бывает случайным сбоем сайта — пробуем ещё раз через пару секунд
     if (!r.ok && r.reason === 'wrong') {
@@ -100,11 +106,21 @@ export class BotLogic {
       reason: r.reason, detail: r.detail || null, failedAt: Date.now(), logins: { day, n: logins },
     });
     // капча: присылаем картинку, цифры вводишь ты — и бот входит
-    if (r.reason === 'captcha' && r.captcha && await this.askCaptcha(r.captcha)) throw new AuthBlocked();
+    let capErr = '';
+    if (r.reason === 'captcha') {
+      if (!r.captcha) capErr = 'на странице не нашёл картинку капчи';
+      else {
+        const res = await this.askCaptcha(r.captcha);
+        if (res === true) throw new AuthBlocked();
+        capErr = res;
+      }
+      await this.s.put('auth', { ...(await this.s.get('auth')), capErr });
+    }
     if (!auth.notified || force) {
       const why = r.reason === 'captcha' ? 'eMaktab просит капчу.'
         : r.reason === 'wrong' ? 'Сайт не пустил с логином и паролем (2 попытки).' : 'Не нашёл форму входа.';
-      const site = r.detail?.text ? `\nСайт пишет: «${r.detail.text}»` : '';
+      const site = (r.detail?.text ? `\nСайт пишет: «${r.detail.text}»` : '')
+        + (capErr ? `\nКартинку капчи прислать не смог: ${capErr}.` : '');
       await this.tg.send(this.owner,
         `⚠️ Не могу войти в eMaktab. ${why}${site}\n\nСам попробую снова через ${pause === HOUR ? 'час' : '6 часов'}. `
         + 'Или нажми /retry. Пока показываю сохранённые данные.');
@@ -112,14 +128,19 @@ export class BotLogic {
     throw new AuthBlocked();
   }
 
+  // Присылает картинку капчи. true — прислал, иначе текст ошибки.
   async askCaptcha(captcha, note = '') {
-    const img = await this.em.captchaImage(captcha.image).catch(() => null);
-    if (!img) return false;
+    let img;
+    try {
+      img = await this.em.captchaImage(captcha.image);
+    } catch (e) {
+      return e.message;
+    }
     await this.s.put('captcha', { form: captcha.form, at: Date.now() });
     const r = await this.tg.sendPhotoBytes(this.owner, img,
       `${note}🔐 eMaktab просит капчу. Напиши цифры с картинки — и я войду.`,
       { reply_markup: kb([[btn('🔄 Другая картинка', 'cap')]]) });
-    return !!r.ok;
+    return r.ok ? true : `Telegram: ${r.description || 'ошибка'}`;
   }
 
   // Ответ на капчу
@@ -137,7 +158,7 @@ export class BotLogic {
       return true;
     }
     await this.s.delete('captcha');
-    if (r.captcha && await this.askCaptcha(r.captcha, r.reason === 'captcha' ? '❌ Не те цифры, вот новая картинка.\n' : '')) return true;
+    if (r.captcha && (await this.askCaptcha(r.captcha, r.reason === 'captcha' ? '❌ Не те цифры, вот новая картинка.\n' : '')) === true) return true;
     await this.reply(`⚠️ Не получилось войти${r.detail?.text ? `: «${esc(r.detail.text)}»` : ''}. Нажми /retry.`);
     return true;
   }
@@ -146,7 +167,8 @@ export class BotLogic {
     await this.s.delete('captcha');
     const r = await this.em.doLogin();
     if (r.ok) return void await this.reply('✅ Капча не понадобилась — вошёл в eMaktab.');
-    if (!(r.captcha && await this.askCaptcha(r.captcha))) await this.reply('Не получилось взять новую картинку. Нажми /retry.');
+    const res = r.captcha ? await this.askCaptcha(r.captcha) : 'нет капчи на странице';
+    if (res !== true) await this.reply(`Не получилось взять новую картинку (${esc(res)}). Нажми /retry.`);
   }
 
   async withSession(fn) {
@@ -722,12 +744,13 @@ export class BotLogic {
         `Проверка eMaktab: ${(await this.s.get('lastCheck')) || '—'}`,
         `Вход в eMaktab: ${auth.pausedUntil && Date.now() < auth.pausedUntil ? `⚠️ пауза до ${fmt(auth.pausedUntil)}` : 'ок'}`,
         `Последний удачный вход: ${fmt(auth.lastOk)}`,
-        `Входов сегодня: ${auth.logins?.day === todayISO() ? auth.logins.n : 0}`,
+        `Входов с паролем сегодня: ${auth.logins?.day === todayISO() ? auth.logins.n : 0}, без пароля всего: ${auth.soft || 0}`,
       ];
       if (auth.failedAt) {
         const d = auth.detail || {};
         lines.push(`Последняя ошибка: ${fmt(auth.failedAt)} — ${auth.reason}`
-          + `${d.status ? ` (код ${d.status}, ${esc(d.path || '')})` : ''}${d.text ? `\nСайт: «${esc(d.text)}»` : ''}`);
+          + `${d.status ? ` (код ${d.status}, ${esc(d.path || '')})` : ''}${d.text ? `\nСайт: «${esc(d.text)}»` : ''}`
+          + `${auth.capErr ? `\nКапча: ${esc(auth.capErr)}` : ''}`);
       }
       return void await this.reply(lines.join('\n'));
     }

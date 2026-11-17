@@ -171,6 +171,20 @@ export class Emaktab {
     return { ok: true, reason: null };
   }
 
+  // Вход без пароля: открываем сайт с сохранёнными cookies. Если сайт помнит нас
+  // (как кнопка «продолжить» в браузере) — он сам перекинет обратно уже с новой сессией.
+  async softLogin() {
+    await this.loadJar();
+    if (!this.jar.length) return false;
+    const { res, url } = await this.request(`${this.site}/marks`);
+    const html = await res.text().catch(() => '');
+    if (res.status === 200 && !this.isLoginUrl(url) && html.includes('"context":{')) {
+      await this.saveJar();
+      return true;
+    }
+    return false;
+  }
+
   async doLogin() {
     await this.clearJar();
     const { res } = await this.request(this.loginUrl);
@@ -187,8 +201,10 @@ export class Emaktab {
   // Картинка капчи (с теми же cookies, что и форма).
   async captchaImage(url) {
     const { res } = await this.request(url);
-    if (res.status !== 200) return null;
-    return new Uint8Array(await res.arrayBuffer());
+    if (res.status !== 200) throw new Error(`картинка капчи: код ${res.status}`);
+    const b = new Uint8Array(await res.arrayBuffer());
+    if (!b.length) throw new Error('картинка капчи пустая');
+    return b;
   }
 
   // JSON из внутреннего API. Без входа — бросает NeedLogin.

@@ -50,6 +50,11 @@ http.createServer((req, res) => {
       const capHtml = () => loginHtml.replaceAll('https://login.emaktab.uz/captcha', 'http://127.0.0.1:8777/captcha').replace('name="exceededAttempts" type="hidden" value="False"', 'name="exceededAttempts" type="hidden" value="True"')
         .replace(/captcha\/true\/[0-9a-f-]+/g, `captcha/true/cap${++server.capN}`).replace(/(name="Captcha.Id" class="captcha__value" type="hidden" value=")[^"]*/, `$1cap${server.capN}`);
       if (url.pathname.startsWith('/captcha/')) return send(200, 'PNGDATA', 'image/png');
+      if (req.method === 'GET' && !url.pathname.startsWith('/captcha') && server.remember && cookies(req).Remember === 'yes') {
+        const sid = `s${Math.random()}`;
+        server.sessions.add(sid);
+        return send(302, '', 'text/html', { Location: 'http://localhost:8777/marks', 'Set-Cookie': [`Auth=${sid}; Domain=localhost; Path=/`] });
+      }
       if (req.method === 'GET') return send(200, server.captcha ? capHtml() : loginHtml);
       const form = new URLSearchParams(body);
       if (server.captcha) {
@@ -62,7 +67,7 @@ http.createServer((req, res) => {
       server.sessions.add(sid);
       return send(302, '', 'text/html', {
         Location: 'http://localhost:8777/',
-        'Set-Cookie': [`Auth=${sid}; Domain=localhost; Path=/; HttpOnly`, 'tmp=1; Path=/; Max-Age=0'],
+        'Set-Cookie': [`Auth=${sid}; Domain=localhost; Path=/; HttpOnly`, 'tmp=1; Path=/; Max-Age=0', 'Remember=yes; Path=/; Max-Age=999999'],
       });
     }
     // ---- emaktab ----
@@ -274,7 +279,7 @@ const logins = server.logins;
 await bot.handleUpdate(msg('сегодня')); c = take();
 check('пауза после неудачи: не долбим сайт', server.logins === logins && !c.some((x) => /Не могу войти/.test(text(x))));
 await bot.handleUpdate(msg('/status')); c = take();
-check('/status: видно ошибку входа', /Последняя ошибка: .* — wrong/.test(text(c[0])) && /Входов сегодня/.test(text(c[0])));
+check('/status: видно ошибку входа', /Последняя ошибка: .* — wrong/.test(text(c[0])) && /Входов с паролем сегодня/.test(text(c[0])));
 
 server.password = 'secret';
 await bot.handleUpdate(msg('/retry')); c = take(); show(c);
@@ -292,6 +297,15 @@ await bot.handleUpdate(msg('48 21')); c = take();
 check('капча: верные цифры — вошёл', server.logins === lc + 1 && c.some((x) => /Вошёл в eMaktab/.test(text(x))) && !(await storage.get('auth')).pausedUntil);
 await bot.handleUpdate(msg('сегодня')); c = take();
 check('после капчи всё работает', /Понедельник|Вторник/.test(text(c[0])) && !c.some((x) => /Не могу войти/.test(text(x))));
+
+// сайт помнит бота — вход без пароля
+server.remember = true;
+server.sessions.clear();
+await storage.put('week:2026-11-16', { ...(await storage.get('week:2026-11-16')), at: 0 });
+const ls = server.logins;
+await bot.handleUpdate(msg('сегодня')); c = take();
+check('вход без пароля, если сайт помнит', server.logins === ls && (await storage.get('auth')).soft >= 1 && /Понедельник|Вторник/.test(text(c[0])));
+server.remember = false;
 
 // две проверки в одну минуту при истёкшей сессии — один вход, а не два
 server.sessions.clear();
