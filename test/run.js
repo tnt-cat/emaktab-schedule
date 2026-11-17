@@ -593,6 +593,13 @@ const rep = kbOf(c[0]).find((b) => b.callback_data.startsWith('br:'));
 check('Вторая книга по русскому: спрашивает (заменить / для допов)', !!rep);
 await bot.handleUpdate(cb(rep.callback_data)); take();
 check('Замена: старая удалена (и с GitHub)', !(await storage.get(`book:${bid}`)) && server.gh.some((g) => g.method === 'DELETE' && g.path.endsWith('/releases/assets/7')));
+const bk = [...(await storage.list({ prefix: 'book:' })).values()][0];
+server.gh.length = 0;
+await bot.handleUpdate(cb(`brp:${bk.id}`)); take();
+check('«Обработать заново»: запуск из релиза с тем же id', server.gh[0]?.body.inputs.release === '1' && server.gh[0].body.inputs.id === bk.id);
+await bot.bookDone({ id: bk.id, ok: true, name: bk.name, size: bk.size, asset: 11, pages: ['R1', 'R2', 'R3'], offset: 0, paras: { 7: [1, 3] } }); c = take();
+const rb = await storage.get(`book:${bk.id}`);
+check('…книга обновилась, привязка осталась', /Обработал заново/.test(text(c[0])) && rb.pages[0] === 'R1' && rb.paras[7] && rb.target?.type === 's');
 await bot.handleUpdate(cb('sm:bk')); c = take();
 check('Настройки → Книги: сколько занято из 2 ГБ', /1 шт · 4,0 МБ из 2 ГБ/.test(text(c[0])) && /рус п18 №5/.test(text(c[0])));
 // задания: вырезанные картинки по номеру
@@ -634,6 +641,8 @@ await bot.handleUpdate(msg('рус стр 3 №1')); c = take();
 check('«рус стр 3 №1» в книге со значками → первое на странице', c[0]?.payload.photo === 'I1');
 await bot.handleUpdate(msg('рус №1')); c = take();
 check('«рус №1» без страницы в книге со значками → просит страницу', /без номеров/.test(text(c[0])));
+await bot.handleUpdate(msg('рус №5')); c = take();
+check('«рус №5» в книге без такого задания → тема/параграф 5 (как пишут в дневнике)', c[0]?.method === 'sendMediaGroup' && /урок 5/.test(c[0].payload.media[0].caption));
 await bot.handleUpdate(msg('рус урок 5')); c = take();
 check('«рус урок 5» → страницы урока', c[0]?.method === 'sendMediaGroup' && /урок 5/.test(c[0].payload.media[0].caption));
 

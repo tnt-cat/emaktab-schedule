@@ -10,6 +10,7 @@ on:
       name: { description: "название файла", required: false, default: "" }
       callback: { description: "адрес бота", required: true }
       chat: { description: "канал для страниц", required: false, default: "" }
+      release: { description: "1 — взять PDF из релиза (повторная обработка)", required: false, default: "" }
 
 permissions:
   contents: write
@@ -43,6 +44,7 @@ jobs:
           BOOK_NAME: ${{ inputs.name }}
           BOOK_CALLBACK: ${{ inputs.callback }}
           BOOK_CHAT: ${{ inputs.chat }}
+          BOOK_RELEASE: ${{ inputs.release }}
         run: |
           export OWNER_ID=$(grep -oP 'OWNER_ID = "\K[0-9]+' wrangler.toml)
           python tools/book.py

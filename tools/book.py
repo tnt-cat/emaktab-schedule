@@ -48,7 +48,9 @@ def download():
     os.makedirs(WORK, exist_ok=True)
     path = os.path.join(WORK, "book.pdf")
     name = NAME
-    if FILE_ID:
+    if os.environ.get("BOOK_RELEASE"):
+        subprocess.run(["gh", "release", "download", "books", "-R", REPO, "-p", f"{BOOK_ID}.pdf", "-O", path, "--clobber"], check=True)
+    elif FILE_ID:
         info = requests.get(f"{TG}/getFile", params={"file_id": FILE_ID}, timeout=60).json()
         if not info.get("ok"):
             raise RuntimeError(f"Telegram не отдал файл: {info.get('description')}")
@@ -92,6 +94,12 @@ def download():
 
 # ---------- 2. релиз ----------
 def to_release(path):
+    if os.environ.get("BOOK_RELEASE"):  # книга уже лежит в релизе
+        asset = os.path.join(WORK, f"{BOOK_ID}.pdf")
+        os.replace(path, asset)
+        out = subprocess.run(["gh", "api", f"repos/{REPO}/releases/tags/books", "--jq",
+                              f'.assets[] | select(.name=="{BOOK_ID}.pdf") | .id'], capture_output=True, text=True, check=True)
+        return asset, int(out.stdout.strip() or 0)
     if subprocess.run(["gh", "release", "view", "books", "-R", REPO], capture_output=True).returncode != 0:
         subprocess.run(["gh", "release", "create", "books", "-R", REPO, "--title", "Книги", "--notes", "PDF книг для бота"], check=True)
     asset = os.path.join(WORK, f"{BOOK_ID}.pdf")
@@ -176,7 +184,9 @@ PARA = [
     re.compile(r"(?<!\d)(\d{1,3})\s*[-–]?\s*§"),
     re.compile(r"(?i)\bпараграф\s*(\d{1,3})(?!\d)"),
     re.compile(r"(?i)(?<!\d)(\d{1,3})\s*-\s*mavzu"),
+    re.compile(r"(?i)^(?:тема|mavzu|урок|dars)\s*№?\s*(\d{1,3})(?!\d)"),
 ]
+HEAD_WORD = re.compile(r"(?i)^(?:тема|mavzu|урок|dars)$")  # «ТЕМА» в кружке, а номер строкой ниже
 
 
 def edge_numbers(img):
@@ -227,16 +237,25 @@ def analyse(pdf, pages):
     occ = {}
     for i in range(1, n + 1):
         found = {}
-        for x0, y0, x1, y1, text in lines[i]:
+        ls = lines[i]
+        for j, (x0, y0, x1, y1, text) in enumerate(ls):
+            t = text.strip()
             for rx in PARA:
-                for m in rx.finditer(text):
+                for m in rx.finditer(t):
                     k = int(m.group(1))
                     if 0 < k < 400:
                         found.setdefault(k, y0)
+            if HEAD_WORD.match(t):
+                # номер — ближайшая строка из одного числа чуть ниже
+                near = [l for l in ls if 0 <= l[1] - y1 < 0.06 and abs((l[0] + l[2]) / 2 - (x0 + x1) / 2) < 0.08 and re.fullmatch(r"\d{1,3}", l[4].strip())]
+                if near:
+                    found.setdefault(int(near[0][4].strip()), y0)
         if len(found) >= 3:
             continue
         for k, rel in found.items():
-            occ.setdefault(k, []).append((i, rel))
+            # есть ли над заголовком текст (конец прошлой темы) или страница начинается с него
+            above = any(0.08 < l[3] <= rel + 0.002 and len(l[4].strip()) > 15 for l in ls)
+            occ.setdefault(k, []).append((i, 1.0 if above else 0.0))
     starts, clean, last = {}, [], 0
     for k in sorted(occ):
         hit = next((o for o in occ[k] if o[0] >= last), None)
@@ -249,7 +268,7 @@ def analyse(pdf, pages):
         a = starts[k][0]
         if j + 1 < len(clean):
             nb, rel = starts[clean[j + 1]]
-            b = nb if rel > 0.25 else max(a, nb - 1)
+            b = nb if rel > 0.5 else max(a, nb - 1)  # над следующим заголовком есть текст — его страница тоже наша
         else:
             b = min(n, a + 9)
         paras[str(k)] = [a, max(a, min(b, a + 39))]

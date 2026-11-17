@@ -234,6 +234,20 @@ export const bookMethods = {
         kb([[btn('🔄 Повторить', `bre:${data.id}`)]]));
       return { ok: true };
     }
+    if (job.reprocess) {
+      const old = await this.s.get(`book:${data.id}`);
+      if (old) {
+        const icons = (data.icons || []).map((ic, i) => ({ ...ic, names: old.icons?.[i]?.names || [] }));
+        const upd = {
+          ...old, pages: data.pages, offset: data.offset || 0, paras: data.paras || {}, tasks: data.tasks || {}, asset: data.asset || old.asset,
+          taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons, failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0,
+        };
+        await this.s.put(`book:${data.id}`, upd);
+        await this.reply(`🔄 Обработал заново.\n\n${this.bookReadyText(upd)}`);
+        if (icons.length && !icons.some((ic) => ic.names.length)) await this.askIconNames(data.id, 0);
+        return { ok: true };
+      }
+    }
     const books = await this.books();
     const used = books.reduce((s, b) => s + (b.size || 0), 0);
     if (used + data.size > BOOKS_LIMIT) {
@@ -345,6 +359,11 @@ export const bookMethods = {
     const name = book.target?.name || book.name;
     if (q.icon) return this.sendIconTasks(book, q);
     if (!q.task) return this.sendBookPart(book, q);
+    // «№18» без страницы: если такого задания в книге нет, а тема/параграф 18 есть — это он (так пишут в дневнике)
+    if (!q.para && !q.from && !q.taskTo && /^\d+$/.test(String(q.task)) && book.paras?.[q.task]) {
+      const hasTask = Object.values(book.tasks || {}).some((l) => l.some(([n]) => String(n) === String(q.task)));
+      if (!hasTask || book.taskKind === 'icons') return this.sendBookPart(book, { para: Number(q.task) });
+    }
     if (book.taskKind === 'icons' && !q.para && !q.from) {
       await this.reply(`📚 В книге «${esc(name)}» задания без номеров. Укажи страницу: <code>стр 51 №3</code> (третье на странице)`
         + `${book.icons?.some((i) => i.names?.length) ? ` или значок: <code>стр 51 ${esc(book.icons.find((i) => i.names?.length).names[0])}</code>` : ''}.`);
@@ -552,6 +571,7 @@ export const bookMethods = {
       + `Размер: ${sizeMB(b.size || 0)}${b.offset ? `\nСдвиг номеров страниц: ${b.offset}` : ''}\n\nЧтобы заменить — просто пришли новый PDF.`;
     const rows = [];
     if (b.icons?.length) rows.push([btn('🏷 Названия значков', `bn:${b.id}:0`)]);
+    rows.push([btn('🔄 Обработать заново', `brp:${b.id}`)]);
     rows.push([btn('🗑 Удалить', `bx:${b.id}`), btn('◀ Книги', 'sm:bk')]);
     return { text: text + (b.icons?.length ? `\nЗначки: ${b.icons.map((ic) => ic.names?.[0] || '—').map(esc).join(', ')}` : ''), markup: kb(rows) };
   },
@@ -596,6 +616,17 @@ export const bookMethods = {
       }
       case 'bn': await this.askIconNames(a, Number(b) || 0); return true;
       case 'bch': await this.reply(`📦 ${CHANNEL_HELP}`); return true;
+      case 'brp': { // обработать заново (PDF уже в релизе)
+        const book = await this.s.get(`book:${a}`);
+        if (!book) return 'Книга не найдена';
+        const channel = await this.s.get('bookChannel');
+        if (!channel) { await this.reply(`📦 Сначала подключи канал.\n\n${CHANNEL_HELP}`); return true; }
+        await this.s.put(`bookjob:${a}`, { id: a, src: 'release', name: book.name, size: book.size, reprocess: true, at: Date.now() });
+        const r = await this.ghDispatch('books.yml', { id: a, name: book.name, callback: (await this.s.get('origin')) || '', chat: String(channel.id), release: '1' });
+        await editText(r.ok ? `🔄 Обрабатываю «${esc(book.name)}» заново — 2–5 минут. Старая версия работает, пока не будет готова новая.`
+          : `⚠️ Не смог запустить: ${esc(r.error)}`);
+        return true;
+      }
       case 'bre': {
         const job = await this.s.get(`bookfail:${a}`);
         if (!job) return 'Уже нечего повторять';
