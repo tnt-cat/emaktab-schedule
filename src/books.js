@@ -245,6 +245,7 @@ export const bookMethods = {
       id: data.id, name: data.name || job.name || 'Книга', size: data.size, pages: data.pages,
       offset: data.offset || 0, paras: data.paras || {}, tasks: data.tasks || {}, asset: data.asset || null, at: Date.now(), target: null,
       taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons: data.icons || [],
+      failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0,
     };
     const targets = await this.bookTargets();
     const t = this.guessTarget(targets, book.name);
@@ -268,7 +269,9 @@ export const bookMethods = {
     const pw = b.paraKind === 'toc' ? 'уроков (по оглавлению)' : 'параграфов';
     return `✅ Книга готова: <b>${esc(b.name)}</b> → ${esc(b.target?.name || '—')}\n`
       + `${b.pages.length} стр.${paras ? `, ${pw}: ${paras}` : ', параграфы не нашёл'}${tasks ? `, заданий: ${tasks}${b.taskKind === 'icons' ? ' (по значкам)' : ''}` : ''}`
-      + `${b.offset ? `\nНомера страниц беру как в книге (в PDF сдвиг на ${b.offset}).` : ''}\n\n`
+      + `${b.offset ? `\nНомера страниц беру как в книге (в PDF сдвиг на ${b.offset}).` : ''}`
+      + `${b.failedPages?.length ? `\n⚠️ Telegram не принял страницы: ${b.failedPages.slice(0, 20).join(', ')}${b.failedPages.length > 20 ? '…' : ''} — их бот прислать не сможет.` : ''}`
+      + `${b.failedTasks ? `\n⚠️ Не загрузились вырезанные задания: ${b.failedTasks} шт. — по ним бот пришлёт всю страницу.` : ''}\n\n`
       + `Попробуй: <code>${esc(ex)} стр ${Math.min(10, b.pages.length)}</code>${paras ? ` или <code>${esc(ex)} п${Object.keys(b.paras)[0]}</code>` : ''}`
       + `${tasks ? (b.taskKind === 'icons' ? ` или задание: <code>${esc(ex)} стр ${Object.keys(b.tasks)[0] - (b.offset || 0)} №1</code> (первое на странице)`
         : ` или задание: <code>${esc(ex)} №${Object.values(b.tasks)[0][0][0]}</code>`) : ''}`;
@@ -479,7 +482,10 @@ export const bookMethods = {
         : `📚 В книге «${esc(name)}» нет такой страницы (всего ${book.pages.length - (book.offset || 0)}).`);
       return false;
     }
+    const missing = book.pages.slice(r.from - 1, r.to).map((fid, k) => (fid ? null : r.from + k - (book.offset || 0))).filter((x) => x !== null);
+    if (missing.length) await this.reply(`⚠️ Страниц ${missing.join(', ')} нет — Telegram не принял их при загрузке книги.`);
     let ids = book.pages.slice(r.from - 1, r.to).filter(Boolean);
+    if (!ids.length) return false;
     let note = '';
     if (ids.length > MAX_PAGES) { ids = ids.slice(0, MAX_PAGES); note = ` (первые ${MAX_PAGES})`; }
     for (let i = 0; i < ids.length; i += 10) {

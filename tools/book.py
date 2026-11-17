@@ -548,9 +548,12 @@ def main():
         numbered, kind = icons, "icons"  # задания отмечены значками, а не номерами
     crops = crop_tasks(pages, lines, numbered)
     ids = upload(pages)
+    failed_pages = [i + 1 - offset for i, fid in enumerate(ids) if fid is None]
+    failed_tasks = 0
     tasks = {}
     if crops:
         tids = upload([c[2] for c in crops])
+        failed_tasks = sum(1 for fid in tids if fid is None)
         for (i, num, _, typ), fid in zip(crops, tids):
             if fid is None:
                 continue
@@ -570,7 +573,8 @@ def main():
                 continue
             icon_list.append({"fid": fid, "count": cnt, "names": []})
     report({"id": BOOK_ID, "ok": True, "name": name, "size": size, "asset": asset, "pages": ids,
-            "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind})
+            "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind,
+            "failedPages": failed_pages, "failedTasks": failed_tasks})
 
 
 if __name__ == "__main__":

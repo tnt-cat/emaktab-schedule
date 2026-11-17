@@ -558,9 +558,14 @@ const disp = server.gh.find((g) => g.path.endsWith('/actions/workflows/books.yml
 check('Книга: запуск обработки на GitHub + предупреждение', !!disp && disp.body.inputs.file_id === 'DOC1' && /2–5 минут/.test(text(c[0])) && /канал «Книги»/.test(text(c[0])));
 const bid = disp.body.inputs.id;
 const pages = Array.from({ length: 20 }, (_, i) => `P${i + 1}`);
-await bot.bookDone({ id: bid, ok: true, name: 'Русский язык 10 класс.pdf', size: 5 * 1024 * 1024, asset: 7, pages, offset: 2, paras: { 5: [4, 6] } });
+await bot.bookDone({ id: bid, ok: true, name: 'Русский язык 10 класс.pdf', size: 5 * 1024 * 1024, asset: 7, pages, offset: 2, paras: { 5: [4, 6] }, failedPages: [88], failedTasks: 2 });
 c = take();
+check('Книга готова: пишет, какие страницы не прошли', /не принял страницы: 88/.test(text(c[0])) && /заданий: 2 шт|задания: 2 шт/.test(text(c[0])));
 check('Книга готова и сама привязана к русскому', /Книга готова/.test(text(c[0])) && /Рус/.test(text(c[0])) && (await storage.get(`book:${bid}`)).target?.type === 's');
+await storage.put(`book:${bid}`, { ...(await storage.get(`book:${bid}`)), pages: pages.map((x, i) => (i === 7 ? null : x)) });
+await bot.handleUpdate(msg('рус стр 5-7')); c = take();
+check('Непринятая страница: бот говорит, что её нет, остальные присылает', /Страниц 6 нет/.test(text(c[0])) && c[1]?.payload.media.map((m) => m.media).join() === 'P7,P9');
+await storage.put(`book:${bid}`, { ...(await storage.get(`book:${bid}`)), pages });
 await bot.handleUpdate(msg('рус стр 3')); c = take();
 check('«рус стр 3» → страница с учётом сдвига', c[0]?.method === 'sendPhoto' && c[0].payload.photo === 'P5');
 await bot.handleUpdate(msg('Рус стр 3-5')); c = take();
