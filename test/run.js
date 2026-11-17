@@ -15,7 +15,7 @@ const diary = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/diary_long.json
 const quarter1 = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/quarter_1.json'), 'utf8'));
 const quarter2 = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/quarter_2.json'), 'utf8'));
 
-const server = { sessions: new Set(), password: 'secret', calls: [], msgId: 100, mutate: null, logins: 0, captcha: false, capN: 0 };
+const server = { sessions: new Set(), password: 'secret', calls: [], msgId: 100, mutate: null, logins: 0, captcha: false, capN: 0, capIds: new Set() };
 
 function cookies(req) {
   return Object.fromEntries((req.headers.cookie || '').split(/;\s*/).filter(Boolean).map((c) => c.split('=')));
@@ -47,9 +47,10 @@ http.createServer((req, res) => {
     }
     // ---- login.emaktab ----
     if (host === '127.0.0.1') {
-      const capHtml = () => loginHtml.replaceAll('https://login.emaktab.uz/captcha', 'http://127.0.0.1:8777/captcha').replace('name="exceededAttempts" type="hidden" value="False"', 'name="exceededAttempts" type="hidden" value="True"')
-        .replace(/captcha\/true\/[0-9a-f-]+/g, `captcha/true/cap${++server.capN}`).replace(/(name="Captcha.Id" class="captcha__value" type="hidden" value=")[^"]*/, `$1cap${server.capN}`);
-      if (url.pathname.startsWith('/captcha/')) return send(200, 'PNGDATA', 'image/png');
+      const capHtml = () => loginHtml.replaceAll('https://login.emaktab.uz/captcha', 'http://127.0.0.1:8777/captcha').replaceAll('https\\x3a\\x2f\\x2flogin.emaktab.uz', 'http\\x3a\\x2f\\x2f127.0.0.1\\x3a8777').replace('name="exceededAttempts" type="hidden" value="False"', 'name="exceededAttempts" type="hidden" value="True"')
+        // как отдаёт сервер: картинки нет, id пустой — их задаёт скрипт страницы
+        .replace(/<img[^>]*class="captcha__image"[^>]*>/g, '').replace(/(name="Captcha.Id" class="captcha__value" type="hidden" value=")[^"]*/, '$1');
+      if (url.pathname.startsWith('/captcha/')) { server.capIds.add(url.pathname.split('/').pop()); return send(200, 'PNGDATA', 'image/png'); }
       if (req.method === 'GET' && !url.pathname.startsWith('/captcha') && server.remember && cookies(req).Remember === 'yes') {
         const sid = `s${Math.random()}`;
         server.sessions.add(sid);
@@ -58,7 +59,7 @@ http.createServer((req, res) => {
       if (req.method === 'GET') return send(200, server.captcha ? capHtml() : loginHtml);
       const form = new URLSearchParams(body);
       if (server.captcha) {
-        if (form.get('Captcha.Input') !== '4821' || form.get('Captcha.Id') !== `cap${server.capN}`) return send(200, capHtml());
+        if (form.get('Captcha.Input') !== '4821' || !server.capIds.has(form.get('Captcha.Id'))) return send(200, capHtml());
         server.captcha = false;
       }
       if (form.get('password') !== server.password || !form.has('FingerprintId')) return send(200, loginHtml);

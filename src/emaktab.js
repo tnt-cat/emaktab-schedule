@@ -139,12 +139,21 @@ export class Emaktab {
   }
 
   // Капча со страницы: id и адрес картинки (картинку отдаём человеку, он вводит цифры).
+  // Сервер отдаёт страницу без картинки: id капчи придумывает скрипт на странице
+  // (адрес = imagePart + id). Делаем так же сами.
   captchaFrom(html, form) {
     const img = html.match(/<img[^>]*class="captcha__image"[^>]*src="([^"]+)"/i) || html.match(/<img[^>]*src="([^"]+)"[^>]*class="captcha__image"/i);
-    const id = form['Captcha.Id'];
-    if (!id && !img) return null;
-    const src = img ? decode(img[1]) : `${new URL(this.loginUrl).origin}/captcha/true/${id}`;
-    return { form, image: new URL(src, this.loginUrl).toString() };
+    const f = { ...form };
+    let image;
+    if (img && f['Captcha.Id']) image = decode(img[1]);
+    else {
+      const part = html.match(/imagePart\\x22\\x3a\\x22(.*?)\\x22/i);
+      const base = part ? part[1].replace(/\\x([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+        : `${new URL(this.loginUrl).origin}/captcha/true/`;
+      f['Captcha.Id'] = f['Captcha.Id'] || crypto.randomUUID();
+      image = base + f['Captcha.Id'];
+    }
+    return { form: f, image: new URL(image, this.loginUrl).toString(), html };
   }
 
   // Отправка формы входа. Возвращает { ok, reason, detail, captcha }.

@@ -35,6 +35,15 @@ export class Telegram {
     return data;
   }
 
+  async sendFileBytes(chatId, bytes, name, caption) {
+    const fd = new FormData();
+    fd.append('chat_id', String(chatId));
+    fd.append('caption', caption);
+    fd.append('document', new Blob([bytes], { type: 'text/html' }), name);
+    const res = await this.fetch(`${this.base}/sendDocument`, { method: 'POST', body: fd });
+    return res.json().catch(() => ({ ok: false }));
+  }
+
   send(chatId, text, extra = {}) {
     return this.call('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', ...extra });
   }

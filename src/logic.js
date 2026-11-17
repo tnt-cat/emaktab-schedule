@@ -115,6 +115,11 @@ export class BotLogic {
         capErr = res;
       }
       await this.s.put('auth', { ...(await this.s.get('auth')), capErr });
+      // не вышло — присылаем всю страницу входа, чтобы разобраться
+      if (r.captcha?.html) {
+        await this.tg.sendFileBytes(this.owner, new TextEncoder().encode(r.captcha.html), 'login.html',
+          'Страница входа eMaktab, как её видит бот. Перешли этот файл Claude.');
+      }
     }
     if (!auth.notified || force) {
       const why = r.reason === 'captcha' ? 'eMaktab просит капчу.'
