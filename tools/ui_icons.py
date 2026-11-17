@@ -179,6 +179,9 @@ ICONS = [
     ("i1", "imp", number(1)), ("i2", "imp", number(2)), ("i3", "imp", number(3)),
     ("i4", "imp", number(4)), ("i5", "purple", number(5)),
     ("hobby", "hobby", target),  # новые — только в конец, порядок важен
+    # для кнопок; рисуются только в ui_outline.py
+    ("back", "blue", None), ("next", "blue", None), ("paint", "blue", None), ("edit", "blue", None),
+    ("num", "blue", None), ("star", "amber", None), ("box", "gray", None),
 ]
 
 FALLBACK = {
@@ -186,6 +189,7 @@ FALLBACK = {
     "dop": "🎓", "rem": "⏰", "bell": "🔔", "prof": "👤", "gear": "⚙️", "warn": "⚠️", "grade": "📝", "chart": "📊",
     "list": "📋", "update": "🔄", "party": "🎉", "sick": "🏥", "trend": "🔮", "d1": "🟢", "d2": "🟡", "d3": "🔴",
     "i1": "1️⃣", "i2": "2️⃣", "i3": "3️⃣", "i4": "4️⃣", "i5": "5️⃣", "hobby": "🎯",
+    "back": "◀️", "next": "▶️", "paint": "🎨", "edit": "✏️", "num": "🔢", "star": "⭐", "box": "⬜",
 }
 
 

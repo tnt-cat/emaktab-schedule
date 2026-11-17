@@ -25,6 +25,7 @@ export const UI = {
   dop: '🎓', rem: '⏰', bell: '🔔', prof: '👤', gear: '⚙️', warn: '⚠️', grade: '📝', chart: '📊',
   list: '📋', update: '🔄', party: '🎉', sick: '🏥', trend: '🔮', d1: '🟢', d2: '🟡', d3: '🔴',
   i1: '1️⃣', i2: '2️⃣', i3: '3️⃣', i4: '4️⃣', i5: '5️⃣', hobby: '🎯',
+  back: '◀️', next: '▶️', paint: '🎨', edit: '✏️', num: '🔢', star: '⭐', box: '⬜',
 };
 export const UI_KEYS = Object.keys(UI);
 
@@ -87,7 +88,7 @@ export function tableSafeChip(label) {
 // Заменяет обычные эмодзи в тексте сообщения на свои иконки (кнопки не трогаем — там нельзя).
 const REPLACE = [
   ['📅', 'cal'], ['🗓', 'cal'], ['📖', 'hw'], ['🏫', 'site'], ['✅', 'done'], ['❌', 'miss'], ['⏳', 'wait'],
-  ['📷', 'photo'], ['📂', 'proj'], ['🎓', 'dop'], ['⏰', 'rem'], ['🔔', 'bell'], ['👤', 'prof'],
+  ['📷', 'photo'], ['📂', 'proj'], ['🎓', 'dop'], ['⏰', 'rem'], ['🔔', 'bell'], ['👤', 'site'],
   ['⚙️', 'gear'], ['⚙', 'gear'], ['⚠️', 'warn'], ['⚠', 'warn'], ['📝', 'grade'], ['📊', 'chart'],
   ['📋', 'list'], ['🔄', 'update'], ['🎉', 'party'], ['🏥', 'sick'], ['🔮', 'trend'],
   ['🟢', 'd1'], ['🟡', 'd2'], ['🔴', 'd3'],
@@ -117,7 +118,9 @@ export function decorate(html) {
 }
 
 // Кнопки: эмодзи в начале текста → своя иконка (icon_custom_emoji_id, Bot API 9.4) + цвет кнопки.
-const BUTTON_EXTRA = [['✍️', 'grade'], ['📎', 'photo'], ['✖️', 'miss'], ['🕓', 'wait'], ['🗑', 'miss'], ['🔙', 'update']];
+const BUTTON_EXTRA = [['✍️', 'grade'], ['📎', 'photo'], ['✖️', 'miss'], ['🕓', 'wait'], ['🗑', 'miss'], ['🔙', 'back'],
+  ['◀', 'back'], ['◀️', 'back'], ['▶', 'next'], ['▶️', 'next'], ['➡️', 'next'], ['➡', 'next'],
+  ['🎨', 'paint'], ['✏️', 'edit'], ['✏', 'edit'], ['🔢', 'num'], ['⭐', 'star'], ['⬜', 'box']];
 const STYLE = { '✅': 'success', '🗑': 'danger', '➕': 'primary' };
 
 function decorateButton(b) {

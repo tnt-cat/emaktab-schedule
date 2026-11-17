@@ -223,6 +223,48 @@ def hobby(d):
     circle(d, 50, 50, 10, fill=R, w=4)
 
 
+def back(d):
+    line(d, 74, 50, 28, 50, w=8)
+    line(d, 48, 30, 28, 50, 48, 70, w=8)
+
+
+def next_(d):
+    line(d, 26, 50, 72, 50, w=8)
+    line(d, 52, 30, 72, 50, 52, 70, w=8)
+
+
+def paint(d):
+    circle(d, 50, 50, 32, fill=WH)
+    for (x, y, c) in ((38, 36, R), (58, 34, Y), (68, 52, G)):
+        circle(d, x, y, 7, fill=c, w=3)
+    circle(d, 42, 64, 7, fill=N, w=3)
+
+
+def edit(d):
+    poly(d, (62, 18, 82, 38, 40, 80, 20, 60), fill=Y)
+    poly(d, (20, 60, 40, 80, 16, 84), fill=N)
+    line(d, 54, 26, 74, 46)
+
+
+def num(d):
+    rrect(d, (14, 26, 86, 74), r=10)
+    text(d, "123", 28)
+
+
+def star(d):
+    import math
+    pts = []
+    for i in range(10):
+        r = 36 if i % 2 == 0 else 15
+        a = -math.pi / 2 + i * math.pi / 5
+        pts += [50 + r * math.cos(a), 54 + r * math.sin(a)]
+    poly(d, pts, fill=Y)
+
+
+def box(d):
+    rrect(d, (22, 22, 78, 78), r=10)
+
+
 DRAW = {
     "cal": cal, "hw": hw, "site": site, "done": done, "miss": miss, "wait": wait, "photo": photo, "proj": proj,
     "dop": dop, "rem": rem, "bell": bell, "prof": prof, "gear": gear, "warn": warn, "grade": grade,
@@ -231,6 +273,7 @@ DRAW = {
     # важность растёт: белый → жёлтый → красный; 5 — допы, зелёный
     "i1": number(1), "i2": number(2), "i3": number(3, Y), "i4": number(4, R, WH), "i5": number(5, G, WH),
     "hobby": hobby,
+    "back": back, "next": next_, "paint": paint, "edit": edit, "num": num, "star": star, "box": box,
 }
 
 
@@ -255,7 +298,7 @@ def draw_outline(key):
 
 if __name__ == "__main__":
     from ui_icons import ICONS
-    sheet = Image.new("RGB", (10 * 104 + 4, 3 * 104 + 4), (33, 35, 40))
+    sheet = Image.new("RGB", (10 * 104 + 4, 4 * 104 + 4), (33, 35, 40))
     for i, (k, _, _) in enumerate(ICONS):
         im = draw_outline(k)
         sheet.paste(im, (4 + (i % 10) * 104, 4 + (i // 10) * 104), im)

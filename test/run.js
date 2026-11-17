@@ -39,7 +39,7 @@ http.createServer((req, res) => {
       if (method === 'getStickerSet') {
         if (!server.emojiSet) return send(200, { ok: false, description: 'STICKERSET_INVALID' }, 'application/json');
         const ui = payload.name.startsWith('ui_');
-        return send(200, { ok: true, result: { stickers: Array.from({ length: ui ? 29 : 182 }, (_, i) => ({ custom_emoji_id: `${ui ? 'U' : 'E'}${i}` })) } }, 'application/json');
+        return send(200, { ok: true, result: { stickers: Array.from({ length: ui ? 37 : 182 }, (_, i) => ({ custom_emoji_id: `${ui ? 'U' : 'E'}${i}` })) } }, 'application/json');
       }
       server.calls.push({ method, payload });
       return send(200, { ok: true, result: { message_id: ++server.msgId } }, 'application/json');
@@ -300,6 +300,15 @@ await bot.handleUpdate(cb(`hj:${items[0].subjId}`)); c = take();
 await bot.handleUpdate(cb(kbOf(c[0]).find((b) => b.text.startsWith('⭐')).callback_data)); c = take();
 check('Фото с подписью: сразу записано', c.some((x) => /сложность/.test(text(x))) && [...(await storage.list({ prefix: 'myhw:' })).values()].some((h) => h.text === 'выучить формулы' && h.photos[0] === 'C1'));
 await bot.handleUpdate(cb('hc')); take();
+// старое неразобранное фото не прилипает к новому фото с подписью
+await bot.handleUpdate(photoMsg('OLD')); take();
+await bot.handleUpdate(photoMsg('NEW', { caption: 'стр 51 упр 3' })); c = take();
+check('Новое фото с подписью: снова выбор предмета, без старого фото', /Получил фото/.test(text(c[0])) && (await storage.get('state')).photos.join() === 'NEW');
+await bot.handleUpdate(cb(`hj:${items[0].subjId}`)); c = take();
+await bot.handleUpdate(cb(kbOf(c[0]).find((b) => b.text.startsWith('⭐')).callback_data)); c = take();
+const nh = [...(await storage.list({ prefix: 'myhw:' })).values()].find((h) => h.text === 'стр 51 упр 3');
+check('…и записано сразу, без вопроса о названии', nh && nh.photos.join() === 'NEW' && !c.some((x) => /Напиши, что это за задание/.test(text(x))));
+await bot.handleUpdate(cb('hc')); take();
 
 // ---------- значки оценок ----------
 server.emojiSet = true;
@@ -312,10 +321,13 @@ const wk = kbOf(c[0]).find((b) => b.callback_data.startsWith('w:'));
 check('Кнопки: своя иконка вместо эмодзи', wk && wk.text === 'Вся неделя' && wk.icon_custom_emoji_id === 'U0');
 const addB = kbOf(c[0]).find((b) => b.callback_data.startsWith('hn:'));
 check('Кнопки: «Записать» синяя, без ➕', addB.text === 'Записать' && addB.style === 'primary');
+const backB = kbOf(c[0]).find((b) => b.callback_data.startsWith('d:'));
+check('Кнопки: стрелка назад тоже своей иконкой', backB && backB.icon_custom_emoji_id === 'U30' && !backB.text.startsWith('◀'));
 await bot.handleUpdate(msg('/start')); c = take();
 await bot.handleUpdate(msg('Профиль')); const pr = take();
 check('Кнопка без эмодзи («Профиль») работает', /Elyorbek/.test(text(pr[0])));
 check('Нижние кнопки тоже с иконками', c[0].payload.reply_markup.keyboard[0][0].icon_custom_emoji_id === 'U0' && c[0].payload.reply_markup.keyboard[0][0].text === 'Сегодня');
+check('Кнопка «Профиль» с логотипом', c[0].payload.reply_markup.keyboard[1][0].icon_custom_emoji_id === 'U2' && c[0].payload.reply_markup.keyboard[1][0].text === 'Профиль');
 await bot.handleUpdate(msg('📖 Домашка')); c = take();
 check('Иконки: в таблицах пока обычные эмодзи', /<table bordered>(?:(?!tg-emoji).)*<\/table>/s.test(text(c[0])));
 await bot.handleUpdate(msg('/emojitest')); c = take();

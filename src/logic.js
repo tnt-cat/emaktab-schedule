@@ -562,6 +562,9 @@ export class BotLogic {
     // ожидание «ещё фото» к готовому заданию живёт 10 минут, потом фото — это новая домашка
     if (state?.step === 'hw_photo' && state.at && Date.now() - state.at > 10 * 60 * 1000) state = null;
     const sameAlbum = group && state?.group === group;
+    // фото без выбранного предмета: новое фото с подписью (или спустя 10 минут) — это уже новая домашка,
+    // старые неразобранные фото не смешиваем с ней
+    if (state?.step === 'hw_newphotos' && !sameAlbum && (caption || !state.at || Date.now() - state.at > 10 * 60 * 1000)) state = null;
     const full = () => this.reply(`Можно прикрепить до ${MAX} фото — лишние не сохранил.`);
     const noText = kb([[btn('📷 Без текста', 'hb'), btn('✖️ Отмена', 'hc')]]);
 
@@ -586,7 +589,7 @@ export class BotLogic {
       const have = state.photos || [];
       if (have.length >= MAX) return void (sameAlbum ? null : await full());
       const photos = [...have, photo];
-      const next = { ...state, photos, group: group || state.group, caption: state.caption || caption };
+      const next = { ...state, photos, group: group || state.group, caption: state.caption || caption, at: Date.now() };
       // подпись = текст задания: если урок уже выбран — сразу записываем
       if (caption && state.step === 'hw_text') return this.createOwnHw({ ...state, group }, caption, photos);
       if (caption && state.step === 'dp_task') return this.saveDopTask(state.id, caption, photos);
@@ -598,7 +601,7 @@ export class BotLogic {
       return;
     }
     // просто прислали фото — начинаем новую домашку
-    await this.s.put('state', { step: 'hw_newphotos', photos: [photo], caption, group });
+    await this.s.put('state', { step: 'hw_newphotos', photos: [photo], caption, group, at: Date.now() });
     const s = await this.addHwStart('');
     await this.reply(`📷 Получил фото. ${s.text.replace('✍️ ', '')}`, s.markup);
   }
