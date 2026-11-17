@@ -51,6 +51,10 @@ function inTaskRange(n, from, to) {
   const cmp = (x, y) => (x[0] - y[0]) || ((x[1] || 0) - (y[1] || 0));
   return cmp(k, a) >= 0 && cmp(k, b) <= 0;
 }
+function nextTaskNum(n) {
+  const k = numKey(n);
+  return k.length === 2 ? `${k[0]}.${k[1] + 1}` : String(k[0] + 1);
+}
 function taskTo(from, to) {
   if (!to) return from;
   if (from.includes('.') && !to.includes('.')) return `${from.split('.')[0]}.${to}`; // 4.17-20 → 4.20
@@ -135,7 +139,7 @@ export const bookMethods = {
   },
 
   async books() {
-    return (await this.listPrefix('book:')).filter((b) => b.pages?.length);
+    return (await this.listPrefix('book:')).filter((b) => b.pages?.length || b.kind === 'collection');
   },
 
   bookFor(books, type, id) {
@@ -372,7 +376,7 @@ export const bookMethods = {
         hits = targets.filter((t) => t.aliases.some(covers));
       }
       if (!hits.length) return false; // это не про книги
-      list = hits.map((t) => this.bookFor(books, t.type, t.id)).filter(Boolean);
+      list = hits.flatMap((t) => books.filter((b) => b.target?.type === t.type && String(b.target.id) === String(t.id)));
       if (!list.length) {
         await this.reply(`📚 По «${esc(hits[0].name)}» книги нет. Пришли PDF прямо сюда.`);
         return true;
@@ -390,6 +394,7 @@ export const bookMethods = {
   // Задание: ищем по номеру среди страниц запроса (или по всей книге)
   async sendBookQuery(book, q) {
     const name = book.target?.name || book.name;
+    if (book.kind === 'collection') return this.sendCollectionQuery(book, q);
     if (q.icon) return this.sendIconTasks(book, q);
     if (!q.task) return this.sendBookPart(book, q);
     // «№18» без страницы: если такого задания в книге нет, а тема/параграф 18 есть — это он (так пишут в дневнике)
@@ -440,7 +445,7 @@ export const bookMethods = {
   // Картинки заданий: одна — фото, несколько — альбомы по 10 (не больше 30 за раз)
   async sendTaskPhotos(found, name, title, offset) {
     const list = found.slice(0, 30);
-    const cap = (f) => `📚 ${name} · №${f.num} (стр. ${f.pg - offset})`;
+    const cap = (f) => `📚 ${name} · №${f.num}${f.label ? ` (${f.label})` : f.pg ? ` (стр. ${f.pg - offset})` : ''}`;
     if (list.length === 1) {
       await this.tg.call('sendPhoto', { chat_id: this.owner, photo: list[0].fid, caption: cap(list[0]) });
       return;
@@ -453,6 +458,82 @@ export const bookMethods = {
         media: part.map((f, k) => ({ type: 'photo', media: f.fid, ...(i === 0 && k === 0 ? { caption: `📚 ${name} · ${title || `№${part[0].num}…`}${found.length > 30 ? ' (первые 30)' : ''}` } : {}) })),
       });
     }
+  },
+
+  // ---------- задачник из фото ----------
+  async sendCollectionQuery(book, q) {
+    const name = book.target?.name || book.name;
+    if (q.from && !q.task) {
+      await this.reply(`📸 В задачнике «${esc(book.name)}» нет страниц — пиши номер задания: <code>№4.17</code> или <code>п3 №5</code>.`);
+      return false;
+    }
+    const items = (book.items || []).filter((it) => (!q.para || String(it.p) === String(q.para)) && (!q.task || inTaskRange(it.n, q.task, q.taskTo)));
+    if (!items.length) {
+      await this.reply(`📸 В задачнике «${esc(book.name)}» нет ${q.task ? `№${q.task}${q.taskTo && q.taskTo !== q.task ? `–${q.taskTo}` : ''}` : ''}${q.para ? ` в п${q.para}` : ''}.`);
+      return false;
+    }
+    if (q.task && !q.taskTo && !q.para && new Set(items.map((it) => it.p || '')).size > 1) {
+      const rows = items.slice(0, 8).map((it) => [btn(`п${it.p || '—'} №${it.n}`, `bq:${book.id}:p${it.p}t${it.n}`)]);
+      await this.reply(`📸 №${q.task} есть в нескольких параграфах. В каком?`, kb(rows));
+      return true;
+    }
+    await this.sendTaskPhotos(items.map((it) => ({ fid: it.f, num: it.n, label: it.p ? `п${it.p}` : '' })), name, null, 0);
+    return true;
+  },
+
+  async newCollection() {
+    await this.s.put('state', { step: 'coll_name' });
+    await this.reply('📸 Задачник из фото: шлёшь фото заданий, бот раскладывает их по номерам, потом <code>алг №4.17</code>, <code>алг п3 №5-10</code>.\n\nКак назовём? Например: <i>Усманов</i>');
+  },
+
+  async onCollectionName(text) {
+    const id = newId();
+    await this.s.put(`book:${id}`, { id, kind: 'collection', name: text.slice(0, 60), items: [], pages: [], paras: {}, tasks: {}, size: 0, at: Date.now(), target: null });
+    await this.s.delete('state');
+    const targets = await this.bookTargets();
+    const label = { s: '', d: '🎓 ', h: '🎯 ', p: '📂 ' };
+    const rows = [];
+    for (let i = 0; i < targets.length; i += 2) {
+      rows.push(targets.slice(i, i + 2).map((t) => btn(`${label[t.type]}${t.name}`.slice(0, 30), `bk:${id}:${t.type}:${t.id}`)));
+    }
+    await this.reply(`📸 «${esc(text)}» — к чему привязать? (по этому названию будешь искать)`, kb(rows));
+  },
+
+  async collectionAddMode(id) {
+    const book = await this.s.get(`book:${id}`);
+    if (!book) return;
+    await this.s.put('state', { step: 'coll_add', book: id, next: null, para: null, group: null });
+    await this.reply(`📸 Шли фото заданий в «${esc(book.name)}». В подписи — номер: <code>4.17</code>, <code>№245</code> или с параграфом <code>п3 №5</code>.\n`
+      + 'Альбом: подпиши первое фото (например <code>10</code>) — остальные получат 11, 12, 13… Фото без подписи — следующий номер.',
+    kb([[btn('✅ Готово', `bcd:${id}`)]]));
+  },
+
+  // Фото в режиме пополнения задачника. true — фото забрали.
+  async onCollectionPhoto(m, state) {
+    const book = await this.s.get(`book:${state.book}`);
+    if (!book) { await this.s.delete('state'); return false; }
+    const cap = norm(m.caption || '');
+    let para = state.para, num = null;
+    const pm = cap.match(/(?:^|\s)(?:п|пар|параграф|§|урок|тема)\s*(\d{1,3}(?:\.\d{1,2})?)/);
+    if (pm) para = pm[1];
+    const nm = cap.replace(pm?.[0] || '', ' ').match(new RegExp(`(?:№|упр|задание|з)?\\s*${TNUM}`));
+    if (nm) num = nm[1];
+    if (!num) num = state.next;
+    if (!num) {
+      await this.reply('📸 Какой это номер? Подпиши фото, например <code>4.17</code> или <code>№245</code>.');
+      return true;
+    }
+    const items = (book.items || []).filter((it) => !(it.n === num && String(it.p || '') === String(para || '')));
+    items.push({ n: num, p: para || null, f: m.photo.at(-1).file_id });
+    await this.s.put(`book:${book.id}`, { ...book, items });
+    const next = nextTaskNum(num);
+    const group = m.media_group_id || null;
+    await this.s.put('state', { ...state, next, para, group });
+    // в альбоме отвечаем один раз, чтобы не засыпать чат
+    if (!group || group !== state.group) {
+      await this.reply(`✅ ${para ? `п${para} ` : ''}№${num}${group ? ' и дальше по порядку' : ''} · всего в задачнике: ${items.length}`, kb([[btn('✅ Готово', `bcd:${book.id}`)]]));
+    }
+    return true;
   },
 
   iconIndex(book, word) {
@@ -580,24 +661,34 @@ export const bookMethods = {
 
   // ---------- настройки ----------
   async booksMenu() {
-    const books = (await this.listPrefix('book:')).filter((b) => b.pages?.length);
+    const books = await this.books();
     const used = books.reduce((s, b) => s + (b.size || 0), 0);
     const st = await this.settings();
-    const lines = books.map((b) => `• <b>${esc(b.target?.name || '—')}</b> — ${b.pages.length} стр., ${sizeMB(b.size || 0)}`);
+    const lines = books.map((b) => (b.kind === 'collection'
+      ? `• <b>${esc(b.target?.name || '—')}</b> — 📸 ${esc(b.name)}: ${(b.items || []).length} заданий`
+      : `• <b>${esc(b.target?.name || '—')}</b> — ${b.pages.length} стр., ${sizeMB(b.size || 0)}`));
     const ch = await this.s.get('bookChannel');
     const text = `📚 <b>Книги на GitHub:</b> ${books.length} шт · ${sizeMB(used)} из 2 ГБ\n`
       + `📦 Канал для страниц: ${ch ? `«${esc(ch.title)}»` : 'не подключён'}\n`
       + `${(await this.s.list({ prefix: 'bookjob:' })).size ? `⏳ В обработке: ${(await this.s.list({ prefix: 'bookjob:' })).size}\n` : ''}\n`
       + (lines.length ? lines.join('\n') : 'Пока пусто. Пришли PDF прямо в чат (до 20 МБ) или ссылку на Google Диск.')
       + '\n\nСтраницы: <code>рус стр 51</code>, <code>рус стр 51-53</code>\nПараграф: <code>инфа п18</code>\nЗадание: <code>рус п18 №5</code>, <code>рус стр 51 №3</code>, <code>рус №245</code>';
-    const rows = books.map((b) => [btn(`📚 ${b.target?.name || b.name}`.slice(0, 40), `bo:${b.id}`)]);
+    const rows = books.map((b) => [btn(`${b.kind === 'collection' ? '📸' : '📚'} ${b.target?.name || b.name}${b.kind === 'collection' ? ` · ${b.name}` : ''}`.slice(0, 40), `bo:${b.id}`)]);
     rows.push([btn(`📖 Страницы при «Начать»: ${st.bookPages === false ? 'выкл' : 'вкл'}`, 'bt')]);
-    rows.push([btn(ch ? '📦 Сменить канал' : '📦 Подключить канал', 'bch')]);
+    rows.push([btn('📸 Задачник из фото', 'bcn'), btn(ch ? '📦 Сменить канал' : '📦 Подключить канал', 'bch')]);
     rows.push([btn('◀ Настройки', 'sm:')]);
     return { text, markup: kb(rows) };
   },
 
   bookCard(b) {
+    if (b.kind === 'collection') {
+      const its = b.items || [];
+      const paras = [...new Set(its.map((i) => i.p).filter(Boolean))];
+      return {
+        text: `📸 <b>${esc(b.name)}</b> (задачник из фото)\n\nДля: ${esc(b.target?.name || '—')}\nЗаданий: ${its.length}${paras.length ? `\nПараграфы: ${paras.slice(0, 15).join(', ')}` : ''}`,
+        markup: kb([[btn('📸 Добавить задания', `bca:${b.id}`)], [btn('🗑 Удалить', `bx:${b.id}`), btn('◀ Книги', 'sm:bk')]]),
+      };
+    }
     const paras = Object.keys(b.paras || {});
     const tasks = Object.values(b.tasks || {}).reduce((n, v) => n + v.length, 0);
     const text = `📚 <b>${esc(b.name)}</b>\n\nДля: ${esc(b.target?.name || '—')}\nСтраниц: ${b.pages.length}\nЗаданий найдено: ${tasks}\n`
@@ -621,9 +712,14 @@ export const bookMethods = {
         const t = (await this.bookTargets()).find((x) => x.type === b && String(x.id) === c);
         if (!t) return 'Не нашёл, к чему привязать';
         const old = this.bookFor(await this.books(), t.type, t.id);
-        if (old && old.id !== book.id) { await this.ghDeleteAsset(old.asset); await this.s.delete(`book:${old.id}`); }
+        if (old && old.id !== book.id && book.kind !== 'collection' && old.kind !== 'collection') { await this.ghDeleteAsset(old.asset); await this.s.delete(`book:${old.id}`); }
         book.target = { type: t.type, id: t.id, name: t.name };
         await this.s.put(`book:${a}`, book);
+        if (book.kind === 'collection') {
+          await editText(`📸 «${esc(book.name)}» → ${esc(t.name)}`);
+          await this.collectionAddMode(book.id);
+          return true;
+        }
         await editText(this.bookReadyText(book));
         await this.askIconNames(book.id, 0);
         return true;
@@ -650,6 +746,14 @@ export const bookMethods = {
       }
       case 'bn': await this.askIconNames(a, Number(b) || 0); return true;
       case 'bch': await this.reply(`📦 ${CHANNEL_HELP}`); return true;
+      case 'bcn': await this.newCollection(); return true;
+      case 'bca': await this.collectionAddMode(a); return true;
+      case 'bcd': {
+        await this.s.delete('state');
+        const book = await this.s.get(`book:${a}`);
+        await editText(`📸 «${esc(book?.name || '')}»: ${(book?.items || []).length} заданий. Добавить ещё — ⚙️ Настройки → 📚 Книги.`);
+        return true;
+      }
       case 'brp': { // обработать заново (PDF уже в релизе)
         const book = await this.s.get(`book:${a}`);
         if (!book) return 'Книга не найдена';
@@ -688,6 +792,7 @@ export const bookMethods = {
         const book = await this.s.get(`book:${a}`);
         if (!book) return 'Книга не найдена';
         const k = b.match(/^k([\d.]+)-(\d+)$/);
+        if (book.kind === 'collection') { const q = qDecode(b); if (q) await this.sendCollectionQuery(book, q); return true; }
         if (k) {
           const hit = (book.tasks?.[k[2]] || []).find(([n]) => String(n) === k[1]);
           if (hit) await this.tg.call('sendPhoto', { chat_id: this.owner, photo: hit[1], caption: `📚 ${book.target?.name || book.name} · №${k[1]} (стр. ${Number(k[2]) - (book.offset || 0)})` });

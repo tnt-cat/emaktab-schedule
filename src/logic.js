@@ -656,6 +656,7 @@ export class BotLogic {
     const caption = (m.caption || '').trim();
     const group = m.media_group_id || null;
     let state = await this.s.get('state');
+    if (state?.step === 'coll_add' && await this.onCollectionPhoto(m, state)) return;
     // ожидание «ещё фото» к готовому заданию живёт 10 минут, потом фото — это новая домашка
     if (state?.step === 'hw_photo' && state.at && Date.now() - state.at > 10 * 60 * 1000) state = null;
     const sameAlbum = group && state?.group === group;
@@ -717,6 +718,7 @@ export class BotLogic {
       if (cap && Date.now() - cap.at < 10 * 60 * 1000 && await this.solveCaptcha(text)) return;
     }
     if (state?.step === 'bk_icon' && !isMenu) return this.onIconName(state, text);
+    if (state?.step === 'coll_name' && !isMenu) return this.onCollectionName(text);
     if (state?.step === 'hw_text' && !isMenu) return this.createOwnHw(state, text, state.photos || []);
     if (state?.step === 'dp_task' && !isMenu) return this.saveDopTask(state.id, text, state.photos || []);
     if (state?.step === 'hw_newphotos' && !isMenu) {

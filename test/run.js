@@ -658,6 +658,32 @@ check('«курсы стр 2» → страница из книги допов',
 await bot.handleUpdate(msg('англ курсы стр 3')); c = take();
 check('«англ курсы стр 3» — слова в любом порядке', c[0]?.payload.photo === 'E3');
 
+// задачник из фото
+await bot.handleUpdate(cb('bcn')); c = take();
+check('Задачник: спрашивает название', /Как назовём/.test(text(c[0])));
+await bot.handleUpdate(msg('Усманов')); c = take();
+const algBtn = kbOf(c[0]).find((b) => /Алгеб/.test(b.text));
+check('Задачник: выбор предмета', !!algBtn);
+await bot.handleUpdate(cb(algBtn.callback_data)); c = take();
+check('Задачник: режим добавления фото', c.some((x) => /Шли фото заданий/.test(text(x))));
+await bot.handleUpdate(photoMsg('U417', { caption: '4.17' })); c = take();
+check('Фото с подписью 4.17 → №4.17', /№4\.17/.test(text(c[0])));
+await bot.handleUpdate(photoMsg('U418')); take();
+await bot.handleUpdate(photoMsg('U10', { caption: 'п3 №10', media_group_id: 'UG' })); c = take();
+await bot.handleUpdate(photoMsg('U11', { media_group_id: 'UG' })); const quiet = take();
+await bot.handleUpdate(photoMsg('U12', { media_group_id: 'UG' })); take();
+check('Альбом: один ответ, номера по порядку', /п3 №10 и дальше/.test(text(c[0])) && quiet.length === 0);
+const coll = [...(await storage.list({ prefix: 'book:' })).values()].find((b) => b.kind === 'collection');
+check('Задачник: номера разложены', coll.items.map((i) => `${i.p || ''}:${i.n}`).join() === ':4.17,:4.18,3:10,3:11,3:12');
+await bot.handleUpdate(cb(`bcd:${coll.id}`)); take();
+await bot.handleUpdate(msg('алг №4.18')); c = take();
+check('«алг №4.18» → фото из задачника', c[0]?.payload.photo === 'U418');
+await bot.handleUpdate(msg('алг п3 №10-12')); c = take();
+check('«алг п3 №10-12» → альбом', c[0]?.method === 'sendMediaGroup' && c[0].payload.media.map((m) => m.media).join() === 'U10,U11,U12');
+await bot.handleUpdate(photoMsg('HW1', { caption: 'просто фото' })); c = take();
+check('После «Готово» фото снова идут в домашку', /Получил фото/.test(text(c[0])));
+await storage.delete('state');
+
 await bot.handleUpdate(msg('https://drive.google.com/file/d/ABCDEFGHIJKLMNOPQRSTUVWX/view?usp=sharing')); c = take();
 check('Ссылка на Google Диск → обработка', server.gh.some((g) => g.body?.inputs?.url?.includes('drive.google.com')) && /Принял/.test(text(c[0])));
 // обработка «пропала» (GitHub отменил) — через 45 минут бот запускает её снова
