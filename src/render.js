@@ -100,7 +100,7 @@ const plural = (n, one, few, many) => {
 
 
 export function profileHtml(ctx, q, { periodName, today, lastCheck } = {}) {
-  let h = `<h2>${ic('prof')} ${esc(ctx.name)}</h2><p>${esc(ctx.className)} · ${esc(ctx.school)} · ${ctx.studyYear}/${ctx.studyYear + 1}</p>`;
+  let h = `<h2>${ic('site')} ${esc(ctx.name)}</h2><p>${esc(ctx.className)} · ${esc(ctx.school)} · ${ctx.studyYear}/${ctx.studyYear + 1}</p>`;
   if (!q) return h + '<p><i>Данные четверти пока недоступны</i></p>';
 
   const score = (s) => s.siteScore ?? (s.score || null);

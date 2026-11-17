@@ -234,11 +234,22 @@ DRAW = {
 }
 
 
+LOGO = {"site": "emaktab.png"}  # иконки из готовых картинок (tools/assets)
+
+
 def draw_outline(key):
     im = Image.new("RGBA", (W, W), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     d.rounded_rectangle(s(4, 4, 96, 96), radius=18 * K, fill=WH)
-    DRAW[key](d)
+    if key in LOGO:
+        import os
+        pic = Image.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", LOGO[key])).convert("RGBA")
+        box = 80 * K  # картинка вписывается в 80×80 по центру
+        k = box / max(pic.size)
+        pic = pic.resize((round(pic.size[0] * k), round(pic.size[1] * k)), Image.LANCZOS)
+        im.alpha_composite(pic, ((W - pic.size[0]) // 2, (W - pic.size[1]) // 2))
+    else:
+        DRAW[key](d)
     return im.resize((100, 100), Image.LANCZOS)
 
 

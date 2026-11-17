@@ -306,7 +306,7 @@ server.emojiSet = true;
 await storage.delete('emojiMap');
 await bot.handleUpdate(msg('👤 Профиль')); c = take();
 check('Значки: в профиле премиум-эмодзи (10 → E9, 27/50 → свой id)', text(c[0]).includes('<tg-emoji emoji-id="E9">🟩</tg-emoji>') && text(c[0]).includes(`emoji-id="E${12 + 21 + 26 + 31 + 41 + 27}"`));
-check('Иконки: заголовок профиля со своей иконкой', text(c[0]).startsWith('<h2><tg-emoji emoji-id="U11">👤</tg-emoji>'));
+check('Иконки: заголовок профиля с логотипом', text(c[0]).startsWith('<h2><tg-emoji emoji-id="U2">🏫</tg-emoji>'));
 await bot.handleUpdate(msg('сегодня')); c = take();
 const wk = kbOf(c[0]).find((b) => b.callback_data.startsWith('w:'));
 check('Кнопки: своя иконка вместо эмодзи', wk && wk.text === 'Вся неделя' && wk.icon_custom_emoji_id === 'U0');
