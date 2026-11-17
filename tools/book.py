@@ -245,17 +245,52 @@ def analyse(pdf, pages):
         else:
             b = min(n, a + 9)
         paras[str(k)] = [a, max(a, min(b, a + 39))]
-    log("параграфов:", len(paras))
-    return offset, paras, lines
+    kind = "para"
+    if len(paras) < 3:
+        toc = toc_paras(lines, n, offset)
+        if len(toc) >= 3:
+            paras, kind = toc, "toc"
+    log("параграфов:", len(paras), kind)
+    return offset, paras, lines, kind
+
+
+def toc_paras(lines, n, offset):
+    """Нет «§» — берём уроки из оглавления: строки «Название ... 51» по порядку → урок 1, 2, 3…"""
+    pages = [i for i in list(range(1, min(n, 12) + 1)) + list(range(max(1, n - 11), n + 1))
+             if any(re.search(r"(?i)содержание|оглавление|mundarija", l[4]) for l in lines.get(i, []))]
+    starts = []
+    for i in sorted(set(pages)):
+        for x0, y0, x1, y1, t in sorted(lines[i], key=lambda l: (l[1], l[0])):
+            m = re.search(r"(?:^|\s)(\d{1,3})\s*$", t)
+            if m and x1 > 0.6:
+                pg = int(m.group(1)) + offset
+                if 1 <= pg <= n and (not starts or pg > starts[-1]):
+                    starts.append(pg)
+    out = {}
+    for k, a in enumerate(starts, start=1):
+        b = starts[k] - 1 if k < len(starts) else min(n, a + 9)
+        out[str(k)] = [a, max(a, min(b, a + 39))]
+    return out
 
 
 # ---------- задания ----------
+NUM = r"(\d{1,4}(?:\.\d{1,3})?)"  # 245 или 4.17
 EXPLICIT = [
-    re.compile(r"(?i)^(?:упражнение|упр\.?|задание|задача|mashq|topshiriq|exercise|task)\s*№?\s*(\d{1,4})(?!\d)"),
-    re.compile(r"(?i)^(\d{1,4})\s*[-–]\s*(?:mashq|topshiriq|упражнение|задание)"),
-    re.compile(r"^№\s*(\d{1,4})(?!\d)"),
+    re.compile(r"(?i)^(?:упражнение|упр\.?|задание|задача|mashq|topshiriq|exercise|task)\s*№?\s*" + NUM + r"(?![\d.]\d)"),
+    re.compile(r"(?i)^" + NUM + r"\s*[-–]\s*(?:mashq|topshiriq|упражнение|задание)"),
+    re.compile(r"^№\s*" + NUM + r"(?![\d.]\d)"),
 ]
-BARE = re.compile(r"^(\d{1,3})\s*[.)]\s*\S")
+BARE = re.compile(r"^(\d{1,3}\.\d{1,3}|\d{1,3})(?:\s*[.)]\s*|\s+)(?=\S)")
+
+
+def next_num(a, b):
+    """b идёт сразу за a: 5 → 6, 4.17 → 4.18 (или 4.17 → 5.1)"""
+    pa, pb = [int(x) for x in a.split(".")], [int(x) for x in b.split(".")]
+    if len(pa) != len(pb):
+        return False
+    if len(pa) == 1:
+        return pb[0] == pa[0] + 1
+    return (pb[0] == pa[0] and pb[1] == pa[1] + 1) or (pb[0] == pa[0] + 1 and pb[1] == 1)
 
 
 def find_tasks(lines):
@@ -267,12 +302,13 @@ def find_tasks(lines):
             for rx in EXPLICIT:
                 m = rx.match(t)
                 if m:
-                    explicit.setdefault(i, []).append((int(m.group(1)), x0, y0))
+                    explicit.setdefault(i, []).append((m.group(1), x0, y0))
                     break
             else:
                 m = BARE.match(t)
-                if m:
-                    bare.setdefault(i, []).append((int(m.group(1)), x0, y0))
+                # «5 класс», «12 лет» без точки — не задание; без точки берём только номера вида 4.17
+                if m and ("." in m.group(1) or re.match(r"^\d{1,3}\s*[.)]", t)):
+                    bare.setdefault(i, []).append((m.group(1), x0, y0))
     total = sum(len(v) for v in explicit.values())
     if total >= 10:
         return explicit
@@ -282,12 +318,85 @@ def find_tasks(lines):
         lefts = [l[0] for l in lines[i]]
         col_lefts = [min([x for x in lefts if x < 0.45] or [1]), min([x for x in lefts if x >= 0.45] or [1])]
         good = [it for it in items if any(abs(it[1] - c) < 0.03 for c in col_lefts)]
-        seq = [it for j, it in enumerate(good) if j == 0 or it[0] == good[j - 1][0] + 1 or (j + 1 < len(good) and good[j + 1][0] == it[0] + 1)]
+        seq = [it for j, it in enumerate(good)
+               if (j > 0 and next_num(good[j - 1][0], it[0])) or (j + 1 < len(good) and next_num(it[0], good[j + 1][0]))]
         if len(seq) >= 2 or (len(seq) == 1 and explicit.get(i)):
             out[i] = seq
     for i, v in explicit.items():
         out.setdefault(i, []).extend(v)
     return out
+
+
+def detect_icons(img, ls):
+    """Значки заданий (цветные квадраты с картинкой внутри, справа от них — текст задания).
+    → [(x0, y0, x1, y1, цвет, подпись-форма)] в долях страницы."""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+    im = Image.open(img).convert("RGB")
+    W0, H0 = im.size
+    k = 800 / W0
+    a = np.asarray(im.resize((800, int(H0 * k))), dtype=np.int16)
+    H, W = a.shape[:2]
+    mask = a.min(axis=2) < 215
+    lab, n = ndimage.label(mask, structure=np.ones((3, 3)))
+    out = []
+    for i, sl in enumerate(ndimage.find_objects(lab), start=1):
+        if sl is None:
+            continue
+        h, w = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+        if not (0.04 * W <= w <= 0.11 * W and 0.75 <= w / h <= 1.33):
+            continue
+        comp = lab[sl] == i
+        fill = comp.mean()
+        if not 0.45 <= fill <= 0.97:
+            continue
+        px = a[sl][comp]
+        med = np.median(px, axis=0)
+        if (np.abs(px - med).sum(axis=1) < 60).mean() < 0.75:
+            continue  # не сплошной цвет — картинка, а не значок
+        x0, y0, x1, y1 = sl[1].start / W, sl[0].start / H, sl[1].stop / W, sl[0].stop / H
+        # справа от значка должен начинаться текст задания
+        if not any(x1 - 0.005 <= l[0] <= x1 + 0.09 and y0 - 0.02 <= l[1] <= y1 for l in ls):
+            continue
+        inner = ~comp  # белая картинка внутри значка
+        sig = np.asarray(Image.fromarray((inner * 255).astype("uint8")).resize((10, 10))) > 127
+        out.append((x0, y0, x1, y1, tuple(int(c) for c in med), sig))
+    return out
+
+
+def icon_tasks(pages, lines):
+    """Задания по значкам: {страница: [(порядковый номер на странице, x0, y0, тип)]}, типы: [(образец, страница)]."""
+    found = {}
+    with ThreadPoolExecutor(4) as ex:
+        res = list(ex.map(lambda i: detect_icons(pages[i - 1], lines.get(i, [])), range(1, len(pages) + 1)))
+    types = []  # (цвет, форма, страница, рамка, сколько)
+    for i, icons in enumerate(res, start=1):
+        if not icons:
+            continue
+        cols = two_columns(lines.get(i, []))
+        icons.sort(key=lambda c: ((c[0] >= 0.45) if cols else 0, c[1]))
+        items = []
+        for j, (x0, y0, x1, y1, color, sig) in enumerate(icons, start=1):
+            t = next((ti for ti, ty in enumerate(types)
+                      if sum(abs(a - b) for a, b in zip(ty[0], color)) < 60 and (ty[1] != sig).sum() <= 22), None)
+            if t is None:
+                types.append([color, sig, i, (x0, y0, x1, y1), 0])
+                t = len(types) - 1
+            types[t][4] += 1
+            items.append((j, x0, y0, t))
+        found[i] = items
+    # редкие «значки» (1–2 раза на книгу) — скорее всего не значки заданий
+    keep = {t for t, ty in enumerate(types) if ty[4] >= 3}
+    remap = {t: n for n, t in enumerate(sorted(keep))}
+    out = {}
+    for i, items in found.items():
+        good = [(x0, y0, remap[t]) for _, x0, y0, t in items if t in keep]
+        if good:
+            out[i] = [(j, x0, y0, t) for j, (x0, y0, t) in enumerate(good, start=1)]
+    samples = [(types[t][2], types[t][3], types[t][4]) for t in sorted(keep)]
+    log("значков заданий:", sum(len(v) for v in out.values()), "видов:", len(samples), [s[2] for s in samples])
+    return out, samples
 
 
 def two_columns(ls):
@@ -306,9 +415,12 @@ def crop_tasks(pages, lines, tasks):
         W, H = im.size
         ls = lines[i]
         cols = two_columns(ls)
-        for n, x0, y0 in items:
+        for it in items:
+            n, x0, y0 = it[0], it[1], it[2]
+            typ = it[3] if len(it) > 3 else None
             if cols:
-                col = (0.0, 0.52) if x0 < 0.45 else (0.48, 1.0)
+                split = min([l[0] for l in ls if l[0] > 0.45] or [0.5]) - 0.008
+                col = (0.0, split) if x0 < 0.45 else (split, 1.0)
             else:
                 col = (0.0, 1.0)
             same = [t for t in items if (not cols or (t[1] < 0.45) == (x0 < 0.45)) and t[2] > y0 + 0.005]
@@ -320,9 +432,9 @@ def crop_tasks(pages, lines, tasks):
             box = (int(col[0] * W), max(0, int((y0 - 0.012) * H)), int(col[1] * W), min(H, int(y_end * H)))
             if box[3] - box[1] < 20:
                 continue
-            path = f"{WORK}/t/{i}-{n}.jpg"
+            path = f"{WORK}/t/{i}-{str(n).replace('.', '_')}.jpg"
             im.crop(box).convert("RGB").save(path, quality=88)
-            out.append((i, n, path))
+            out.append((i, n, path, typ))
     log("заданий вырезано:", len(out))
     return out
 
@@ -372,16 +484,33 @@ def main():
     asset_path, asset = to_release(path)
     pages = render(asset_path)
     log("страниц:", len(pages))
-    offset, paras, lines = analyse(asset_path, pages)
-    crops = crop_tasks(pages, lines, find_tasks(lines))
+    offset, paras, lines, para_kind = analyse(asset_path, pages)
+    numbered = find_tasks(lines)
+    icons, samples = icon_tasks(pages, lines)
+    kind = "numbers"
+    if sum(len(v) for v in icons.values()) > max(20, sum(len(v) for v in numbered.values())):
+        numbered, kind = icons, "icons"  # задания отмечены значками, а не номерами
+    crops = crop_tasks(pages, lines, numbered)
     ids = upload(pages)
     tasks = {}
     if crops:
         tids = upload([c[2] for c in crops])
-        for (i, num, _), fid in zip(crops, tids):
-            tasks.setdefault(str(i), []).append([num, fid])
+        for (i, num, _, typ), fid in zip(crops, tids):
+            tasks.setdefault(str(i), []).append([str(num), fid] + ([typ] if typ is not None else []))
+    icon_list = []
+    if kind == "icons" and samples:
+        from PIL import Image
+        files = []
+        for n, (pg, (x0, y0, x1, y1), cnt) in enumerate(samples):
+            im = Image.open(pages[pg - 1])
+            W, H = im.size
+            f = f"{WORK}/icon-{n}.jpg"
+            im.crop((int(x0 * W) - 6, int(y0 * H) - 6, int(x1 * W) + 6, int(y1 * H) + 6)).resize((160, 160)).convert("RGB").save(f, quality=92)
+            files.append(f)
+        for (pg, _, cnt), fid in zip(samples, upload(files)):
+            icon_list.append({"fid": fid, "count": cnt, "names": []})
     report({"id": BOOK_ID, "ok": True, "name": name, "size": size, "asset": asset, "pages": ids,
-            "offset": offset, "paras": paras, "tasks": tasks})
+            "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind})
 
 
 if __name__ == "__main__":

@@ -711,6 +711,7 @@ export class BotLogic {
       const cap = await this.s.get('captcha');
       if (cap && Date.now() - cap.at < 10 * 60 * 1000 && await this.solveCaptcha(text)) return;
     }
+    if (state?.step === 'bk_icon' && !isMenu) return this.onIconName(state, text);
     if (state?.step === 'hw_text' && !isMenu) return this.createOwnHw(state, text, state.photos || []);
     if (state?.step === 'dp_task' && !isMenu) return this.saveDopTask(state.id, text, state.photos || []);
     if (state?.step === 'hw_newphotos' && !isMenu) {

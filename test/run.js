@@ -600,6 +600,31 @@ check('…выбрал → прислал то самое задание', c.som
 await storage.put('myhw:bk2', { id: 'bk2', subj: 'Рус.яз', subjId: rusId, date: '2026-11-18', n: 1, text: 'п5 №2 и №3', diff: 2, imp: 1, done: false, photos: [] });
 await bot.handleUpdate(cb('hg:mbk2')); c = take();
 check('«Начать» с «п5 №2 и №3» → оба задания', c.filter((x) => x.method === 'sendPhoto').map((x) => x.payload.photo).join() === 'T2,T3');
+await bot.handleUpdate(msg('рус п5 №1-3')); c = take();
+check('«рус п5 №1-3» → задания с 1 по 3 альбомом', c[0]?.method === 'sendMediaGroup' && c[0].payload.media.map((m) => m.media).join() === 'T1,T2,T3');
+await storage.put(`book:${nb.id}`, { ...(await storage.get(`book:${nb.id}`)), tasks: { 5: [['4.17', 'D17'], ['4.18', 'D18']], 6: [['4.19', 'D19']] } });
+await bot.handleUpdate(msg('рус №4.18')); c = take();
+check('«рус №4.18» → номер через точку', c[0]?.payload.photo === 'D18');
+await bot.handleUpdate(msg('рус №4.17-19')); c = take();
+check('«рус №4.17-19» → 4.17, 4.18, 4.19', c[0]?.method === 'sendMediaGroup' && c[0].payload.media.map((m) => m.media).join() === 'D17,D18,D19');
+// задания со значками: бот спрашивает названия значков, потом «стр 3 домик»
+await storage.put(`book:${nb.id}`, { ...(await storage.get(`book:${nb.id}`)), taskKind: 'icons', paraKind: 'toc',
+  tasks: { 5: [['1', 'I1', 0], ['2', 'I2', 1], ['3', 'I3', 1]] }, icons: [{ fid: 'IC0', count: 5, names: [] }, { fid: 'IC1', count: 3, names: [] }] });
+await bot.askIconNames(nb.id, 0); c = take();
+check('Значки: бот показывает значок и спрашивает название', c[0]?.method === 'sendPhoto' && c[0].payload.photo === 'IC0' && /Как ты его называешь/.test(c[0].payload.caption));
+await bot.handleUpdate(msg('Перо, ручка')); c = take();
+check('…следующий значок', c[0]?.payload.photo === 'IC1');
+await bot.handleUpdate(msg('дом, домик')); c = take();
+check('…значки запомнил', /Значки запомнил/.test(text(c[0])) && (await storage.get(`book:${nb.id}`)).icons[1].names.join() === 'дом,домик');
+await bot.handleUpdate(msg('рус стр 3 домик')); c = take();
+check('«рус стр 3 домик» → оба задания с домиком', c.filter((x) => x.method === 'sendPhoto').map((x) => x.payload.photo).join() === 'I2,I3');
+await bot.handleUpdate(msg('рус стр 3 №1')); c = take();
+check('«рус стр 3 №1» в книге со значками → первое на странице', c[0]?.payload.photo === 'I1');
+await bot.handleUpdate(msg('рус №1')); c = take();
+check('«рус №1» без страницы в книге со значками → просит страницу', /без номеров/.test(text(c[0])));
+await bot.handleUpdate(msg('рус урок 5')); c = take();
+check('«рус урок 5» → страницы урока', c[0]?.method === 'sendMediaGroup' && /урок 5/.test(c[0].payload.media[0].caption));
+
 // допы: ищем по началу названия
 await storage.put('dop:dx', { id: 'dx', name: 'Курсы английского', days: [0], start: '15:00', end: '16:00' });
 server.gh.length = 0;
