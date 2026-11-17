@@ -323,6 +323,9 @@ check('/emojitest: 4 варианта и кнопки', /Вариант 4/.test(
 await bot.handleUpdate(cb('et:3')); take();
 await bot.handleUpdate(msg('📖 Домашка')); c = take();
 check('Иконки: после выбора способа 3 — в таблицах с неразрывным пробелом', /<table bordered>.*tg-emoji>\u00a0.*<\/table>/s.test(text(c[0])));
+await bot.handleUpdate(msg('👤 Профиль')); c = take();
+const pt = (text(c[0]).split('Оценки и баллы</summary>')[1] || '');
+check('Профиль: при рабочем способе оценки таблицей со значками', pt.startsWith('<table bordered><tr><th>Предмет</th><th>Б.</th><th>Оценки</th></tr>') && (pt.match(/<tr>/g) || []).length === 20 && /<td><b>Рус\.яз\*<\/b><\/td><td>27<\/td><td><tg-emoji/.test(pt) && pt.includes('</tg-emoji>\u00a0'));
 await bot.handleUpdate(cb('et:0')); take();
 await bot.handleUpdate(msg('⚙️ Настройки')); c = take();
 check('Настройки: переключатель значков', kbOf(c[0]).some((b) => b.callback_data === 'se' && /: вкл/.test(b.text)));

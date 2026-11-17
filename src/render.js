@@ -3,7 +3,7 @@ import { humanDate, shortHuman, weekday, addDays, ddmm, MONTHS_GEN, WD_SHORT } f
 
 const WD_SHORT_LOWER = WD_SHORT.map((w) => w.toLowerCase());
 
-import { marksRow, ic } from './emoji.js';
+import { marksRow, ic, tablesOk } from './emoji.js';
 
 const SHORT_NAMES = { 'Информатика и ИКТ': 'Информатика' };
 export const subjName = (n) => SHORT_NAMES[n] || n;
@@ -136,12 +136,17 @@ export function profileHtml(ctx, q, { periodName, today, lastCheck } = {}) {
       + '<p>Нужно минимум 4 оценки для четвертной, иначе баллы не выйдут.</p>'
       + `<table bordered>${few.map((s) => `<tr><td>${name(s)}</td><td>ещё ${4 - s.simpleCount}</td></tr>`).join('')}</table></details>`;
   }
-  // списком, а не таблицей: значки оценок в таблицах Telegram рисует криво
-  const list = q.subjects.map((s) => {
-    const sc = score(s);
-    return `<li><b>${name(s)}</b>${sc ? ` · <b>${sc}</b> б.` : ''} — ${marksRow(s) || '<i>нет оценок</i>'}</li>`;
-  }).join('');
-  h += `<details><summary>${ic('list')} Оценки и баллы</summary><ul>${list}</ul>`;
+  // Таблицей, если в /emojitest выбран рабочий способ; иначе списком (у Telegram баг со значками в таблицах).
+  if (tablesOk()) {
+    const trs = q.subjects.map((s) => `<tr><td><b>${name(s)}</b></td><td>${score(s) || '—'}</td><td>${marksRow(s) || '—'}</td></tr>`).join('');
+    h += `<details><summary>${ic('list')} Оценки и баллы</summary><table bordered><tr><th>Предмет</th><th>Б.</th><th>Оценки</th></tr>${trs}</table>`;
+  } else {
+    const list = q.subjects.map((s) => {
+      const sc = score(s);
+      return `<li><b>${name(s)}</b>${sc ? ` · <b>${sc}</b> б.` : ''} — ${marksRow(s) || '<i>нет оценок</i>'}</li>`;
+    }).join('');
+    h += `<details><summary>${ic('list')} Оценки и баллы</summary><ul>${list}</ul>`;
+  }
   if (q.subjects.some((s) => s.half)) h += '<p><i>* оценивается за полугодие, а не за четверть</i></p>';
   h += '</details>';
   if (lastCheck) h += `<p><i>Последняя проверка: ${lastCheck}</i></p>`;

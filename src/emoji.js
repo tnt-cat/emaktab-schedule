@@ -46,6 +46,7 @@ export function tableFix(tableHtml, mode) {
   return tableHtml;
 }
 export const emojiOn = () => !!MAP;
+export const tablesOk = () => TABLE_OK;
 
 const tag = (id, fb) => `<tg-emoji emoji-id="${id}">${fb}</tg-emoji>`;
 
