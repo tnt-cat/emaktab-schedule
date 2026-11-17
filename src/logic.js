@@ -99,15 +99,54 @@ export class BotLogic {
       ...auth, fails: (auth.fails || 0) + 1, pausedUntil: Date.now() + pause, notified: true,
       reason: r.reason, detail: r.detail || null, failedAt: Date.now(), logins: { day, n: logins },
     });
+    // капча: присылаем картинку, цифры вводишь ты — и бот входит
+    if (r.reason === 'captcha' && r.captcha && await this.askCaptcha(r.captcha)) throw new AuthBlocked();
     if (!auth.notified || force) {
       const why = r.reason === 'captcha' ? 'eMaktab просит капчу.'
         : r.reason === 'wrong' ? 'Сайт не пустил с логином и паролем (2 попытки).' : 'Не нашёл форму входа.';
       const site = r.detail?.text ? `\nСайт пишет: «${r.detail.text}»` : '';
       await this.tg.send(this.owner,
         `⚠️ Не могу войти в eMaktab. ${why}${site}\n\nСам попробую снова через ${pause === HOUR ? 'час' : '6 часов'}. `
-        + 'Если на сайте капча — зайди сам и пройди её, потом нажми /retry. Пока показываю сохранённые данные.');
+        + 'Или нажми /retry. Пока показываю сохранённые данные.');
     }
     throw new AuthBlocked();
+  }
+
+  async askCaptcha(captcha, note = '') {
+    const img = await this.em.captchaImage(captcha.image).catch(() => null);
+    if (!img) return false;
+    await this.s.put('captcha', { form: captcha.form, at: Date.now() });
+    const r = await this.tg.sendPhotoBytes(this.owner, img,
+      `${note}🔐 eMaktab просит капчу. Напиши цифры с картинки — и я войду.`,
+      { reply_markup: kb([[btn('🔄 Другая картинка', 'cap')]]) });
+    return !!r.ok;
+  }
+
+  // Ответ на капчу
+  async solveCaptcha(answer) {
+    const cap = await this.s.get('captcha');
+    if (!cap) return false;
+    const r = await this.em.submitLogin(cap.form, answer.replace(/\s+/g, ''));
+    if (r.ok) {
+      await this.s.delete('captcha');
+      const auth = (await this.s.get('auth')) || {};
+      const day = todayISO();
+      await this.s.put('auth', { fails: 0, lastOk: Date.now(), logins: { day, n: auth.logins?.day === day ? auth.logins.n : 1 } });
+      await this.reply('✅ Вошёл в eMaktab. Обновляю данные…');
+      await this.check().catch(() => {});
+      return true;
+    }
+    await this.s.delete('captcha');
+    if (r.captcha && await this.askCaptcha(r.captcha, r.reason === 'captcha' ? '❌ Не те цифры, вот новая картинка.\n' : '')) return true;
+    await this.reply(`⚠️ Не получилось войти${r.detail?.text ? `: «${esc(r.detail.text)}»` : ''}. Нажми /retry.`);
+    return true;
+  }
+
+  async newCaptcha() {
+    await this.s.delete('captcha');
+    const r = await this.em.doLogin();
+    if (r.ok) return void await this.reply('✅ Капча не понадобилась — вошёл в eMaktab.');
+    if (!(r.captcha && await this.askCaptcha(r.captcha))) await this.reply('Не получилось взять новую картинку. Нажми /retry.');
   }
 
   async withSession(fn) {
@@ -634,6 +673,11 @@ export class BotLogic {
     const isMenu = text.startsWith('/') || Object.values(BTN).includes(text);
     const state = await this.s.get('state');
     if (state && isMenu) await this.s.delete('state');
+    // ждём цифры с капчи (10 минут)
+    if (!isMenu && /^[\d\s]{3,10}$/.test(text)) {
+      const cap = await this.s.get('captcha');
+      if (cap && Date.now() - cap.at < 10 * 60 * 1000 && await this.solveCaptcha(text)) return;
+    }
     if (state?.step === 'hw_text' && !isMenu) return this.createOwnHw(state, text, state.photos || []);
     if (state?.step === 'dp_task' && !isMenu) return this.saveDopTask(state.id, text, state.photos || []);
     if (state?.step === 'hw_newphotos' && !isMenu) {
@@ -805,6 +849,7 @@ export class BotLogic {
           kb([[btn('✅ Готово', `hi:${a}:a:`)]]));
         break;
       // --- настройки ---
+      case 'cap': await this.newCaptcha(); break;
       case 'st': {
         const st = await this.settings();
         const off = new Set(st.siteHwOff);

@@ -125,10 +125,8 @@ export class Emaktab {
   }
 
   // Возвращает { ok, reason }: reason = 'captcha' | 'wrong' | null
-  async doLogin() {
-    await this.clearJar();
-    const { res } = await this.request(this.loginUrl);
-    const html = await res.text();
+  // Поля формы входа со страницы.
+  parseForm(html) {
     const form = {};
     for (const tag of html.match(/<input[^>]*>/g) || []) {
       if (/type="submit"/i.test(tag)) continue;
@@ -137,13 +135,25 @@ export class Emaktab {
       const val = tag.match(/value="([^"]*)"/);
       form[decode(name[1])] = val ? decode(val[1]) : '';
     }
-    if (!('login' in form) || !('password' in form)) return { ok: false, reason: 'form' };
-    if ((form.exceededAttempts || '').toLowerCase() === 'true') return { ok: false, reason: 'captcha' };
-    form.login = this.login;
-    form.password = this.password;
+    return form;
+  }
+
+  // Капча со страницы: id и адрес картинки (картинку отдаём человеку, он вводит цифры).
+  captchaFrom(html, form) {
+    const img = html.match(/<img[^>]*class="captcha__image"[^>]*src="([^"]+)"/i) || html.match(/<img[^>]*src="([^"]+)"[^>]*class="captcha__image"/i);
+    const id = form['Captcha.Id'];
+    if (!id && !img) return null;
+    const src = img ? decode(img[1]) : `${new URL(this.loginUrl).origin}/captcha/true/${id}`;
+    return { form, image: new URL(src, this.loginUrl).toString() };
+  }
+
+  // Отправка формы входа. Возвращает { ok, reason, detail, captcha }.
+  async submitLogin(form, captchaAnswer = null) {
+    const f = { ...form, login: this.login, password: this.password };
+    if (captchaAnswer !== null) f['Captcha.Input'] = captchaAnswer;
     const r = await this.request(this.loginUrl, {
       method: 'POST',
-      body: new URLSearchParams(form).toString(),
+      body: new URLSearchParams(f).toString(),
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
         Origin: new URL(this.loginUrl).origin,
@@ -152,11 +162,33 @@ export class Emaktab {
     });
     const text = await r.res.text();
     if (this.isLoginUrl(r.url)) {
-      const captcha = /name="exceededAttempts"[^>]*value="True"/i.test(text);
-      return { ok: false, reason: captcha ? 'captcha' : 'wrong', detail: loginDetail(r, text) };
+      const next = this.parseForm(text);
+      const captcha = /name="exceededAttempts"[^>]*value="True"/i.test(text) || /isWrongCaptcha\\x22\\x3atrue/.test(text);
+      await this.saveJar(); // cookies нужны, чтобы потом отправить ответ на капчу
+      return { ok: false, reason: captcha ? 'captcha' : 'wrong', detail: loginDetail(r, text), captcha: captcha ? this.captchaFrom(text, next) : null };
     }
     await this.saveJar();
     return { ok: true, reason: null };
+  }
+
+  async doLogin() {
+    await this.clearJar();
+    const { res } = await this.request(this.loginUrl);
+    const html = await res.text();
+    const form = this.parseForm(html);
+    if (!('login' in form) || !('password' in form)) return { ok: false, reason: 'form' };
+    if ((form.exceededAttempts || '').toLowerCase() === 'true') {
+      await this.saveJar();
+      return { ok: false, reason: 'captcha', captcha: this.captchaFrom(html, form) };
+    }
+    return this.submitLogin(form);
+  }
+
+  // Картинка капчи (с теми же cookies, что и форма).
+  async captchaImage(url) {
+    const { res } = await this.request(url);
+    if (res.status !== 200) return null;
+    return new Uint8Array(await res.arrayBuffer());
   }
 
   // JSON из внутреннего API. Без входа — бросает NeedLogin.

@@ -15,7 +15,7 @@ const diary = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/diary_long.json
 const quarter1 = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/quarter_1.json'), 'utf8'));
 const quarter2 = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/quarter_2.json'), 'utf8'));
 
-const server = { sessions: new Set(), password: 'secret', calls: [], msgId: 100, mutate: null, logins: 0 };
+const server = { sessions: new Set(), password: 'secret', calls: [], msgId: 100, mutate: null, logins: 0, captcha: false, capN: 0 };
 
 function cookies(req) {
   return Object.fromEntries((req.headers.cookie || '').split(/;\s*/).filter(Boolean).map((c) => c.split('=')));
@@ -34,7 +34,8 @@ http.createServer((req, res) => {
     // ---- Telegram ----
     if (url.pathname.startsWith('/bot')) {
       const method = url.pathname.split('/').pop();
-      const payload = JSON.parse(body || '{}');
+      let payload;
+      try { payload = JSON.parse(body || '{}'); } catch { payload = { multipart: true, caption: (body.match(/name="caption"\r\n\r\n([^\r]*)/) || [])[1] }; }
       if (method === 'getMe') return send(200, { ok: true, result: { username: 'test_bot' } }, 'application/json');
       if (method === 'getStickerSet') {
         if (!server.emojiSet) return send(200, { ok: false, description: 'STICKERSET_INVALID' }, 'application/json');
@@ -46,8 +47,15 @@ http.createServer((req, res) => {
     }
     // ---- login.emaktab ----
     if (host === '127.0.0.1') {
-      if (req.method === 'GET') return send(200, loginHtml);
+      const capHtml = () => loginHtml.replaceAll('https://login.emaktab.uz/captcha', 'http://127.0.0.1:8777/captcha').replace('name="exceededAttempts" type="hidden" value="False"', 'name="exceededAttempts" type="hidden" value="True"')
+        .replace(/captcha\/true\/[0-9a-f-]+/g, `captcha/true/cap${++server.capN}`).replace(/(name="Captcha.Id" class="captcha__value" type="hidden" value=")[^"]*/, `$1cap${server.capN}`);
+      if (url.pathname.startsWith('/captcha/')) return send(200, 'PNGDATA', 'image/png');
+      if (req.method === 'GET') return send(200, server.captcha ? capHtml() : loginHtml);
       const form = new URLSearchParams(body);
+      if (server.captcha) {
+        if (form.get('Captcha.Input') !== '4821' || form.get('Captcha.Id') !== `cap${server.capN}`) return send(200, capHtml());
+        server.captcha = false;
+      }
       if (form.get('password') !== server.password || !form.has('FingerprintId')) return send(200, loginHtml);
       server.logins++;
       const sid = `s${Math.random()}`;
@@ -271,6 +279,20 @@ check('/status: видно ошибку входа', /Последняя оши�
 server.password = 'secret';
 await bot.handleUpdate(msg('/retry')); c = take(); show(c);
 check('/retry: вход снова работает', c.length === 1 && c.some((x) => /Снова получилось|работает/.test(text(x))));
+// капча: бот присылает картинку, человек вводит цифры
+server.captcha = true; server.capN = 0;
+server.sessions.clear();
+await storage.put('week:2026-11-16', { ...(await storage.get('week:2026-11-16')), at: 0 });
+await bot.handleUpdate(msg('/retry')); c = take();
+check('капча: прислана картинка', c.some((x) => x.method === 'sendPhoto' && /капчу/.test(x.payload.caption || '')));
+await bot.handleUpdate(msg('1111')); c = take();
+check('капча: неверные цифры — новая картинка', c.some((x) => x.method === 'sendPhoto' && /Не те цифры/.test(x.payload.caption || '')));
+const lc = server.logins;
+await bot.handleUpdate(msg('48 21')); c = take();
+check('капча: верные цифры — вошёл', server.logins === lc + 1 && c.some((x) => /Вошёл в eMaktab/.test(text(x))) && !(await storage.get('auth')).pausedUntil);
+await bot.handleUpdate(msg('сегодня')); c = take();
+check('после капчи всё работает', /Понедельник|Вторник/.test(text(c[0])) && !c.some((x) => /Не могу войти/.test(text(x))));
+
 // две проверки в одну минуту при истёкшей сессии — один вход, а не два
 server.sessions.clear();
 for (const k of ['week:2026-11-16', 'ctx']) { const v = await storage.get(k); if (v) await storage.put(k, { ...v, at: 0 }); }

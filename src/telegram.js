@@ -21,6 +21,20 @@ export class Telegram {
     return data;
   }
 
+  // Фото из байтов (капча с сайта).
+  async sendPhotoBytes(chatId, bytes, caption, extra = {}) {
+    const fd = new FormData();
+    fd.append('chat_id', String(chatId));
+    fd.append('caption', caption);
+    fd.append('parse_mode', 'HTML');
+    if (extra.reply_markup) fd.append('reply_markup', JSON.stringify(decorateMarkup(extra.reply_markup)));
+    fd.append('photo', new Blob([bytes], { type: 'image/png' }), 'captcha.png');
+    const res = await this.fetch(`${this.base}/sendPhoto`, { method: 'POST', body: fd });
+    const data = await res.json().catch(() => ({ ok: false }));
+    if (!data.ok) console.log(`telegram sendPhoto: ${data.description}`);
+    return data;
+  }
+
   send(chatId, text, extra = {}) {
     return this.call('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', ...extra });
   }
