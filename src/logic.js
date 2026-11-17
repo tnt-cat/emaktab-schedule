@@ -3,6 +3,7 @@ import { Emaktab, NeedLogin, compactDiary, compactQuarter } from './emaktab.js';
 import { Telegram } from './telegram.js';
 import { taskMethods } from './tasks.js';
 import { gradeMethods } from './grades.js';
+import { bookMethods } from './books.js';
 import {
   dayHtml, weekHtml, profileHtml, hwListHtml, hwItemHtml, esc, subjName, DIFF, DIFF_NAME, IMP,
 } from './render.js';
@@ -38,10 +39,11 @@ const HELP = [
   '',
   '📖 Домашка — список заданий по важности, фильтр по сложности, своя запись с фото.',
   '👤 Профиль — четверть, пропуски, все оценки и итог за год.',
-  '⚙️ Настройки — домашка с сайта по предметам, проекты, допы, напоминания.',
+  '⚙️ Настройки — домашка с сайта по предметам, проекты, допы, хобби, напоминания, книги.',
+  '📚 Книги — пришли PDF (или ссылку на Google Диск), потом пиши <code>рус стр 51</code> или <code>инфа п18</code>.',
   '',
   '🔔 Через час после уроков (без уроков — в 14:00) присылаю одну сводку напоминаний.',
-  '🔄 В 00:00, 06:00, 12:00 и 18:00 проверяю eMaktab: изменения расписания и новые оценки.',
+  '🔄 Расписание проверяю в 00:00, 06:00, 12:00 и 18:00, новые оценки — каждые 15 минут с 8:00 до 23:00.',
   '',
   '/check — проверить прямо сейчас',
   '/retry — снова попробовать войти в eMaktab',
@@ -57,6 +59,7 @@ export class BotLogic {
     this.s = storage;
     this.scheduler = scheduler;
     this.env = env;
+    this.http = fetchImpl || ((...a) => fetch(...a));
     this.owner = String(env.OWNER_ID);
     this.tg = new Telegram(env.BOT_TOKEN, { api: env.TG_API, fetchImpl });
     this.em = new Emaktab({
@@ -343,8 +346,10 @@ export class BotLogic {
     const i = (v) => btn(`${it.imp === v ? '• ' : ''}${IMP[v]}`, `hp:${it.key}:${v}`);
     const photoRow = [btn('📎 Добавить фото', `ha:${it.key}`)];
     if (it.photos?.length) photoRow.unshift(btn(`📷 Фото (${it.photos.length})`, `hs:${it.key}`));
+    const top = [btn(it.done ? '↩️ Не сделано' : '✅ Сделано', `hd:${it.key}`)];
+    if (!it.done) top.unshift(btn(it.started ? '📖 Страницы' : '▶️ Начать', `hg:${it.key}`));
     return kb([
-      [btn(it.done ? '↩️ Не сделано' : '✅ Сделано', `hd:${it.key}`)],
+      top,
       [d(1), d(2), d(3)],
       [i(1), i(2), i(3), i(4)],
       photoRow,
@@ -618,6 +623,7 @@ export class BotLogic {
       await this.loadEmoji();
       if (u.callback_query) await this.onCallback(u.callback_query);
       else if (u.message?.photo) await this.onPhoto(u.message);
+      else if (u.message?.document) await this.onDocument(u.message);
       else if (u.message?.text) await this.onText(u.message.text.trim());
     } catch (e) {
       if (u.callback_query) await this.tg.call('answerCallbackQuery', { callback_query_id: u.callback_query.id });
@@ -775,6 +781,12 @@ export class BotLogic {
       if (!r.recovered) await this.reply('✅ Вход в eMaktab работает.');
       return;
     }
+    // книга по ссылке (Google Диск или прямая ссылка на PDF)
+    const link = text.match(/https?:\/\/\S+/);
+    if (link && (/drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com/.test(link[0]) || /\.pdf(\?|$)/i.test(link[0]))) {
+      return this.startBook({ src: 'url', url: link[0], name: '', size: 0 });
+    }
+    if (await this.onBookQuery(text)) return;
     const iso = parseDateQuery(text, today);
     if (iso) return this.showDay(iso);
     await this.reply(`Не понял 🤔\n\n${HELP}`, MAIN_KEYBOARD);
@@ -805,6 +817,19 @@ export class BotLogic {
         const it = await this.getHwItem(a);
         if (!it) toast = 'Задание не найдено';
         else await this.tg.sendRich(this.owner, hwItemHtml(it), { reply_markup: this.hwItemKeyboard(it, `hl:${b || 'a'}:${c}`) });
+        break;
+      }
+      case 'hg': {
+        const it = await this.getHwItem(a);
+        if (!it) { toast = 'Задание не найдено'; break; }
+        if (!it.started) {
+          await this.updateHw(a, { started: true });
+          await edit(hwItemHtml({ ...it, started: true }), this.hwItemKeyboard({ ...it, started: true }));
+        }
+        const r = await this.sendPagesForText('s', it.subjId, it.text);
+        toast = r === 'sent' ? null : it.started
+          ? { nobook: 'Книги по этому предмету нет', norefs: 'В задании нет страниц или параграфа', off: 'Страницы выключены в настройках', none: 'Таких страниц в книге нет' }[r]
+          : '⏳ В процессе';
         break;
       }
       case 'hd': case 'hf': case 'hp': {
@@ -888,7 +913,8 @@ export class BotLogic {
         break;
       }
       default: {
-        const r = (await this.onTaskCallback(kind, a, b, msgId)) || (await this.onGradeCallback(kind, a, b, msgId));
+        const r = (await this.onTaskCallback(kind, a, b, msgId)) || (await this.onGradeCallback(kind, a, b, msgId))
+          || (await this.onBookCallback(kind, a, b, c, msgId));
         if (typeof r === 'string') toast = r;
       }
     }
@@ -898,6 +924,7 @@ export class BotLogic {
   // ======================= первичная настройка =======================
 
   async setup(origin, secret) {
+    await this.s.put('origin', origin);
     // после обновления бота — сразу новая попытка входа, без ожидания паузы
     const auth = await this.s.get('auth');
     if (auth?.pausedUntil) await this.s.put('auth', { ...auth, pausedUntil: 0 });
@@ -939,4 +966,4 @@ export class BotLogic {
   }
 }
 
-Object.assign(BotLogic.prototype, taskMethods, gradeMethods);
+Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods);

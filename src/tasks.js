@@ -60,7 +60,7 @@ export const taskMethods = {
         [btn('📖 Домашка с сайта по предметам', 'sm:hw')],
         [btn('🎓 Допы', 'sm:dp'), btn('🎯 Хобби', 'sm:hb')],
         [btn('📂 Проекты', 'sm:pj'), btn('⏰ Напоминания', 'sm:rm')],
-        [btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se')],
+        [btn('📚 Книги', 'sm:bk'), btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se')],
       ]),
     };
   },
@@ -200,7 +200,7 @@ export const taskMethods = {
     const r = [];
     if (p.kind === 'count') {
       r.push([btn(`+${p.perDay}`, `pa:${p.id}:${p.perDay}`), btn('+10', `pa:${p.id}:10`), btn('+1', `pa:${p.id}:1`), btn('−1', `pa:${p.id}:-1`)]);
-      r.push([btn('✏️ Своё число', `pe:${p.id}`)]);
+      r.push([btn('▶️ Начать', `pg:${p.id}`), btn('✏️ Своё число', `pe:${p.id}`)]);
     } else {
       const items = p.items.map((i, idx) => btn(`${i.done ? '✅' : '⬜'} ${i.name}`.slice(0, 40), `pt:${p.id}:${idx}`));
       for (let i = 0; i < items.length && i < 40; i += 2) r.push(items.slice(i, i + 2));
@@ -220,6 +220,7 @@ export const taskMethods = {
       + `<tr><td>Статус</td><td>${d.task ? (d.taskDone ? '✅ сделано' : '⏳ не сделано') : '—'}</td></tr></table>`;
     const r = [[btn('✍️ Записать задание', `dt:${d.id}`)]];
     if (d.task) r[0].push(btn(d.taskDone ? '↩️ Не сделано' : '✅ Сделал', `dd:${d.id}`));
+    if (d.task && !d.taskDone) r.push([btn('▶️ Начать', `dg:${d.id}`)]);
     if (d.task && d.photos?.length) r.push([btn(`📷 Фото (${d.photos.length})`, `dph:${d.id}`)]);
     r.push([btn('🗑 Удалить', `dx:${d.id}`), btn('◀ Допы', 'sm:dp')]);
     return { html: h, markup: kb(r) };
@@ -378,7 +379,7 @@ export const taskMethods = {
       case 'sm': {
         const s = a === 'hw' ? await this.settingsScreen() : a === 'pj' ? await this.projectsMenu()
           : a === 'dp' ? await this.dopsMenu() : a === 'hb' ? await this.hobbiesMenu()
-            : a === 'rm' ? await this.remindersMenu() : await this.settingsMenu();
+            : a === 'rm' ? await this.remindersMenu() : a === 'bk' ? await this.booksMenu() : await this.settingsMenu();
         await editText(s.text, s.markup);
         return true;
       }
@@ -407,6 +408,18 @@ export const taskMethods = {
         return true;
       }
       case 'pa': await this.projectAdd(a, Number(b), msgId); return true;
+      case 'pg': {
+        const p = await this.s.get(`proj:${a}`);
+        if (!p) return true;
+        const r = await this.projectPages(p);
+        return { nobook: 'К проекту не привязана книга', off: 'Страницы выключены в настройках', norefs: 'Для списка пунктов страниц нет' }[r] || true;
+      }
+      case 'dg': {
+        const d = await this.s.get(`dop:${a}`);
+        if (!d?.task) return true;
+        const r = await this.sendPagesForText('d', a, d.task);
+        return { nobook: 'К допам не привязана книга', off: 'Страницы выключены в настройках', norefs: 'В задании нет страниц или параграфа', none: 'Таких страниц в книге нет' }[r] || true;
+      }
       case 'pe':
         await this.s.put('state', { step: 'pj_add', id: a });
         await this.reply('✏️ Сколько сделал сейчас? Напиши число (можно с минусом, чтобы исправить).', cancel);

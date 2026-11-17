@@ -15,7 +15,7 @@ const diary = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/diary_long.json
 const quarter1 = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/quarter_1.json'), 'utf8'));
 const quarter2 = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/quarter_2.json'), 'utf8'));
 
-const server = { sessions: new Set(), password: 'secret', calls: [], msgId: 100, mutate: null, logins: 0, captcha: false, capN: 0, capIds: new Set() };
+const server = { sessions: new Set(), password: 'secret', calls: [], msgId: 100, mutate: null, logins: 0, captcha: false, capN: 0, capIds: new Set(), gh: [] };
 
 function cookies(req) {
   return Object.fromEntries((req.headers.cookie || '').split(/;\s*/).filter(Boolean).map((c) => c.split('=')));
@@ -31,6 +31,11 @@ http.createServer((req, res) => {
       res.writeHead(code, { 'Content-Type': type, ...extra });
       res.end(typeof data === 'string' ? data : JSON.stringify(data));
     };
+    // ---- GitHub ----
+    if (url.pathname.startsWith('/gh/')) {
+      server.gh.push({ method: req.method, path: url.pathname, body: body ? JSON.parse(body) : null });
+      return send(204, '');
+    }
     // ---- Telegram ----
     if (url.pathname.startsWith('/bot')) {
       const method = url.pathname.split('/').pop();
@@ -111,6 +116,7 @@ const bot = new BotLogic({
     OWNER_ID: '42', BOT_TOKEN: 'TOKEN', TG_API: `http://localhost:${PORT}`,
     EMAKTAB_LOGIN: 'user', EMAKTAB_PASSWORD: 'secret',
     EMAKTAB_LOGIN_URL: `http://127.0.0.1:${PORT}/`, EMAKTAB_SITE: `http://localhost:${PORT}`,
+    GH_TOKEN: 'ghtok', GH_REPO: 'me/repo', GH_API: `http://localhost:${PORT}/gh`,
   },
 });
 
@@ -535,6 +541,52 @@ await bot.handleUpdate(cb(`gs:${chemBtn.callback_data.split(':')[1]}:0`)); c = t
 check('1 четверть: Химия 76 → «4»', /Баллы<\/td><td>76/.test(text(c[0])) && /«4»/.test(text(c[0])) && /До «5» \(86\) не хватает 10/.test(text(c[0])));
 await bot.handleUpdate(cb('gy')); c = take(); show(c);
 check('Итог за год: Алгебра 60 (3) в 1 четверти', /<td>Алгебра<\/td><td>60 <b>\(3\)<\/b><\/td>/.test(text(c[0])));
+
+// ===================== книги =====================
+const docMsg = (name, size) => ({ message: { chat: { id: 42 }, document: { file_id: 'DOC1', file_name: name, mime_type: 'application/pdf', file_size: size } } });
+await bot.handleUpdate(docMsg('Большая.pdf', 30 * 1024 * 1024)); c = take();
+check('Книга > 20 МБ: просит ссылку на Google Диск', /Google Диск/.test(text(c[0])) && server.gh.length === 0);
+await bot.handleUpdate(docMsg('Русский язык 10 класс.pdf', 5 * 1024 * 1024)); c = take();
+const disp = server.gh.find((g) => g.path.endsWith('/actions/workflows/books.yml/dispatches'));
+check('Книга: запуск обработки на GitHub + предупреждение', !!disp && disp.body.inputs.file_id === 'DOC1' && /2–5 минут/.test(text(c[0])));
+const bid = disp.body.inputs.id;
+const pages = Array.from({ length: 20 }, (_, i) => `P${i + 1}`);
+await bot.bookDone({ id: bid, ok: true, name: 'Русский язык 10 класс.pdf', size: 5 * 1024 * 1024, asset: 7, pages, offset: 2, paras: { 5: [4, 6] } });
+c = take();
+check('Книга готова и сама привязана к русскому', /Книга готова/.test(text(c[0])) && /Рус/.test(text(c[0])) && (await storage.get(`book:${bid}`)).target?.type === 's');
+await bot.handleUpdate(msg('рус стр 3')); c = take();
+check('«рус стр 3» → страница с учётом сдвига', c[0]?.method === 'sendPhoto' && c[0].payload.photo === 'P5');
+await bot.handleUpdate(msg('Рус стр 3-5')); c = take();
+check('«Рус стр 3-5» → альбом из 3 страниц', c[0]?.method === 'sendMediaGroup' && c[0].payload.media.map((m) => m.media).join() === 'P5,P6,P7');
+await bot.handleUpdate(msg('рус п5')); c = take();
+check('«рус п5» → страницы параграфа', c[0]?.method === 'sendMediaGroup' && c[0].payload.media.map((m) => m.media).join() === 'P4,P5,P6');
+await bot.handleUpdate(msg('стр 4')); c = take();
+check('«стр 4» без предмета, книга одна — сразу страница', c[0]?.payload.photo === 'P6');
+await bot.handleUpdate(msg('химия стр 4')); c = take();
+check('Нет книги по предмету — так и пишет', /книги нет/.test(text(c[0])));
+// домашка: «Начать» присылает страницы из задания
+const rusId = (await bot.bookTargets()).find((t) => /Рус/.test(t.name)).id;
+await storage.put('myhw:bk1', { id: 'bk1', subj: 'Рус.яз', subjId: rusId, date: '2026-11-18', n: 1, text: 'упр на стр 3', diff: 2, imp: 1, done: false, photos: [] });
+await bot.handleUpdate(cb('hi:mbk1:a:')); c = take();
+check('Карточка домашки: кнопка «▶️ Начать»', kbOf(c[0]).some((b) => b.callback_data === 'hg:mbk1'));
+await bot.handleUpdate(cb('hg:mbk1')); c = take();
+check('«Начать»: в процессе + страница из книги', (await storage.get('myhw:bk1')).started === true && c.some((x) => x.method === 'sendPhoto' && x.payload.photo === 'P5'));
+// повторная книга по русскому → спросит, заменить ли
+server.gh.length = 0;
+await bot.handleUpdate(docMsg('Русский язык новое издание.pdf', 4 * 1024 * 1024)); take();
+const bid2 = server.gh[0].body.inputs.id;
+await bot.bookDone({ id: bid2, ok: true, name: 'Русский язык новое издание.pdf', size: 4 * 1024 * 1024, asset: 8, pages: ['N1', 'N2'], offset: 0, paras: {} });
+c = take();
+const rep = kbOf(c[0]).find((b) => b.callback_data.startsWith('br:'));
+check('Вторая книга по русскому: спрашивает (заменить / для допов)', !!rep);
+await bot.handleUpdate(cb(rep.callback_data)); take();
+check('Замена: старая удалена (и с GitHub)', !(await storage.get(`book:${bid}`)) && server.gh.some((g) => g.method === 'DELETE' && g.path.endsWith('/releases/assets/7')));
+await bot.handleUpdate(cb('sm:bk')); c = take();
+check('Настройки → Книги: сколько занято из 2 ГБ', /1 шт · 4,0 МБ из 2 ГБ/.test(text(c[0])));
+await bot.handleUpdate(msg('https://drive.google.com/file/d/ABCDEFGHIJKLMNOPQRSTUVWX/view?usp=sharing')); c = take();
+check('Ссылка на Google Диск → обработка', server.gh.some((g) => g.body?.inputs?.url?.includes('drive.google.com')) && /Принял/.test(text(c[0])));
+await bot.bookDone({ id: server.gh.at(-1).body.inputs.id, ok: false, error: 'это не PDF' }); c = take();
+check('Ошибка обработки — сообщает', /Не получилось обработать книгу/.test(text(c[0])));
 
 console.log(fails ? `\n❌ Ошибок: ${fails}` : '\n✅ Все проверки прошли');
 process.exit(fails ? 1 : 0);

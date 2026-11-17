@@ -29,7 +29,7 @@ export const impIc = (v, o) => ic(`i${v}`, o);
 export function hwLine(it, { withDate = false, table = false } = {}) {
   const head = `${diffIc(it.diff, { table })}${impIc(it.imp, { table })}`;
   const date = withDate ? ` <i>(${shortHuman(it.date)})</i>` : '';
-  const text = it.done ? `<s>${esc(it.text)}</s> ${ic('done', { table })}` : esc(it.text);
+  const text = it.done ? `<s>${esc(it.text)}</s> ${ic('done', { table })}` : `${esc(it.text)}${it.started ? ` ${ic('wait', { table })}` : ''}`;
   const tags = `${it.own ? '' : ` ${ic('site', { table })}`}${it.photos?.length ? ` ${ic('photo', { table })}` : ''}`;
   return `${head} <b>${esc(subjName(it.subj))}</b>${date}: ${text}${tags}`;
 }
@@ -173,7 +173,7 @@ export function hwItemHtml(it) {
     ['Сложность', DIFF_NAME[it.diff]],
     ['Важность', String(it.imp)],
     ['Откуда', it.own ? 'записал сам' : 'с сайта'],
-    ['Статус', it.done ? 'сделано' : 'не сделано'],
+    ['Статус', it.done ? 'сделано' : it.started ? 'в процессе' : 'не сделано'],
   ];
   if (it.photos?.length) rows.push(['Фото', String(it.photos.length)]);
   const badges = `${diffIc(it.diff)}${impIc(it.imp)}${it.own ? '' : ic('site')}${it.done ? ic('done') : ''}${it.photos?.length ? ic('photo') : ''}`;

@@ -1,0 +1,57 @@
+name: Книга
+
+# Запускает бот, когда ему прислали PDF или ссылку на книгу.
+on:
+  workflow_dispatch:
+    inputs:
+      id: { description: "id книги", required: true }
+      file_id: { description: "файл в Telegram", required: false, default: "" }
+      url: { description: "ссылка на PDF", required: false, default: "" }
+      name: { description: "название файла", required: false, default: "" }
+      callback: { description: "адрес бота", required: true }
+
+permissions:
+  contents: write
+
+concurrency: books
+
+jobs:
+  book:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Установка
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq poppler-utils tesseract-ocr tesseract-ocr-rus tesseract-ocr-uzb > /dev/null
+          pip install -q pillow requests gdown
+
+      - name: Обработка книги
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          BOOK_ID: ${{ inputs.id }}
+          BOOK_FILE_ID: ${{ inputs.file_id }}
+          BOOK_URL: ${{ inputs.url }}
+          BOOK_NAME: ${{ inputs.name }}
+          BOOK_CALLBACK: ${{ inputs.callback }}
+        run: |
+          export OWNER_ID=$(grep -oP 'OWNER_ID = "\K[0-9]+' wrangler.toml)
+          python tools/book.py
+
+      - name: Сообщить боту об ошибке
+        if: failure()
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          BOOK_ID: ${{ inputs.id }}
+          BOOK_CALLBACK: ${{ inputs.callback }}
+        run: |
+          SECRET=$(printf 'books:%s' "$BOT_TOKEN" | sha256sum | cut -c1-48)
+          curl -sS -X POST "$BOOK_CALLBACK/books" -H "X-Books-Secret: $SECRET" -H 'Content-Type: application/json' \
+            -d "{\"id\":\"$BOOK_ID\",\"ok\":false,\"error\":\"обработка на GitHub упала — подробности в Actions\"}" || true

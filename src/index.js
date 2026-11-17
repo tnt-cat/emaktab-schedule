@@ -2,8 +2,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import { BotLogic } from './logic.js';
 
-async function webhookSecret(env) {
-  const data = new TextEncoder().encode(`webhook:${env.BOT_TOKEN}`);
+async function webhookSecret(env, kind = 'webhook') {
+  const data = new TextEncoder().encode(`${kind}:${env.BOT_TOKEN}`);
   const hash = await crypto.subtle.digest('SHA-256', data);
   return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 48);
 }
@@ -19,6 +19,7 @@ export class Bot extends DurableObject {
   cron() { return this.logic.cron(); }
   gradesCron() { return this.logic.gradesCron(); }
   setup(origin, secret) { return this.logic.setup(origin, secret); }
+  bookDone(data) { return this.logic.bookDone(data); }
 }
 
 const stub = (env) => env.BOT.get(env.BOT.idFromName('main'));
@@ -36,6 +37,11 @@ export default {
         console.log('update failed', e.stack || e);
       }
       return new Response('ok');
+    }
+    // GitHub закончил обработку книги
+    if (url.pathname === '/books' && request.method === 'POST') {
+      if (request.headers.get('X-Books-Secret') !== await webhookSecret(env, 'books')) return new Response('forbidden', { status: 403 });
+      return Response.json(await stub(env).bookDone(await request.json()));
     }
     if (url.pathname === '/setup') {
       const result = await stub(env).setup(url.origin, await webhookSecret(env));
