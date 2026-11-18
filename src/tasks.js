@@ -616,12 +616,22 @@ export const taskMethods = {
     const day = sent === today ? addDays(today, 1) : today;
     const at = Date.parse(`${day}T${await this.digestTime(day)}:00+05:00`);
     await this.s.put('digestAt', at);
-    if (this.scheduler) await this.scheduler(at);
+    await this.arm(at);
     return at;
+  },
+
+  // Будильник у объекта один: ставим на ближайшее из «сводка» и «закрыть пульт после 15 минут без действий»
+  async arm(digestAt) {
+    if (!this.scheduler) return;
+    const at = digestAt ?? (await this.s.get('digestAt'));
+    const panels = Object.values((await this.s.get('apOpen')) || {});
+    const t = Math.min(...[at, ...panels].filter((x) => Number.isFinite(x)));
+    if (Number.isFinite(t)) await this.scheduler(t);
   },
 
   async onAlarm() {
     try {
+      await this.closeIdlePanels().catch((e) => console.log('panels', e));
       await this.scheduleDigest();
     } catch (e) {
       console.log('alarm error', e.stack || e);

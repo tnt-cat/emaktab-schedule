@@ -1,6 +1,7 @@
 // Логика бота: команды, кнопки, расписание, домашка, профиль, проверка изменений.
 import { Emaktab, NeedLogin, compactDiary, compactQuarter } from './emaktab.js';
 import { Telegram } from './telegram.js';
+import { decorateMarkup } from './emoji.js';
 import { taskMethods } from './tasks.js';
 import { gradeMethods } from './grades.js';
 import { bookMethods } from './books.js';
@@ -68,6 +69,7 @@ export class BotLogic {
     this.http = fetchImpl || ((...a) => fetch(...a));
     this.owner = String(env.OWNER_ID);
     this.tg = new Telegram(env.BOT_TOKEN, { api: env.TG_API, fetchImpl });
+    this.tg.prepare = () => this.loadEmoji();
     this.em = new Emaktab({
       storage,
       login: env.EMAKTAB_LOGIN,
@@ -89,12 +91,23 @@ export class BotLogic {
 
   async _relogin({ force = false } = {}) {
     const auth = (await this.s.get('auth')) || { fails: 0 };
+    // ждём ответ на капчу — сами не входим вообще (ни по крону, ни после обновления): только /retry или цифры с картинки
+    if (!force && (auth.reason === 'captcha' || (await this.s.get('captcha')))) throw new AuthBlocked();
     if (!force && auth.pausedUntil && Date.now() < auth.pausedUntil) throw new AuthBlocked();
     // сначала без пароля — вдруг сайт ещё помнит бота
     if (await this.em.softLogin().catch(() => false)) {
       await this.s.put('auth', { fails: 0, lastOk: Date.now(), logins: auth.logins, soft: (auth.soft || 0) + 1 });
       if (auth.notified) await this.tg.send(this.owner, '✅ Снова получилось войти в eMaktab.');
       return { recovered: !!auth.notified };
+    }
+    // пароль не сохранён (вход «без запоминания»): сессия сайта закончилась — просим войти снова
+    if (this.env.COOKIES_ONLY === '1') {
+      await this.s.put('auth', { ...auth, reason: 'expired', failedAt: Date.now(), notified: true, pausedUntil: Date.now() + 365 * 24 * HOUR });
+      if (!auth.notified || force) {
+        await this.reply('🔑 Сайт eMaktab завершил сессию, а пароль я не сохранял. Войди снова — пока показываю сохранённые данные.');
+        await this.askCreds();
+      }
+      throw new AuthBlocked();
     }
     let r = await this.em.doLogin();
     // «не тот пароль» бывает случайным сбоем сайта — пробуем ещё раз через пару секунд
@@ -137,9 +150,10 @@ export class BotLogic {
         : r.reason === 'wrong' ? 'Сайт не пустил с логином и паролем (2 попытки).' : 'Не нашёл форму входа.';
       const site = (r.detail?.text ? `\nСайт пишет: «${r.detail.text}»` : '')
         + (capErr ? `\nКартинку капчи прислать не смог: ${capErr}.` : '');
+      const next = r.reason === 'captcha' ? 'Пока капча не решена, сам входить не буду — чтобы сайт не злился. '
+        : `Сам попробую снова через ${pause === HOUR ? 'час' : '6 часов'}. `;
       await this.tg.send(this.owner,
-        `⚠️ Не могу войти в eMaktab. ${why}${site}\n\nСам попробую снова через ${pause === HOUR ? 'час' : '6 часов'}. `
-        + 'Или нажми /retry. Пока показываю сохранённые данные.');
+        `⚠️ Не могу войти в eMaktab. ${why}${site}\n\n${next}Или нажми /retry. Пока показываю сохранённые данные.`);
     }
     throw new AuthBlocked();
   }
@@ -182,7 +196,11 @@ export class BotLogic {
   async newCaptcha() {
     await this.s.delete('captcha');
     const r = await this.em.doLogin();
-    if (r.ok) return void await this.reply('✅ Капча не понадобилась — вошёл в eMaktab.');
+    if (r.ok) {
+      const auth = (await this.s.get('auth')) || {};
+      await this.s.put('auth', { fails: 0, lastOk: Date.now(), logins: auth.logins });
+      return void await this.reply('✅ Капча не понадобилась — вошёл в eMaktab.');
+    }
     const res = r.captcha ? await this.askCaptcha(r.captcha) : 'нет капчи на странице';
     if (res !== true) await this.reply(`Не получилось взять новую картинку (${esc(res)}). Нажми /retry.`);
   }
@@ -675,6 +693,8 @@ export class BotLogic {
       // основной бот: счётчик запросов, пульт, пользователи с доступом, чужие
       await this.countReq(chatId === this.owner ? 'owner' : `u:${chatId}`);
       if (await this.isAdminUpdate(u, chatId)) return this.onAdmin(u, chatId);
+      // любая кнопка или команда не из пульта — пульт закрывается
+      await this.closePanelIfOpen(chatId);
       if (chatId !== this.owner) {
         const users = (await this.s.get('users')) || {};
         if (users[chatId]) return void await this.users(chatId, users[chatId]).userUpdate(u);
@@ -781,6 +801,15 @@ export class BotLogic {
     await this.s.put('state', { step: 'hw_newphotos', photos: [photo], caption, group, at: Date.now() });
     const s = await this.addHwStart('');
     await this.reply(`📷 Получил фото. ${s.text.replace('✍️ ', '')}`, s.markup);
+  }
+
+  // нижняя кнопка или команда (а не ответ на вопрос пульта)
+  isMenuText(raw) {
+    const t = String(raw || '').trim();
+    if (!t) return false;
+    if (t.startsWith('/')) return true;
+    const plain = (x) => x.replace(/^\S+\s/u, '');
+    return Object.values(BTN).some((b) => b === t || plain(b) === t || plain(b) === plain(t));
   }
 
   async onText(raw) {
@@ -1069,10 +1098,61 @@ export class BotLogic {
     return true;
   }
 
+  // Адрес окна входа (Mini App) с одноразовым кодом
+  async appUrl(mode, nonce, extra = '') {
+    const base = this.env.APP_URL || (await this.s.get('origin'));
+    return base ? `${base.replace(/\/$/, '')}/app?m=${mode}&n=${nonce}${extra}` : null;
+  }
+
+  newNonce() {
+    return [...crypto.getRandomValues(new Uint8Array(18))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
   async askCreds() {
+    const n = this.newNonce();
+    const url = await this.appUrl('login', n);
+    if (url) {
+      await this.s.delete('state');
+      const old = await this.s.get('appNonce');
+      if (old?.msg) await this.tg.deleteMany(this.owner, [old.msg]);
+      const r = await this.reply('🔑 Чтобы бот видел твой дневник, войди в eMaktab через защищённое окно.\n\n'
+        + 'Логин и пароль не попадут в чат, а хранятся только в зашифрованном виде. Кнопка работает 10 минут.',
+      kb([[{ text: '🔑 Войти в eMaktab', web_app: { url } }], [btn('✖️ Не сейчас', 'hc')]]));
+      await this.s.put('appNonce', { n, exp: Date.now() + 10 * 60 * 1000, tries: 0, msg: r?.result?.message_id || null });
+      return;
+    }
+    // запасной путь (адрес бота ещё неизвестен): ввод в чат, сообщения сразу удаляются
     await this.s.put('state', { step: 'cred_login' });
     await this.reply('🔑 Чтобы бот видел твой дневник, напиши <b>логин</b> от eMaktab.\n\nСообщения с логином и паролем я сразу удалю из чата, '
       + 'а хранить буду только в зашифрованном виде.', kb([[btn('✖️ Не сейчас', 'hc')]]));
+  }
+
+  // Окно входа прислало логин и пароль (подпись Telegram уже проверена)
+  async appLogin({ nonce, login, password, remember }) {
+    const w = await this.s.get('appNonce');
+    if (!w || w.n !== nonce || Date.now() > w.exp) return { ok: false, msg: 'Кнопка устарела — открой вход заново: ⚙️ Настройки → 🔑 Вход в eMaktab.', done: true };
+    if ((w.tries || 0) >= 5) {
+      await this.s.delete('appNonce');
+      return { ok: false, msg: 'Слишком много попыток. Открой вход заново из настроек.', done: true };
+    }
+    login = String(login || '').trim().slice(0, 100);
+    password = String(password || '').slice(0, 100);
+    if (!login || !password) return { ok: false, msg: 'Нужны логин и пароль.' };
+    if (!this.credsHook) return { ok: false, msg: 'Нет доступа.', done: true };
+    await this.s.put('appNonce', { ...w, tries: (w.tries || 0) + 1 });
+    const r = await this.credsHook(login, password, remember !== false);
+    if (r === true) {
+      await this.s.delete('appNonce');
+      if (w.msg) await this.tg.deleteMany(this.owner, [w.msg]);
+      await this.reply(`✅ Вошёл в eMaktab. Теперь бот видит твой дневник.${remember === false ? '\nПароль не сохранён — когда сайт завершит сессию, попрошу войти снова.' : ''}`);
+      return { ok: true };
+    }
+    if (/капч/.test(String(r))) {
+      await this.s.delete('appNonce');
+      if (w.msg) await this.tg.deleteMany(this.owner, [w.msg]);
+      return { ok: false, msg: 'Сайт просит капчу — напиши в чат цифры с картинки.', done: true };
+    }
+    return { ok: false, msg: `Не вошёл: ${r}.` };
   }
 
   async onCredLogin(text) {
@@ -1096,11 +1176,25 @@ export class BotLogic {
       : `⚠️ Не вошёл: ${esc(String(r))}. Попробуй ещё раз: ⚙️ Настройки → 🔑 Вход в eMaktab.`);
   }
 
+  // После обновления бота или набора иконок: свежие иконки, а если нижние кнопки изменились —
+  // тихо присылаем их заново (сообщение сразу удаляется, клавиатура остаётся)
+  async refreshUi() {
+    await this.s.delete('emojiMap');
+    await this.loadEmoji();
+    const sig = JSON.stringify(decorateMarkup(MAIN_KEYBOARD));
+    if ((await this.s.get('kbSig')) === sig) return false;
+    const r = await this.tg.call('sendMessage', { chat_id: this.owner, text: '🔄 Обновил кнопки', reply_markup: MAIN_KEYBOARD, disable_notification: true });
+    if (!r?.ok) return false;
+    await this.tg.deleteMany(this.owner, [r.result.message_id]);
+    await this.s.put('kbSig', sig);
+    return true;
+  }
+
   async setup(origin, secret) {
     await this.s.put('origin', origin);
-    // после обновления бота — сразу новая попытка входа, без ожидания паузы
+    // после обновления бота — новая попытка входа без ожидания паузы (но не когда ждём капчу)
     const auth = await this.s.get('auth');
-    if (auth?.pausedUntil) await this.s.put('auth', { ...auth, pausedUntil: 0 });
+    if (auth?.pausedUntil && auth.reason !== 'captcha') await this.s.put('auth', { ...auth, pausedUntil: 0 });
     const hook = await this.tg.call('setWebhook', {
       url: `${origin}/tg`,
       secret_token: secret,
@@ -1108,9 +1202,16 @@ export class BotLogic {
       drop_pending_updates: true,
     });
     const cmds = await this.tg.call('setMyCommands', { commands: this.commandList() });
-    // /pult в меню — только у тебя и у админов
-    await this.setAdminCommands(this.owner, true);
-    for (const id of Object.keys(await this.getAdmins())) await this.setAdminCommands(id, true);
+    // /pult — скрытая команда: ни в одном меню её нет (убираем старые личные меню с ней)
+    await this.setAdminCommands(this.owner);
+    for (const id of Object.keys(await this.getAdmins())) await this.setAdminCommands(id);
+    // свежие иконки и нижние кнопки — у себя и у всех пользователей (не чаще раза в минуту)
+    const last = (await this.s.get('uiRefreshAt')) || 0;
+    if (Date.now() - last > 60 * 1000) {
+      await this.s.put('uiRefreshAt', Date.now());
+      await this.refreshUi().catch((e) => console.log('refreshUi', e));
+      if (this.users) await this.fanOut('userRefresh');
+    }
     let first = 'skipped';
     try {
       if (!(await this.s.get('lastCheck'))) { await this.check({ notify: false }); first = 'ok'; }

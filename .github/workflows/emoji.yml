@@ -29,3 +29,7 @@ jobs:
         run: |
           export OWNER_ID=$(grep -oP 'OWNER_ID = "\K[0-9]+' wrangler.toml)
           cd tools && python make_emoji.py "${{ inputs.which || 'all' }}"
+
+      - name: Новые иконки — сразу в бот (у всех пользователей)
+        if: ${{ inputs.which != 'test' }}
+        run: curl -sS --max-time 120 "https://emaktab-bot.tnt-cat34.workers.dev/setup" || true

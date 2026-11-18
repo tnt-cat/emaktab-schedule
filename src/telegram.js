@@ -6,6 +6,13 @@ export class Telegram {
     this.base = `${api}/bot${token}`;
     this.fetch = fetchImpl || ((...a) => fetch(...a));
     this.rec = null; // { chat, ids } — запоминаем ответы бота, чтобы потом убрать их из чата
+    this.prepare = null; // перед отправкой: подгрузить свежие иконки (сводка по будильнику, крон, пульт…)
+  }
+
+  async ready(method) {
+    if (!this.prepare || this._prep || !/^(send|edit)/.test(method)) return;
+    this._prep = true;
+    try { await this.prepare(); } catch (e) { console.log('prepare', e); } finally { this._prep = false; }
   }
 
   // Удалить сообщения бота (до 100 за раз)
@@ -17,6 +24,7 @@ export class Telegram {
   }
 
   async call(method, payload = {}) {
+    await this.ready(method);
     if (payload.rich_message?.html) payload = { ...payload, rich_message: { ...payload.rich_message, html: decorate(payload.rich_message.html) } };
     else if (payload.text && payload.parse_mode === 'HTML') payload = { ...payload, text: decorate(payload.text) };
     if (payload.reply_markup) payload = { ...payload, reply_markup: decorateMarkup(payload.reply_markup) };
@@ -35,6 +43,7 @@ export class Telegram {
 
   // Фото из байтов (капча с сайта).
   async sendPhotoBytes(chatId, bytes, caption, extra = {}) {
+    await this.ready('sendPhoto');
     const fd = new FormData();
     fd.append('chat_id', String(chatId));
     fd.append('caption', caption);

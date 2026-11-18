@@ -6,6 +6,8 @@ workers_dev = true
 [vars]
 OWNER_ID = "6069244661"
 GH_REPO = "tnt-cat/emaktab-schedule"
+# адрес бота — для окна входа (Mini App)
+APP_URL = "https://emaktab-bot.tnt-cat34.workers.dev"
 
 # Время в cron — UTC (Ташкент = UTC+5).
 # 1) расписание: 00:05, 06:05, 12:05, 18:05;  2) новые оценки: каждые 15 минут с 08:00 до 22:45

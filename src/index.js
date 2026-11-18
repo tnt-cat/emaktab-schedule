@@ -1,6 +1,7 @@
 // Точка входа Cloudflare Worker.
 import { DurableObject } from 'cloudflare:workers';
 import { BotLogic } from './logic.js';
+import { APP_HTML, APP_JS, SEC_HEADERS, checkInitData } from './app.js';
 
 async function webhookSecret(env, kind = 'webhook') {
   const data = new TextEncoder().encode(`${kind}:${env.BOT_TOKEN}`);
@@ -29,10 +30,13 @@ async function slots(env) {
   for (const s of out) s.fp = await fingerprint(s.material);
   return out;
 }
-// Активная ячейка: новый (ещё не виденный) ключ, иначе тот, которым уже шифровали; без ключей — ключ из токена.
+// Активная ячейка: та, что указана в CREDS_ACTIVE (её ставит генератор ключа из пульта);
+// иначе новый (ещё не виденный) ключ, иначе тот, которым уже шифровали; без ключей — ключ из токена.
 async function activeKey(env, history, currentFp) {
   const list = await slots(env);
   if (!list.length) return { name: 'токен бота', material: `creds:${env.BOT_TOKEN}`, fp: await fingerprint(`creds:${env.BOT_TOKEN}`) };
+  const pinned = list.find((k) => k.name === env.CREDS_ACTIVE);
+  if (pinned) return pinned;
   const fresh = list.filter((k) => !history.includes(k.fp));
   return fresh[0] || list.find((k) => k.fp === currentFp) || list.find((k) => k.fp === history.at(-1)) || list[0];
 }
@@ -73,26 +77,32 @@ export class Bot extends DurableObject {
     this.build();
     ctx.blockConcurrencyWhile(async () => {
       this.profile = (await ctx.storage.get('profile')) || null;
-      const box = await ctx.storage.get('creds');
-      const hist = (await ctx.storage.get('keyHist')) || [];
-      this.key = await activeKey(env, box?.fp ? [...hist, box.fp] : hist, box?.fp);
-      if (box) {
-        const data = await decrypt(env, box);
-        if (data) {
-          this.creds = data;
-          if (box.fp !== this.key.fp) { // появился новый ключ — перешифровать
-            if (box.fp) await rememberKey(ctx.storage, box.fp);
-            await ctx.storage.put('creds', await encrypt(this.key, data));
-          }
-          await rememberKey(ctx.storage, this.key.fp);
-        } else {
-          // ключ потерян (сменили токен/ключ без старого) — просим ввести заново
-          await ctx.storage.delete('creds');
-          await ctx.storage.put('credsLost', true);
-        }
-      }
+      await this.loadCreds();
       this.build();
     });
+  }
+
+  // Читает зашифрованный логин/пароль; если активный ключ сменился — перешифровывает новым
+  async loadCreds() {
+    const st = this.c.storage;
+    const box = await st.get('creds');
+    const hist = (await st.get('keyHist')) || [];
+    this.key = await activeKey(this.e, box?.fp ? [...hist, box.fp] : hist, box?.fp);
+    if (!box) return null;
+    const data = await decrypt(this.e, box);
+    if (data) {
+      this.creds = data;
+      if (box.fp !== this.key.fp) { // появился новый ключ — перешифровать
+        if (box.fp) await rememberKey(st, box.fp);
+        await st.put('creds', await encrypt(this.key, data));
+      }
+      await rememberKey(st, this.key.fp);
+      return this.key.fp;
+    }
+    // ключ потерян (сменили токен/ключ без старого) — просим ввести заново
+    await st.delete('creds');
+    await st.put('credsLost', true);
+    return null;
   }
 
   build() {
@@ -106,13 +116,14 @@ export class Bot extends DurableObject {
       const full = p.mode !== 'nosite';
       env = {
         ...this.e, OWNER_ID: p.ownerId, LITE: '1', MODE: full ? 'full' : 'nosite',
-        NOSITE: full && login && password ? '' : '1', EMAKTAB_LOGIN: login || '', EMAKTAB_PASSWORD: password || '',
+        NOSITE: full && ((login && password) || p.cookiesOnly) ? '' : '1', EMAKTAB_LOGIN: login || '', EMAKTAB_PASSWORD: password || '',
+        COOKIES_ONLY: p.cookiesOnly && !(login && password) ? '1' : '',
       };
     }
     this.logic = new BotLogic({
       storage: this.c.storage, env, scheduler: (t) => this.c.storage.setAlarm(t),
       sister: p ? null : (id, rec) => userStub(this.e, id, rec),
-      creds: p ? (login, password) => this.saveCreds(login, password) : null,
+      creds: p ? (login, password, remember) => this.saveCreds(login, password, remember) : null,
       seal: { enc: (o) => encrypt(this.key, o), dec: (b) => decrypt(this.e, b) },
     });
     if (!p) {
@@ -122,16 +133,23 @@ export class Bot extends DurableObject {
         const k = await activeKey(this.e, hist, hist.at(-1));
         await rememberKey(this.c.storage, k.fp);
         const all = await slots(this.e);
-        return { active: k.name, other: all.length ? ['CREDS_KEY', 'CREDS_KEY_2'].find((n) => n !== k.name) : null, slots: all.map((x) => x.name) };
+        return { active: k.name, fp: k.fp, pinned: !!all.find((x) => x.name === this.e.CREDS_ACTIVE), slots: all.map((x) => ({ name: x.name, fp: x.fp })) };
       };
     }
   }
 
-  async saveCreds(login, password) {
+  // remember = false: пароль не сохраняем вообще — бот входит один раз и живёт на cookies сайта,
+  // а когда сайт завершит сессию, попросит войти снова
+  async saveCreds(login, password, remember = true) {
     this.creds = { login, password };
-    await this.c.storage.put('creds', await encrypt(this.key, this.creds));
-    await rememberKey(this.c.storage, this.key.fp);
+    if (remember) {
+      await this.c.storage.put('creds', await encrypt(this.key, this.creds));
+      await rememberKey(this.c.storage, this.key.fp);
+    } else await this.c.storage.delete('creds');
+    this.profile = { ...this.profile, cookiesOnly: !remember };
+    await this.c.storage.put('profile', this.profile);
     await this.c.storage.delete('jar');
+    await this.c.storage.delete('captcha');
     this.build();
     try {
       await this.logic.relogin({ force: true });
@@ -139,7 +157,9 @@ export class Bot extends DurableObject {
       return true;
     } catch {
       const a = await this.c.storage.get('auth');
-      return a?.reason === 'captcha' ? 'сайт просит капчу — картинка выше' : a?.reason === 'wrong' ? 'неверный логин или пароль' : 'сайт не пустил';
+      return a?.reason === 'captcha' ? 'сайт просит капчу — картинка в чате' : a?.reason === 'wrong' ? 'неверный логин или пароль' : 'сайт не пустил';
+    } finally {
+      if (!remember) { this.creds = null; this.build(); } // в памяти тоже не держим
     }
   }
 
@@ -150,15 +170,50 @@ export class Bot extends DurableObject {
   async setup(origin, secret) { await this.logic.countReq('deploy'); return this.logic.setup(origin, secret); }
   async bookDone(data) { await this.logic.countReq('books'); return this.logic.bookDone(data); }
   resetPin() { return this.logic.resetOwnerPin(); }
+  // окно входа: подпись Telegram уже проверена, uid — настоящий
+  async app(uid, body) {
+    await this.logic.countReq('app');
+    // не больше 10 запросов из окна за 10 минут с одного аккаунта
+    const key = `appRate:${uid}`;
+    const r = (await this.c.storage.get(key)) || { n: 0, since: Date.now() };
+    if (Date.now() - r.since > 10 * 60 * 1000) { r.n = 0; r.since = Date.now(); }
+    r.n++;
+    await this.c.storage.put(key, r);
+    if (r.n > 10) return { ok: false, msg: 'Слишком много попыток. Подожди 10 минут.', done: true };
+    if (body.m === 'pin') return this.logic.appPin(uid, body);
+    if (body.m === 'login') {
+      const rec = (await this.logic.getUsers())[uid];
+      if (!rec || rec.mode === 'nosite' || rec.legacy) return { ok: false, msg: 'Нет доступа.', done: true };
+      return userStub(this.e, uid, rec).userApp(body);
+    }
+    return { ok: false, msg: 'Неизвестное окно.', done: true };
+  }
+  // генератор записал новый ключ в Cloudflare: будим всех — они перешифруются
+  async keyDone() {
+    const ki = await this.logic.keyInfo();
+    const users = await this.logic.getUsers();
+    let total = 0, moved = 0;
+    for (const [id, rec] of Object.entries(users)) {
+      const fp = await userStub(this.e, id, rec).userKeyFp().catch(() => null);
+      if (fp === null || fp === undefined) continue;
+      total++;
+      if (fp === ki.fp) moved++;
+    }
+    await this.logic.audit('github', `ключ паролей сменён: ${ki.active}`);
+    await this.logic.tg.send(this.logic.owner, `🔑 Новый ключ паролей записан в Cloudflare (${ki.active}).\n`
+      + `Пароли перешифрованы: ${moved} из ${total}.${moved < total ? ' Остальные перешифруются при следующей проверке.' : ''}`);
+    return { ok: true, active: ki.active, moved, total };
+  }
 
   // ---- бот пользователя (вызывает основной) ----
   async userSetup(ownerId, mode, name, legacy = false) {
     const had = !!this.profile;
-    this.profile = { ownerId: String(ownerId), mode, name, legacy: legacy || this.profile?.legacy || false };
+    this.profile = { ...(this.profile || {}), ownerId: String(ownerId), mode, name, legacy: legacy || this.profile?.legacy || false };
     await this.c.storage.put('profile', this.profile);
     this.build();
-    if (!had) return this.logic.userWelcome(mode === 'full' && !this.creds && !legacy);
-    if (mode === 'full' && !this.creds && !this.profile.legacy) await this.logic.askCreds();
+    const need = mode === 'full' && !this.creds && !this.profile.legacy && !this.profile.cookiesOnly;
+    if (!had) return this.logic.userWelcome(need);
+    if (need) await this.logic.askCreds();
     return true;
   }
   async userUpdate(u) {
@@ -174,7 +229,16 @@ export class Bot extends DurableObject {
   userCron() { return this.profile ? this.logic.cron() : null; }
   userGradesCron(minute) { return this.profile ? this.logic.gradesCron(minute) : null; }
   userPanel() { return this.profile ? this.logic.profileScreen() : 'Нет данных.'; }
-  async userStatus() { return this.profile ? { ...(await this.logic.statusData()), hasCreds: !!this.creds || !!this.profile.legacy } : null; }
+  async userStatus() { return this.profile ? { ...(await this.logic.statusData()), hasCreds: !!this.creds || !!this.profile.legacy || !!this.profile.cookiesOnly } : null; }
+  userRefresh() { return this.profile ? this.logic.refreshUi() : null; }
+  userApp(body) { return this.profile ? this.logic.appLogin(body) : { ok: false, msg: 'Нет доступа.', done: true }; }
+  // отпечаток ключа, которым зашифрован пароль (заодно перешифровывает, если ключ сменился); null — пароля нет
+  async userKeyFp() {
+    if (!this.profile) return null;
+    const fp = await this.loadCreds();
+    this.build();
+    return fp;
+  }
   userMemory() { return this.profile ? this.logic.memoryData(this.c.storage.sql?.databaseSize ?? null) : null; }
   async userSettings(patch) {
     const st = await this.logic.settings();
@@ -219,6 +283,40 @@ export default {
     if (url.pathname === '/reset-pin' && request.method === 'POST') {
       if (request.headers.get('X-Reset-Secret') !== await webhookSecret(env, 'reset-pin')) return new Response('forbidden', { status: 403 });
       return Response.json(await mainStub(env).resetPin());
+    }
+    // окно входа (Telegram Mini App)
+    if (url.pathname === '/app' && request.method === 'GET') {
+      return new Response(APP_HTML, { headers: { ...SEC_HEADERS, 'Content-Type': 'text/html; charset=utf-8' } });
+    }
+    if (url.pathname === '/app.js' && request.method === 'GET') {
+      return new Response(APP_JS, { headers: { ...SEC_HEADERS, 'Content-Type': 'application/javascript; charset=utf-8' } });
+    }
+    if (url.pathname === '/app/api' && request.method === 'POST') {
+      const json = (o, status = 200) => Response.json(o, { status, headers: SEC_HEADERS });
+      const origin = request.headers.get('Origin');
+      if (origin && origin !== url.origin) return json({ ok: false, msg: 'Запрещено.' }, 403);
+      const raw = await request.text();
+      if (raw.length > 8192) return json({ ok: false, msg: 'Слишком большой запрос.' }, 413);
+      let body;
+      try { body = JSON.parse(raw); } catch { return json({ ok: false, msg: 'Плохой запрос.' }, 400); }
+      const who = await checkInitData(body?.initData, env.BOT_TOKEN);
+      if (!who) return json({ ok: false, msg: 'Открой окно из Telegram — через кнопку в боте.', done: true }, 403);
+      if (who.expired) return json({ ok: false, msg: 'Окно открыто слишком давно. Закрой его и нажми кнопку в боте снова.', done: true });
+      const clean = {
+        m: String(body.m || ''), nonce: String(body.n || '').slice(0, 64), pin: String(body.pin || '').slice(0, 12), pin2: String(body.pin2 || '').slice(0, 12),
+        login: String(body.login || '').slice(0, 100), password: String(body.password || '').slice(0, 100), remember: body.remember !== false,
+      };
+      try {
+        return json(await mainStub(env).app(who.uid, clean));
+      } catch (e) {
+        console.log('app failed', e.stack || e);
+        return json({ ok: false, msg: 'Ошибка бота, попробуй ещё раз.' }, 500);
+      }
+    }
+    // генератор ключа паролей (GitHub) закончил — перешифровать всех
+    if (url.pathname === '/key-done' && request.method === 'POST') {
+      if (request.headers.get('X-Key-Secret') !== await webhookSecret(env, 'key-done')) return new Response('forbidden', { status: 403 });
+      return Response.json(await mainStub(env).keyDone());
     }
     if (url.pathname === '/setup') {
       const result = await mainStub(env).setup(url.origin, await webhookSecret(env));

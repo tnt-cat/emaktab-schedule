@@ -51,7 +51,8 @@ export const adminMethods = {
     const t = u.message?.text?.trim() || '';
     if (/^\/pult(@\w+)?$/.test(t)) return true;
     if (u.callback_query?.data?.startsWith('ap:')) return true;
-    if (u.message && (await this.s.get(`apwait:${chatId}`))) return true;
+    // ждём от пульта ID или дату — но нижняя кнопка или команда пульт закрывает
+    if (u.message && !this.isMenuText(t) && (await this.s.get(`apwait:${chatId}`))) return true;
     return false;
   },
 
@@ -106,7 +107,7 @@ export const adminMethods = {
 
   async onAdminInner(u, chatId, role, cq, msgId, lock) {
     if (lock) {
-      await this.s.delete(`pinOk:${chatId}`);
+      await this.closePanel(chatId);
       if (msgId) await this.tg.deleteMany(chatId, [msgId]);
       return;
     }
@@ -123,6 +124,7 @@ export const adminMethods = {
       const data = cq ? cq.data : 'ap:home';
       // сессия: без PIN — ничего
       if (!(await this.sessionOk(chatId))) return this.askPin(chatId, role, data);
+      await this.touchPanel(chatId);
       await this.adminAction(chatId, role, data, msgId);
     } catch (e) {
       console.log('admin error', e.stack || e);
@@ -150,62 +152,115 @@ export const adminMethods = {
     return role === 'owner' ? await this.s.get('pin:owner') : (await this.getAdmins())[chatId]?.pin || null;
   },
 
+  // PIN вводится только в защищённом окне (Mini App): в чате его нет ни в каком виде
   async askPin(chatId, role, then) {
     const rec = await this.pinRecord(chatId, role);
+    const n = this.newNonce();
+    const url = await this.appUrl('pin', n, rec?.hash ? '' : '&s=1');
+    await this.s.put(`apnonce:${chatId}`, { n, exp: Date.now() + 10 * 60 * 1000, then });
+    if (!url) return void await this.tg.send(chatId, '⚠️ Адрес бота ещё неизвестен — запусти деплой, потом снова /pult.');
+    await this.tg.send(chatId, rec?.hash ? '🛡 <b>Пульт</b>\n\nВведи PIN в защищённом окне. Кнопка работает 10 минут.'
+      : '🛡 <b>Пульт</b>\n\nПридумай PIN из 4–6 цифр в защищённом окне. Храню только хэш.',
+    { reply_markup: kb([[{ text: '🔐 Ввести PIN', web_app: { url } }]]) });
+  },
+
+  // Окно прислало PIN (подпись Telegram и ID уже проверены сервером)
+  async appPin(uid, { nonce, pin, pin2 }) {
+    const role = await this.roleOf(uid);
+    if (!role) return { ok: false, msg: 'Нет доступа.', done: true };
+    const lock = await this.lockState(uid, role);
+    if (lock) return { ok: false, msg: lock.replace(/<[^>]+>/g, ''), done: true };
+    const w = await this.s.get(`apnonce:${uid}`);
+    if (!w || w.n !== nonce || Date.now() > w.exp) return { ok: false, msg: 'Кнопка устарела — набери /pult ещё раз.', done: true };
+    if (!/^\d{4,6}$/.test(pin)) return { ok: false, msg: 'Нужно 4–6 цифр.' };
+    const pepper = this.env.BOT_TOKEN;
+    const rec = await this.pinRecord(uid, role);
     if (!rec?.hash) {
-      await this.s.put(`apwait:${chatId}`, { kind: 'pinset', then });
-      return void await this.tg.send(chatId, '🛡 <b>Пульт</b>\n\nПридумай PIN-код из 4–6 цифр и пришли его. Сообщение я сразу удалю, храню только хэш.');
+      if (pin !== pin2) return { ok: false, msg: 'PIN не совпал.' };
+      const salt = crypto.randomUUID();
+      const fresh = { salt, hash: await pinHash(pin, salt, pepper), fails: 0 };
+      if (role === 'owner') await this.s.put('pin:owner', fresh);
+      else {
+        const admins = await this.getAdmins();
+        admins[uid] = { ...admins[uid], pin: fresh };
+        await this.s.put('admins', admins);
+      }
+      await this.audit(uid, 'задал PIN пульта');
+    } else if (await pinHash(pin, rec.salt, pepper) !== rec.hash) {
+      const fails = (rec.fails || 0) + 1;
+      if (fails >= 3) {
+        await this.s.delete(`apnonce:${uid}`);
+        await this.closePanel(uid);
+        await this.lockOut(uid, role);
+        return { ok: false, msg: 'Три неверных PIN — пульт заблокирован.', done: true };
+      }
+      await this.savePinFails(uid, role, fails);
+      return { ok: false, msg: `Неверный PIN. Осталось попыток: ${3 - fails}.` };
+    } else await this.savePinFails(uid, role, 0);
+    await this.s.delete(`apnonce:${uid}`);
+    await this.openPanel(uid, role, w.then || 'ap:home');
+    return { ok: true };
+  },
+
+  // Открыть пульт в чате после верного PIN: старые сообщения пульта (кнопка PIN) убираем
+  async openPanel(chatId, role, then) {
+    const key = `apMsgs:${chatId}`;
+    await this.tg.deleteMany(chatId, (await this.s.get(key)) || []);
+    const saved = this.tg.rec;
+    this.tg.rec = { chat: chatId, ids: [] };
+    try {
+      await this.touchPanel(chatId);
+      await this.adminAction(chatId, role, then === 'ap:lock' ? 'ap:home' : then, null);
+    } catch (e) {
+      console.log('admin error', e.stack || e);
+      await this.logErr('пульт', e);
+    } finally {
+      const ids = this.tg.rec.ids;
+      this.tg.rec = saved;
+      await this.s.put(key, ids.slice(-30));
     }
-    await this.s.put(`apwait:${chatId}`, { kind: 'pin', then });
-    await this.tg.send(chatId, '🛡 Введи PIN пульта.');
+  },
+
+  // Сессия пульта: 15 минут с последнего действия, потом пульт сам закрывается (точный будильник)
+  async touchPanel(chatId) {
+    const until = Date.now() + SESSION;
+    await this.s.put(`pinOk:${chatId}`, until);
+    const open = (await this.s.get('apOpen')) || {};
+    open[chatId] = until;
+    await this.s.put('apOpen', open);
+    await this.arm();
+  },
+
+  // Закрыть пульт: сообщения пульта удаляются, сессия заканчивается
+  async closePanel(chatId) {
+    const key = `apMsgs:${chatId}`;
+    await this.tg.deleteMany(chatId, (await this.s.get(key)) || []);
+    await this.s.delete(key);
+    await this.s.delete(`pinOk:${chatId}`);
+    await this.s.delete(`apwait:${chatId}`);
+    await this.s.delete(`apnonce:${chatId}`);
+    const open = (await this.s.get('apOpen')) || {};
+    if (chatId in open) { delete open[chatId]; await this.s.put('apOpen', open); }
+  },
+
+  async closePanelIfOpen(chatId) {
+    if (!(await this.roleOf(chatId))) return;
+    const open = (await this.s.get('apOpen')) || {};
+    if (open[chatId] || ((await this.s.get(`apMsgs:${chatId}`)) || []).length || (await this.s.get(`apnonce:${chatId}`))) await this.closePanel(chatId);
+  },
+
+  // будильник: закрыть пульты, где 15 минут ничего не нажимали
+  async closeIdlePanels() {
+    const open = (await this.s.get('apOpen')) || {};
+    for (const [chatId, until] of Object.entries(open)) if (Date.now() >= until) await this.closePanel(chatId);
   },
 
   async onAdminInput(chatId, role, wait, m) {
     const text = (m.text || '').trim();
+    // старый ввод PIN в чат больше не принимаем — только окно
     if (['pinset', 'pinset2', 'pin'].includes(wait.kind)) {
       await this.tg.call('deleteMessage', { chat_id: chatId, message_id: m.message_id }).catch(() => {});
-    }
-    const pepper = this.env.BOT_TOKEN;
-    if (wait.kind === 'pinset') {
-      if (!/^\d{4,6}$/.test(text)) {
-        await this.s.put(`apwait:${chatId}`, wait);
-        return void await this.tg.send(chatId, 'Нужно 4–6 цифр. Пришли ещё раз.');
-      }
-      const salt = crypto.randomUUID();
-      await this.s.put(`apwait:${chatId}`, { kind: 'pinset2', then: wait.then, salt, hash: await pinHash(text, salt, pepper) });
-      return void await this.tg.send(chatId, 'Повтори PIN.');
-    }
-    if (wait.kind === 'pinset2') {
-      if (await pinHash(text, wait.salt, pepper) !== wait.hash) {
-        await this.s.put(`apwait:${chatId}`, { kind: 'pinset', then: wait.then });
-        return void await this.tg.send(chatId, 'Не совпало. Придумай PIN заново.');
-      }
-      const rec = { salt: wait.salt, hash: wait.hash, fails: 0 };
-      if (role === 'owner') await this.s.put('pin:owner', rec);
-      else {
-        const admins = await this.getAdmins();
-        admins[chatId] = { ...admins[chatId], pin: rec };
-        await this.s.put('admins', admins);
-      }
-      await this.audit(chatId, 'задал PIN пульта');
-      await this.s.put(`pinOk:${chatId}`, Date.now() + SESSION);
-      return this.adminAction(chatId, role, wait.then || 'ap:home', null);
-    }
-    if (wait.kind === 'pin') {
-      const rec = await this.pinRecord(chatId, role);
-      if (rec && await pinHash(text, rec.salt, pepper) === rec.hash) {
-        await this.savePinFails(chatId, role, 0);
-        await this.s.put(`pinOk:${chatId}`, Date.now() + SESSION);
-        return this.adminAction(chatId, role, wait.then || 'ap:home', null);
-      }
-      const fails = (rec?.fails || 0) + 1;
-      if (fails >= 3) {
-        await this.lockOut(chatId, role);
-        return;
-      }
-      await this.savePinFails(chatId, role, fails);
-      await this.s.put(`apwait:${chatId}`, wait);
-      return void await this.tg.send(chatId, `❌ Неверный PIN. Осталось попыток: ${3 - fails}.`);
+      return this.askPin(chatId, role, wait.then || 'ap:home');
     }
     // ввод ID или даты для действия
     if (!(await this.sessionOk(chatId))) return this.askPin(chatId, role, 'ap:home');
@@ -336,7 +391,7 @@ export const adminMethods = {
         const today = await this.statsDay(todayISO());
         const ver = this.env.GIT_SHA ? `${this.env.GIT_SHA.slice(0, 7)}${this.env.DEPLOYED_AT ? ` от ${esc(this.env.DEPLOYED_AT.replace('_', ' '))}` : ''}` : '—';
         const ki = owner && this.keyInfo ? await this.keyInfo().catch(() => null) : null;
-        const keyLine = ki ? `\n🔑 Ключ паролей: ${esc(ki.active)}${ki.other ? ` · сменить — новое значение в ${ki.other}` : ' · добавь секрет CREDS_KEY'}` : '';
+        const keyLine = ki ? `\n🔑 Ключ паролей: ${ki.slots.length ? esc(ki.active) : 'ещё не создан (шифрую ключом из токена)'}` : '';
         const text = `🛡 <b>Пульт</b>${owner ? '' : ' (админ)'}\n\n${this.statusLines(d)}\n`
           + `Запросы сегодня: ${today.total.toLocaleString('ru')} из ${LIMIT_DAY.toLocaleString('ru')}\nВерсия: ${ver}${keyLine}\n\n`
           + `Пользователей с доступом: ${Object.keys(users).length}`;
@@ -348,14 +403,51 @@ export const adminMethods = {
         if (owner) {
           rows.push([btn('🏖 Каникулы', 'ap:vac:me'), btn('⏱ Частота', 'ap:freq:me')]);
           rows.push([btn('🛡 Админы', 'ap:adms'), btn('📦 Экспорт', 'ap:export')]);
-          rows.push([btn('📌 Версия', 'ap:ver')]);
+          rows.push([btn('📌 Версия', 'ap:ver'), btn(ki?.slots.length ? '🔄 Сменить ключ' : '🔑 Создать ключ паролей', 'ap:key')]);
         }
         rows.push([btn('🔒 Выйти из пульта', 'ap:lock')]);
         return show(text, rows);
       }
+      // --- ключ паролей: генерирует GitHub и кладёт прямо в Cloudflare (ни в GitHub, ни в чат он не попадает) ---
+      case 'key': {
+        if (!owner) return deny();
+        const ki = this.keyInfo ? await this.keyInfo() : null;
+        if (!ki) return show('Нет данных о ключах.', [back]);
+        return show(`🔑 <b>${ki.slots.length ? 'Сменить' : 'Создать'} ключ паролей</b>\n\n`
+          + 'GitHub сгенерирует случайный ключ и запишет его прямо в секреты Cloudflare. Ни в GitHub, ни в чат, ни мне он не попадает — '
+          + 'запоминать его не нужно.\n\nПароли пользователей сами перешифруются новым ключом. Старый ключ остаётся во второй ячейке, '
+          + 'пока все не перешифруются.', [[btn('✅ Да, запустить', 'ap:keygo')], back]);
+      }
+      case 'keygo': {
+        if (!owner) return deny();
+        if (!this.env.GH_TOKEN) return show('Нужен ключ GitHub (секрет GH_TOKEN).', [back]);
+        const last = (await this.s.get('keygenAt')) || 0;
+        if (Date.now() - last < 10 * 60 * 1000) return show('⏳ Генератор уже запущен — подожди пару минут, я напишу.', [back]);
+        const ki = await this.keyInfo();
+        // какой ячейкой пользуются пароли сейчас — её не трогаем
+        const used = new Set();
+        for (const [id, rec] of Object.entries(users)) {
+          const fp = await this.users(id, rec).userKeyFp().catch(() => null);
+          if (!fp) continue;
+          const slot = ki.slots.find((x) => x.fp === fp);
+          used.add(slot ? slot.name : 'token');
+        }
+        const names = ['CREDS_KEY', 'CREDS_KEY_2'];
+        const free = names.filter((n) => !ki.slots.find((x) => x.name === n)).concat(names.filter((n) => ki.slots.find((x) => x.name === n)))
+          .filter((n) => !used.has(n) && n !== (ki.pinned ? ki.active : null));
+        if (!free.length) {
+          return show('⚠️ Сейчас пароли зашифрованы обеими ячейками — новый ключ некуда положить без потерь. '
+            + 'Подожди 15 минут (все перешифруются на активный ключ) и нажми ещё раз.', [back]);
+        }
+        const r = await this.ghDispatch('keygen.yml', { slot: free[0] });
+        if (!r.ok) return show(`⚠️ Не запустилось: ${esc(r.error)}`, [back]);
+        await this.s.put('keygenAt', Date.now());
+        await this.audit(chatId, `запустил генератор ключа паролей (${free[0]})`);
+        return show(`⏳ Запустил генератор (ячейка ${free[0]}). Через 1–2 минуты пришлю, что ключ записан и пароли перешифрованы.`, [back]);
+      }
       case 'lock':
-        await this.s.delete(`pinOk:${chatId}`);
-        return show('🔒 Вышел из пульта. Снова — /pult и PIN.', []);
+        await this.closePanel(chatId);
+        return;
 
       // --- пользователи ---
       case 'users': {
@@ -506,7 +598,7 @@ export const adminMethods = {
         const s = ((await this.s.get('strangers')) || {})[a] || users[a] || {};
         admins[a] = { id: a, name: s.name || '', username: s.username || '', at: Date.now(), pin: null, locked: false };
         await this.s.put('admins', admins);
-        await this.setAdminCommands(a, true);
+        await this.setAdminCommands(a);
         await this.audit(chatId, `назначил админом ${s.name || a}`);
         await this.tg.send(a, '🛡 Тебе открыли пульт бота: команда /pult. При первом входе придумай PIN.').catch(() => {});
         return this.adminAction(chatId, role, `ap:adm:${a}`, msgId);
@@ -518,7 +610,7 @@ export const adminMethods = {
         delete admins[a];
         await this.s.put('admins', admins);
         await this.s.delete(`pinOk:${a}`);
-        await this.setAdminCommands(a, false);
+        await this.setAdminCommands(a);
         await this.audit(chatId, `снял админку ${x?.name || a}`);
         return this.adminAction(chatId, role, 'ap:adms', msgId);
       }
@@ -683,8 +775,8 @@ export const adminMethods = {
   },
 
   // Команда /pult видна в меню только владельцу и админам
-  async setAdminCommands(chatId, on) {
-    if (!on) return this.tg.call('deleteMyCommands', { scope: { type: 'chat', chat_id: Number(chatId) } }).catch(() => {});
-    return this.tg.call('setMyCommands', { scope: { type: 'chat', chat_id: Number(chatId) }, commands: [...this.commandList(), { command: 'pult', description: '🛡 Пульт' }] }).catch(() => {});
+  // /pult — скрытая команда: в меню её нет ни у кого. Убираем личное меню (если когда-то было) — остаётся общее.
+  async setAdminCommands(chatId) {
+    return this.tg.call('deleteMyCommands', { scope: { type: 'chat', chat_id: Number(chatId) } }).catch(() => {});
   },
 };

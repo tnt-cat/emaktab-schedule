@@ -134,7 +134,13 @@ await new Promise((r) => setTimeout(r, 200));
 let r = await bot.setup('https://example.workers.dev', 'sec');
 let c = take();
 check('setup: webhook + команды + первый снимок', r.webhook && r.commands && r.firstCheck === 'ok');
-check('setup: без лишних сообщений (разве что пропущенная сводка)', c.filter((x) => x.method.startsWith('send')).every((x) => /Напоминания/.test(text(x))));
+check('setup: без лишних сообщений (разве что пропущенная сводка и тихое обновление кнопок)', c.filter((x) => x.method.startsWith('send')).every((x) => /Напоминания|Обновил кнопки/.test(text(x))));
+const kbMsg = c.find((x) => /Обновил кнопки/.test(text(x)));
+check('setup: новые нижние кнопки присланы тихо и сообщение сразу удалено', kbMsg?.payload.disable_notification && c.some((x) => x.method === 'deleteMessages'));
+check('setup: /pult убран из всех меню', c.some((x) => x.method === 'deleteMyCommands' && x.payload.scope?.chat_id === 42) && !c.some((x) => JSON.stringify(x.payload).includes('"pult"')));
+await storage.put('uiRefreshAt', 0);
+await bot.setup('https://example.workers.dev', 'sec'); c = take();
+check('setup ещё раз: кнопки не менялись — ничего не присылает', !c.some((x) => /Обновил кнопки/.test(text(x))));
 check('setup: вход выполнен один раз', server.logins === 1);
 
 await bot.handleUpdate(msg('/start')); c = take();
@@ -298,6 +304,17 @@ server.sessions.clear();
 await storage.put('week:2026-11-16', { ...(await storage.get('week:2026-11-16')), at: 0 });
 await bot.handleUpdate(msg('/retry')); c = take();
 check('капча: прислана картинка', c.some((x) => x.method === 'sendPhoto' && /капчу/.test(x.payload.caption || '')));
+{
+  // пока ждём ответ на капчу — бот сам не входит: ни крон, ни проверка оценок, ни обновление бота
+  let tries = 0;
+  const od = bot.em.doLogin, os = bot.em.softLogin;
+  bot.em.doLogin = async (...a) => { tries++; return od.apply(bot.em, a); };
+  bot.em.softLogin = async (...a) => { tries++; return os.apply(bot.em, a); };
+  await storage.put('auth', { ...(await storage.get('auth')), pausedUntil: 0 });
+  await bot.cron(); await bot.gradesCron(0); await storage.put('uiRefreshAt', Date.now()); await bot.setup('https://example.workers.dev', 'sec'); take();
+  check('капча: пока не решена, бот сам не входит (крон, оценки, обновление)', tries === 0 && !!(await storage.get('captcha')));
+  bot.em.doLogin = od; bot.em.softLogin = os;
+}
 await bot.handleUpdate(msg('1111')); c = take();
 check('капча: неверные цифры — новая картинка', c.some((x) => x.method === 'sendPhoto' && /Не те цифры/.test(x.payload.caption || '')));
 const lc = server.logins;
@@ -719,14 +736,21 @@ const chatCb = (id, data) => ({ callback_query: { id: 'q', data, from: from(id, 
 await bot.handleUpdate(chatMsg(77, 'привет')); c = take();
 const note = c.find((x) => String(x.payload.chat_id) === '42');
 check('Чужой: ему «личный бот», тебе — карточка с «Дать доступ»', c.some((x) => String(x.payload.chat_id) === '77' && /личный бот/.test(text(x))) && kbOf(note).some((b) => b.callback_data === 'ap:grant:77:full'));
-// вход в пульт: PIN
+// вход в пульт: PIN только через защищённое окно
+if (!(await storage.get('origin'))) await storage.put('origin', 'https://bot.test');
+const pinVia = async (id, pin, pin2) => bot.appPin(String(id), { nonce: (await storage.get(`apnonce:${id}`))?.n, pin, pin2 });
 await bot.handleUpdate(msg('/pult')); c = take();
-check('Пульт: просит придумать PIN', /Придумай PIN/.test(text(scr(c))));
-await bot.handleUpdate(msg('1234')); c = take();
-check('PIN: сообщение удаляется, просит повторить', c.some((x) => x.method === 'deleteMessage') && /Повтори PIN/.test(text(c.at(-1))));
-await bot.handleUpdate(msg('1234')); c = take();
-check('PIN задан → пульт открыт', /Пульт/.test(text(c.at(-1))) && kbOf(c.at(-1)).some((b) => b.callback_data === 'ap:users'));
+const pinBtn = kbOf(scr(c)).find((b) => b.web_app);
+check('Пульт: кнопка «Ввести PIN» открывает окно (с одноразовым кодом)', /Придумай PIN/.test(text(scr(c))) && pinBtn && /\/app\?m=pin&n=[0-9a-f]{36}&s=1$/.test(pinBtn.web_app.url));
+check('Окно: чужой ID не пройдёт', !(await bot.appPin('77', { nonce: (await storage.get('apnonce:42')).n, pin: '1234', pin2: '1234' })).ok);
+check('Окно: неверный одноразовый код не пройдёт', !(await bot.appPin('42', { nonce: 'xx', pin: '1234', pin2: '1234' })).ok);
+let ar = await pinVia(42, '1234', '1235');
+check('Окно: PIN не совпал — просит заново', !ar.ok && /не совпал/.test(ar.msg));
+ar = await pinVia(42, '1234', '1234'); c = take();
+check('PIN задан → пульт открыт в чате, кнопка PIN удалена', ar.ok && /Пульт/.test(text(c.at(-1))) && kbOf(c.at(-1)).some((b) => b.callback_data === 'ap:users') && c.some((x) => x.method === 'deleteMessages'));
 check('PIN хранится только хэшем', !JSON.stringify(await storage.get('pin:owner')).includes('1234'));
+check('Одноразовый код сгорел', !(await storage.get('apnonce:42')) && !(await pinVia(42, '1234')).ok);
+check('Пульт сам закроется через 15 минут: будильник поставлен', (await storage.get('apOpen'))['42'] > Date.now());
 // дать доступ
 await bot.handleUpdate(cb('ap:grant:77:nosite')); take();
 check('Доступ «без сайта» выдан', uCalls.some(([k, i, m]) => k === 'setup' && i === '77' && m === 'nosite') && (await storage.get('users'))['77'].mode === 'nosite');
@@ -741,10 +765,9 @@ await bot.handleUpdate(cb('ap:grant:42:full')); c = take();
 check('Владельцу «доступ» не выдаётся', /владелец/.test(text(scr(c))) && !(await storage.get('users'))['42']);
 // админ
 await bot.handleUpdate(cb('ap:mkadm:88')); c = take();
-check('Админ назначен, /pult появился у него в меню', !!(await bot.getAdmins())['88'] && c.some((x) => x.method === 'setMyCommands' && x.payload.scope?.chat_id === 88));
+check('Админ назначен, а /pult ни в каком меню нет', !!(await bot.getAdmins())['88'] && !c.some((x) => x.method === 'setMyCommands' && JSON.stringify(x.payload).includes('pult')));
 await bot.handleUpdate(chatMsg(88, '/pult', 'Админ')); take();
-await bot.handleUpdate(chatMsg(88, '5555', 'Админ')); take();
-await bot.handleUpdate(chatMsg(88, '5555', 'Админ')); c = take();
+await pinVia(88, '5555', '5555'); c = take();
 check('Админ: свой PIN и пульт с пометкой «админ»', /Пульт<\/b> \(админ\)/.test(text(c.at(-1))) && !kbOf(c.at(-1)).some((b) => b.callback_data === 'ap:adms'));
 await bot.handleUpdate(chatCb(88, 'ap:mkadm:99')); c = take();
 check('Админ не может назначать админов', /только владелец/.test(text(scr(c))) && !(await bot.getAdmins())['99']);
@@ -755,9 +778,10 @@ check('Админ может дать обычный доступ — тебе �
 // админ ошибся PIN 3 раза → блок до владельца
 await bot.handleUpdate(chatCb(88, 'ap:lock')); take();
 await bot.handleUpdate(chatMsg(88, '/pult', 'Админ')); take();
-for (const p of ['1111', '2222']) { await bot.handleUpdate(chatMsg(88, p, 'Админ')); take(); }
-await bot.handleUpdate(chatMsg(88, '3333', 'Админ')); c = take();
-check('3 неверных PIN: админ заблокирован, тебе тревога с «Разблокировать»', (await bot.getAdmins())['88'].locked
+for (const p of ['1111', '2222']) { ar = await pinVia(88, p); take(); }
+check('Неверный PIN: окно говорит, сколько осталось', /Осталось попыток: 1/.test(ar.msg));
+ar = await pinVia(88, '3333'); c = take();
+check('3 неверных PIN: админ заблокирован, тебе тревога с «Разблокировать»', (await bot.getAdmins())['88'].locked && ar.done
   && c.some((x) => String(x.payload.chat_id) === '42' && kbOf(x).some((b) => b.callback_data === 'ap:unlock:88')));
 await bot.handleUpdate(chatMsg(88, '/pult', 'Админ')); c = take();
 check('Заблокированный админ не войдёт, даже с верным PIN', /заблокирован/.test(text(scr(c))));
@@ -780,9 +804,9 @@ check('Доступ забран', !(await storage.get('users'))['77'] && uCalls
 // владелец: 3 неверных PIN → блок на час
 await bot.handleUpdate(cb('ap:lock')); take();
 await bot.handleUpdate(msg('/pult')); take();
-for (const p of ['0000', '0001']) { await bot.handleUpdate(msg(p)); take(); }
-await bot.handleUpdate(msg('0002')); c = take();
-check('Владелец: 3 неверных PIN — пульт на час заблокирован + тревога', /заблокирован на час/.test(text(c.at(-1))));
+for (const p of ['0000', '0001']) { await pinVia(42, p); take(); }
+await pinVia(42, '0002'); c = take();
+check('Владелец: 3 неверных PIN — пульт на час заблокирован + тревога', c.some((x) => /заблокирован на час/.test(text(x))));
 await bot.handleUpdate(cb('ap:lock')); c = take();
 await bot.handleUpdate(msg('/pult')); c = take();
 check('…и правда заблокирован', /заблокирован до/.test(text(scr(c))));
@@ -791,14 +815,26 @@ check('Сброс PIN через GitHub', !(await storage.get('pin:owner')));
 // пульт держит на экране одно сообщение
 await bot.resetOwnerPin(); take();
 await bot.handleUpdate({ message: { message_id: 801, chat: { id: 42 }, text: '/pult' } }); take();
-await bot.handleUpdate({ message: { message_id: 802, chat: { id: 42 }, text: '4321' } }); take();
-await bot.handleUpdate({ message: { message_id: 803, chat: { id: 42 }, text: '4321' } }); c = take();
+await pinVia(42, '4321', '4321'); take();
 const panelId = (await storage.get('apMsgs:42')).at(-1);
 await bot.handleUpdate({ message: { message_id: 804, chat: { id: 42 }, text: '/pult' } }); c = take();
 const d2 = c.find((x) => x.method === 'deleteMessages');
 check('Пульт: новый /pult убирает старый экран и саму команду', d2 && d2.payload.message_ids.includes(panelId) && d2.payload.message_ids.includes(804));
 await bot.handleUpdate({ callback_query: { id: 'q', data: 'ap:lock', message: { message_id: (await storage.get('apMsgs:42')).at(-1), chat: { id: 42 } } } }); c = take();
-check('«Выйти из пульта» — пульт исчезает из чата', c.some((x) => x.method === 'deleteMessages') && (await storage.get('apMsgs:42')).length === 0 && !(await bot.sessionOk('42')));
+check('«Выйти из пульта» — пульт исчезает из чата', c.some((x) => x.method === 'deleteMessages') && !(await storage.get('apMsgs:42'))?.length && !(await bot.sessionOk('42')));
+// любая кнопка не из пульта — пульт закрывается
+await bot.handleUpdate(msg('/pult')); take();
+await pinVia(42, '4321'); take();
+const openIds = await storage.get('apMsgs:42');
+await bot.handleUpdate(msg('📆 Сегодня')); c = take();
+check('Нажал кнопку не из пульта → пульт закрыт и убран', !(await bot.sessionOk('42')) && c.some((x) => x.method === 'deleteMessages' && openIds.every((i) => x.payload.message_ids.includes(i))));
+// 15 минут без действий → будильник закрывает пульт
+await bot.handleUpdate(msg('/pult')); take();
+await pinVia(42, '4321'); take();
+const open15 = await storage.get('apOpen');
+await storage.put('apOpen', { 42: Date.now() - 1 });
+await bot.onAlarm(); c = take();
+check('15 минут без действий → пульт закрылся сам', open15['42'] > Date.now() && !(await bot.sessionOk('42')) && c.some((x) => x.method === 'deleteMessages'));
 
 // изменить свою домашку
 await bot.handleUpdate(cb('hi:mbk1:a:')); c = take();
@@ -817,6 +853,57 @@ const stCred = JSON.stringify(await cu.s.get('state'));
 check('Логин между шагами не лежит открытым текстом, сообщение удалено', !stCred.includes('ivanov_l') && c.some((x) => x.method === 'deleteMessage'));
 await cu.handleUpdate({ message: { message_id: 2, chat: { id: 55 }, text: 'Secr3t!' } }); c = take();
 check('Пароль: сообщение удалено, логин и пароль переданы на шифрование', credSaved[0]?.join() === 'ivanov_l,Secr3t!' && c.some((x) => x.method === 'deleteMessage'));
+
+// окно входа в eMaktab (Mini App): логин и пароль не идут через чат
+const cu2 = new BotLogic({ storage: new MemStorage(), scheduler: () => {}, env: { ...bot.env, OWNER_ID: '56', LITE: '1', NOSITE: '1', MODE: 'full', APP_URL: 'https://bot.test' }, fetchImpl: bot.http,
+  creds: async (l, p, rem) => { credSaved.push([l, p, rem]); return l === 'good' ? true : 'неверный логин или пароль'; } });
+await cu2.askCreds(); c = take();
+const loginBtn = kbOf(c[0]).find((b) => b.web_app);
+check('Вход в eMaktab: кнопка защищённого окна, в чат вводить не надо', loginBtn && /^https:\/\/bot\.test\/app\?m=login&n=[0-9a-f]{36}$/.test(loginBtn.web_app.url) && !(await cu2.s.get('state')));
+const ln = (await cu2.s.get('appNonce')).n;
+check('Окно входа: чужой код не пройдёт', !(await cu2.appLogin({ nonce: 'bad', login: 'good', password: 'x' })).ok);
+let lr = await cu2.appLogin({ nonce: ln, login: 'bad', password: 'x', remember: true });
+check('Окно входа: неверный пароль — можно ещё раз', !lr.ok && !lr.done && /неверный/.test(lr.msg));
+lr = await cu2.appLogin({ nonce: ln, login: 'good', password: 'p', remember: false }); c = take();
+check('Окно входа: вошёл, «не запоминать» передано, кнопка удалена', lr.ok && credSaved.at(-1)[2] === false && c.some((x) => x.method === 'deleteMessages'));
+check('Окно входа: код одноразовый', !(await cu2.appLogin({ nonce: ln, login: 'good', password: 'p' })).ok);
+await cu2.askCreds(); take();
+const ln2 = (await cu2.s.get('appNonce')).n;
+for (let i = 0; i < 5; i++) await cu2.appLogin({ nonce: ln2, login: 'bad', password: 'x' });
+check('Окно входа: после 5 попыток кнопка сгорает', (await cu2.appLogin({ nonce: ln2, login: 'good', password: 'p' })).done && !(await cu2.s.get('appNonce')));
+take();
+
+// подпись Telegram у окна
+{
+  const { checkInitData } = await import('../src/app.js');
+  const token = '123:ABC';
+  const sign = async (fields) => {
+    const enc = new TextEncoder();
+    const k1 = await crypto.subtle.importKey('raw', enc.encode('WebAppData'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const secret = await crypto.subtle.sign('HMAC', k1, enc.encode(token));
+    const k2 = await crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const dcs = Object.keys(fields).sort().map((k) => `${k}=${fields[k]}`).join('\n');
+    const h = Buffer.from(await crypto.subtle.sign('HMAC', k2, enc.encode(dcs))).toString('hex');
+    return new URLSearchParams({ ...fields, hash: h }).toString();
+  };
+  const now = Math.floor(Date.now() / 1000);
+  const good = await sign({ auth_date: String(now), user: JSON.stringify({ id: 42, first_name: 'Я' }), query_id: 'Q' });
+  check('Подпись Telegram: настоящая проходит, ID берётся из неё', (await checkInitData(good, token))?.uid === '42');
+  check('Подпись Telegram: подмена ID не проходит', !(await checkInitData(good.replace('%22id%22%3A42', '%22id%22%3A43'), token)));
+  check('Подпись Telegram: чужой токен не проходит', !(await checkInitData(good, '999:XYZ')));
+  check('Подпись Telegram: старше 10 минут — устарело', (await checkInitData(await sign({ auth_date: String(now - 700), user: '{"id":42}' }), token))?.expired === true);
+  check('Подпись Telegram: без подписи (не из Telegram) — нет', !(await checkInitData('user=%7B%22id%22%3A42%7D', token)) && !(await checkInitData('', token)));
+}
+
+// иконки подгружаются перед любой отправкой (сводка по будильнику, крон, кнопки новых пользователей)
+{
+  let le = 0;
+  const ol = bot.loadEmoji;
+  bot.loadEmoji = async function () { le++; return ol.call(this); };
+  await bot.tg.send('42', 'проверка'); take();
+  check('Иконки: подгружаются перед каждой отправкой', le === 1);
+  bot.loadEmoji = ol;
+}
 
 // чистый чат: новая команда убирает прошлые ответы и само сообщение
 await storage.put('settings', { ...(await bot.settings()), cleanChat: true });

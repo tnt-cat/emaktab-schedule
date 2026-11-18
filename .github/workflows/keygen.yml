@@ -1,0 +1,56 @@
+name: Ключ паролей
+
+# Запускается из пульта бота (🔑 Создать / 🔄 Сменить ключ). Генерирует случайный ключ и кладёт его
+# прямо в секреты Cloudflare. В GitHub он не сохраняется и нигде не печатается.
+on:
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: "Ячейка для нового ключа"
+        required: true
+        type: choice
+        options: [CREDS_KEY, CREDS_KEY_2]
+
+concurrency: keygen
+
+permissions:
+  contents: read
+
+jobs:
+  key:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - name: Новый ключ — прямо в Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SLOT: ${{ inputs.slot }}
+        run: |
+          set -euo pipefail
+          case "$SLOT" in CREDS_KEY|CREDS_KEY_2) ;; *) echo "::error::Неверная ячейка"; exit 1 ;; esac
+          umask 077
+          F="$RUNNER_TEMP/k.json"
+          KEY=$(openssl rand -hex 32)
+          echo "::add-mask::$KEY"
+          # ключ и отметка «активная ячейка» — одним обновлением
+          printf '{"%s":"%s","CREDS_ACTIVE":"%s"}' "$SLOT" "$KEY" "$SLOT" > "$F"
+          unset KEY
+          npx --yes wrangler@4.42.0 secret bulk "$F" > /dev/null
+          shred -u "$F" 2>/dev/null || rm -f "$F"
+          echo "Ключ записан в $SLOT"
+
+      - name: Сообщить боту
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          URL: https://emaktab-bot.tnt-cat34.workers.dev
+        run: |
+          sleep 15
+          SECRET=$(printf 'key-done:%s' "$BOT_TOKEN" | sha256sum | cut -c1-48)
+          curl -fsS --max-time 120 -X POST "$URL/key-done" -H "X-Key-Secret: $SECRET" > /dev/null
