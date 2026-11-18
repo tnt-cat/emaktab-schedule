@@ -201,6 +201,8 @@ ICONS = [
     ("confused", "blue", None),
     ("books", "blue", None),
     ("package", "blue", None),
+    ("today", "blue", None),
+    ("wave", "blue", None),
 ]
 
 FALLBACK = {
@@ -209,7 +211,7 @@ FALLBACK = {
     "list": "📋", "update": "🔄", "party": "🎉", "sick": "🏥", "trend": "🔮", "d1": "🟢", "d2": "🟡", "d3": "🔴",
     "i1": "1️⃣", "i2": "2️⃣", "i3": "3️⃣", "i4": "4️⃣", "i5": "5️⃣", "hobby": "🎯",
     "back": "◀️", "next": "▶️", "paint": "🎨", "edit": "✏️", "num": "🔢", "star": "⭐", "box": "⬜",
-    "house": "🏠", "globe": "🌐", "trophy": "🏆", "okc": "✔️", "plus": "➕", "minus": "➖", "eyeoff": "🙈", "trash": "🗑", "clip": "📎", "doc": "📄", "clock": "🕓", "calclock": "🗓", "alert": "❗", "question": "❓", "clap": "👏", "confused": "😕", "books": "📚", "package": "📦",
+    "house": "🏠", "globe": "🌐", "trophy": "🏆", "okc": "✔️", "plus": "➕", "minus": "➖", "eyeoff": "🙈", "trash": "🗑", "clip": "📎", "doc": "📄", "clock": "🕓", "calclock": "🗓", "alert": "❗", "question": "❓", "clap": "👏", "confused": "😕", "books": "📚", "package": "📦", "today": "📆", "wave": "👋",
 }
 
 

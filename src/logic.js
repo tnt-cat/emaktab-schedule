@@ -18,7 +18,7 @@ const LOGIN_PAUSE = 6 * HOUR;       // после капчи не пытаемс
 const LOGIN_PAUSE_SOFT = HOUR;      // после другой ошибки — час
 
 const BTN = {
-  today: '📅 Сегодня', tomorrow: '➡️ Завтра', week: '🗓 Неделя',
+  today: '📆 Сегодня', tomorrow: '➡️ Завтра', week: '🗓 Неделя',
   hw: '📖 Домашка', profile: '👤 Профиль', settings: '⚙️ Настройки',
 };
 const MAIN_KEYBOARD = {
@@ -468,7 +468,7 @@ export class BotLogic {
     if (withOld) rows.push([btn('🕓 Посмотреть старое', `old:${iso}`)]);
     rows.push([
       btn(`◀ ${WEEKDAYS[weekday(prev)]}`, `d:${prev}`),
-      btn('Сегодня', `d:${todayISO()}`),
+      btn('📆 Сегодня', `d:${todayISO()}`),
       btn(`${WEEKDAYS[weekday(next)]} ▶`, `d:${next}`),
     ]);
     rows.push([btn('📖 Домашка дня', `hl:a:${iso}`), btn('➕ Записать', `hn:${iso}`)]);
@@ -480,7 +480,7 @@ export class BotLogic {
     return kb([
       [
         btn('◀ Пред.', `w:${addDays(monday, -7)}`),
-        btn('Эта неделя', `w:${this.currentMonday()}`),
+        btn('📆 Эта неделя', `w:${this.currentMonday()}`),
         btn('След. ▶', `w:${addDays(monday, 7)}`),
       ],
       [btn('➕ Записать домашку', 'hn:')],
@@ -724,7 +724,7 @@ export class BotLogic {
   async onText(raw) {
     // нижние кнопки могут прийти без эмодзи (иконка стоит отдельно) — приводим к виду из BTN
     const plain = (t) => t.replace(/^\S+\s/u, '');
-    const text = Object.values(BTN).find((b) => b === raw || plain(b) === raw) || raw;
+    const text = Object.values(BTN).find((b) => b === raw || plain(b) === raw || plain(b) === plain(raw)) || raw;
     const cmd = text.split(/[\s@]/)[0].toLowerCase();
     const isMenu = text.startsWith('/') || Object.values(BTN).includes(text);
     const state = await this.s.get('state');

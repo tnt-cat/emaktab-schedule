@@ -26,7 +26,7 @@ export const UI = {
   list: '📋', update: '🔄', party: '🎉', sick: '🏥', trend: '🔮', d1: '🟢', d2: '🟡', d3: '🔴',
   i1: '1️⃣', i2: '2️⃣', i3: '3️⃣', i4: '4️⃣', i5: '5️⃣', hobby: '🎯',
   back: '◀️', next: '▶️', paint: '🎨', edit: '✏️', num: '🔢', star: '⭐', box: '⬜',
-  house: '🏠', globe: '🌐', trophy: '🏆', okc: '✔️', plus: '➕', minus: '➖', eyeoff: '🙈', trash: '🗑', clip: '📎', doc: '📄', clock: '🕓', calclock: '🗓', alert: '❗', question: '❓', clap: '👏', confused: '😕', books: '📚', package: '📦',
+  house: '🏠', globe: '🌐', trophy: '🏆', okc: '✔️', plus: '➕', minus: '➖', eyeoff: '🙈', trash: '🗑', clip: '📎', doc: '📄', clock: '🕓', calclock: '🗓', alert: '❗', question: '❓', clap: '👏', confused: '😕', books: '📚', package: '📦', today: '📆', wave: '👋',
 };
 export const UI_KEYS = Object.keys(UI);
 
@@ -88,7 +88,7 @@ export function tableSafeChip(label) {
 
 // Заменяет обычные эмодзи в тексте сообщения на свои иконки (кнопки не трогаем — там нельзя).
 const REPLACE = [
-  ['📅', 'cal'], ['🗓', 'calclock'], ['📚', 'books'], ['📦', 'package'], ['📸', 'photo'], ['🏆', 'trophy'],
+  ['📅', 'cal'], ['📆', 'today'], ['👋', 'wave'], ['🗓', 'calclock'], ['📚', 'books'], ['📦', 'package'], ['📸', 'photo'], ['🏆', 'trophy'],
   ['❗', 'alert'], ['❓', 'question'], ['👏', 'clap'], ['😕', 'confused'], ['🏠', 'house'], ['🌐', 'globe'], ['📖', 'hw'], ['🏫', 'site'], ['✅', 'done'], ['❌', 'miss'], ['⏳', 'wait'],
   ['📷', 'photo'], ['📂', 'proj'], ['🎓', 'dop'], ['⏰', 'rem'], ['🔔', 'bell'], ['👤', 'site'],
   ['⚙️', 'gear'], ['⚙', 'gear'], ['⚠️', 'warn'], ['⚠', 'warn'], ['📝', 'grade'], ['📊', 'chart'],
@@ -127,6 +127,8 @@ const STYLE = { '✅': 'success', '🗑': 'danger', '➕': 'primary' };
 
 function decorateButton(b) {
   if (!b || typeof b.text !== 'string') return b;
+  const tail = b.text.match(/^(.+?)\s(▶️|▶|➡️|➡)$/u);
+  if (tail && UIMAP?.next) return { ...b, text: tail[1], icon_custom_emoji_id: UIMAP.next };
   const m = b.text.match(/^(• )?(\S+?)\s(.+)$/u);
   if (!m) return b;
   const [, mark = '', emoji, rest] = m;

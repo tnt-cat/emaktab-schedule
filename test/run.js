@@ -45,7 +45,7 @@ http.createServer((req, res) => {
       if (method === 'getStickerSet') {
         if (!server.emojiSet) return send(200, { ok: false, description: 'STICKERSET_INVALID' }, 'application/json');
         const ui = payload.name.startsWith('ui_');
-        return send(200, { ok: true, result: { stickers: Array.from({ length: ui ? 55 : 182 }, (_, i) => ({ custom_emoji_id: `${ui ? 'U' : 'E'}${i}` })) } }, 'application/json');
+        return send(200, { ok: true, result: { stickers: Array.from({ length: ui ? 57 : 182 }, (_, i) => ({ custom_emoji_id: `${ui ? 'U' : 'E'}${i}` })) } }, 'application/json');
       }
       server.calls.push({ method, payload });
       return send(200, { ok: true, result: { message_id: ++server.msgId } }, 'application/json');
@@ -369,6 +369,8 @@ check('Значки: в профиле премиум-эмодзи (10 → E9, 2
 check('Иконки: заголовок профиля с логотипом', text(c[0]).startsWith('<h2><tg-emoji emoji-id="U2">🏫</tg-emoji>'));
 await bot.handleUpdate(msg('сегодня')); c = take();
 const wk = kbOf(c[0]).find((b) => b.callback_data.startsWith('w:'));
+const nx = kbOf(c[0]).find((b) => b.callback_data.startsWith('d:') && b.icon_custom_emoji_id === 'U31');
+check('Кнопки: «Четверг ▶» — стрелка своей иконкой, без ▶ в конце', !!nx && !/▶/.test(nx.text));
 check('Кнопки: своя иконка вместо эмодзи', wk && wk.text === 'Вся неделя' && wk.icon_custom_emoji_id === 'U48');
 const addB = kbOf(c[0]).find((b) => b.callback_data.startsWith('hn:'));
 check('Кнопки: «Записать» синяя, без ➕', addB.text === 'Записать' && addB.style === 'primary');
@@ -377,7 +379,7 @@ check('Кнопки: стрелка назад тоже своей иконко�
 await bot.handleUpdate(msg('/start')); c = take();
 await bot.handleUpdate(msg('Профиль')); const pr = take();
 check('Кнопка без эмодзи («Профиль») работает', /Elyorbek/.test(text(pr[0])));
-check('Нижние кнопки тоже с иконками', c[0].payload.reply_markup.keyboard[0][0].icon_custom_emoji_id === 'U0' && c[0].payload.reply_markup.keyboard[0][0].text === 'Сегодня');
+check('Нижние кнопки тоже с иконками', c[0].payload.reply_markup.keyboard[0][0].icon_custom_emoji_id === 'U55' && c[0].payload.reply_markup.keyboard[0][0].text === 'Сегодня');
 check('Кнопка «Профиль» с логотипом', c[0].payload.reply_markup.keyboard[1][0].icon_custom_emoji_id === 'U2' && c[0].payload.reply_markup.keyboard[1][0].text === 'Профиль');
 await bot.handleUpdate(msg('📖 Домашка')); c = take();
 check('Иконки: в таблицах пока обычные эмодзи', /<table bordered>(?:(?!tg-emoji).)*<\/table>/s.test(text(c[0])));
@@ -415,7 +417,7 @@ await bot.handleUpdate(cb('hc')); take();
 // ---------- интерфейс ----------
 await bot.handleUpdate(msg('/start')); c = take();
 const keys = c[0].payload.reply_markup.keyboard.map((r) => r.map((b) => b.text).join('|'));
-check('Клавиатура: Сегодня|Неделя / Профиль / Домашка|Настройки', keys.join(' / ') === '📅 Сегодня|🗓 Неделя / 👤 Профиль / 📖 Домашка|⚙️ Настройки');
+check('Клавиатура: Сегодня|Неделя / Профиль / Домашка|Настройки', keys.join(' / ') === '📆 Сегодня|🗓 Неделя / 👤 Профиль / 📖 Домашка|⚙️ Настройки');
 await bot.handleUpdate(msg('сегодня')); c = take();
 check('Кнопки дней: полное название без даты', kbOf(c[0]).some((b) => b.text === '◀ Суббота') && kbOf(c[0]).some((b) => b.text === 'Вторник ▶'));
 check('Домашка с сайта подписана 🏫', /🏫/.test(text(c[0])));
