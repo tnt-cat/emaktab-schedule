@@ -312,7 +312,7 @@ export const adminMethods = {
       case 'home': {
         const d = await this.statusData();
         const today = await this.statsDay(todayISO());
-        const ver = this.env.GIT_SHA ? `${this.env.GIT_SHA.slice(0, 7)}${this.env.DEPLOYED_AT ? ` от ${esc(this.env.DEPLOYED_AT)}` : ''}` : '—';
+        const ver = this.env.GIT_SHA ? `${this.env.GIT_SHA.slice(0, 7)}${this.env.DEPLOYED_AT ? ` от ${esc(this.env.DEPLOYED_AT.replace('_', ' '))}` : ''}` : '—';
         const text = `🛡 <b>Пульт</b>${owner ? '' : ' (админ)'}\n\n${this.statusLines(d)}\n`
           + `Запросы сегодня: ${today.total.toLocaleString('ru')} из ${LIMIT_DAY.toLocaleString('ru')}\nВерсия: ${ver}\n\n`
           + `Пользователей с доступом: ${Object.keys(users).length}`;
@@ -645,7 +645,7 @@ export const adminMethods = {
             log = list.map((c) => `• ${esc(c.commit.message.split('\n')[0].slice(0, 110))}`).join('\n');
           } catch { log = ''; }
         }
-        return show(`📌 <b>Версия</b>: ${esc((this.env.GIT_SHA || '—').slice(0, 7))}${this.env.DEPLOYED_AT ? ` от ${esc(this.env.DEPLOYED_AT)}` : ''}\n\n`
+        return show(`📌 <b>Версия</b>: ${esc((this.env.GIT_SHA || '—').slice(0, 7))}${this.env.DEPLOYED_AT ? ` от ${esc(this.env.DEPLOYED_AT.replace('_', ' '))}` : ''}\n\n`
           + `<b>Последние изменения:</b>\n${log || '—'}`, [back]);
       }
       default:

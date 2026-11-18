@@ -17,7 +17,7 @@ jobs:
 
       - name: Время обновления
         id: ver
-        run: echo "at=$(TZ=Asia/Tashkent date '+%d.%m %H:%M')" >> "$GITHUB_OUTPUT"
+        run: echo "at=$(TZ=Asia/Tashkent date '+%d.%m_%H:%M')" >> "$GITHUB_OUTPUT"
 
       - name: Проверка секретов
         id: secrets
