@@ -8,25 +8,32 @@ async function webhookSecret(env, kind = 'webhook') {
   return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 48);
 }
 
-// ---- шифрование логина/пароля пользователей (ключ выводится из токена бота, в базе только шифр) ----
+// ---- шифрование логина/пароля пользователей ----
+// Ключ — из отдельного секрета CREDS_KEY (не зависит от токена бота: токен можно менять, пароли не теряются).
+// Смена самого ключа: старый кладёшь в CREDS_KEY_OLD, новый — в CREDS_KEY; бот перешифрует всё при следующем запуске.
+// Старые записи (до CREDS_KEY) были зашифрованы ключом из токена — их бот тоже прочитает и перешифрует.
 const b64 = (u8) => btoa(String.fromCharCode(...u8));
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-async function credsKey(env) {
-  const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`creds:${env.BOT_TOKEN}`));
+async function keyFrom(material) {
+  const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material));
   return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
+const mainKey = (env) => keyFrom(env.CREDS_KEY ? `key:${env.CREDS_KEY}` : `creds:${env.BOT_TOKEN}`);
 async function encrypt(env, obj) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await credsKey(env), new TextEncoder().encode(JSON.stringify(obj)));
-  return { iv: b64(iv), ct: b64(new Uint8Array(ct)) };
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await mainKey(env), new TextEncoder().encode(JSON.stringify(obj)));
+  return { iv: b64(iv), ct: b64(new Uint8Array(ct)), v: env.CREDS_KEY ? 2 : 1 };
 }
+// → { data, stale } (stale — открылось не текущим ключом, надо перешифровать) или null
 async function decrypt(env, box) {
-  try {
-    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, await credsKey(env), unb64(box.ct));
-    return JSON.parse(new TextDecoder().decode(pt));
-  } catch {
-    return null;
+  const keys = [env.CREDS_KEY && `key:${env.CREDS_KEY}`, env.CREDS_KEY_OLD && `key:${env.CREDS_KEY_OLD}`, `creds:${env.BOT_TOKEN}`].filter(Boolean);
+  for (const [i, material] of keys.entries()) {
+    try {
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, await keyFrom(material), unb64(box.ct));
+      return { data: JSON.parse(new TextDecoder().decode(pt)), stale: i > 0 };
+    } catch { /* следующий ключ */ }
   }
+  return null;
 }
 
 const mainStub = (env) => env.BOT.get(env.BOT.idFromName('main'));
@@ -46,7 +53,17 @@ export class Bot extends DurableObject {
     ctx.blockConcurrencyWhile(async () => {
       this.profile = (await ctx.storage.get('profile')) || null;
       const box = await ctx.storage.get('creds');
-      this.creds = box ? await decrypt(env, box) : null;
+      if (box) {
+        const r = await decrypt(env, box);
+        if (r) {
+          this.creds = r.data;
+          if (r.stale) await ctx.storage.put('creds', await encrypt(env, r.data)); // перешифровать новым ключом
+        } else {
+          // ключ потерян (сменили токен/ключ без старого) — просим ввести заново
+          await ctx.storage.delete('creds');
+          await ctx.storage.put('credsLost', true);
+        }
+      }
       this.build();
     });
   }
@@ -69,7 +86,7 @@ export class Bot extends DurableObject {
       storage: this.c.storage, env, scheduler: (t) => this.c.storage.setAlarm(t),
       sister: p ? null : (id, rec) => userStub(this.e, id, rec),
       creds: p ? (login, password) => this.saveCreds(login, password) : null,
-      seal: { enc: (o) => encrypt(this.e, o), dec: (b) => decrypt(this.e, b) },
+      seal: { enc: (o) => encrypt(this.e, o), dec: async (b) => (await decrypt(this.e, b))?.data || null },
     });
     if (!p) this.logic.dbSize = () => this.c.storage.sql?.databaseSize ?? null;
   }
@@ -107,7 +124,16 @@ export class Bot extends DurableObject {
     if (mode === 'full' && !this.creds && !this.profile.legacy) await this.logic.askCreds();
     return true;
   }
-  userUpdate(u) { return this.profile ? this.logic.handleUpdate(u) : null; }
+  async userUpdate(u) {
+    if (!this.profile) return null;
+    if (await this.c.storage.get('credsLost')) {
+      await this.c.storage.delete('credsLost');
+      await this.logic.tg.send(this.profile.ownerId, '🔑 Ключ шифрования в боте сменился, и сохранённый пароль от eMaktab больше не читается. Введи логин и пароль заново.');
+      await this.logic.askCreds();
+      return null;
+    }
+    return this.logic.handleUpdate(u);
+  }
   userCron() { return this.profile ? this.logic.cron() : null; }
   userGradesCron(minute) { return this.profile ? this.logic.gradesCron(minute) : null; }
   userPanel() { return this.profile ? this.logic.profileScreen() : 'Нет данных.'; }
