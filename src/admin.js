@@ -313,8 +313,10 @@ export const adminMethods = {
         const d = await this.statusData();
         const today = await this.statsDay(todayISO());
         const ver = this.env.GIT_SHA ? `${this.env.GIT_SHA.slice(0, 7)}${this.env.DEPLOYED_AT ? ` от ${esc(this.env.DEPLOYED_AT.replace('_', ' '))}` : ''}` : '—';
+        const ki = owner && this.keyInfo ? await this.keyInfo().catch(() => null) : null;
+        const keyLine = ki ? `\n🔑 Ключ паролей: ${esc(ki.active)}${ki.other ? ` · сменить — новое значение в ${ki.other}` : ' · добавь секрет CREDS_KEY'}` : '';
         const text = `🛡 <b>Пульт</b>${owner ? '' : ' (админ)'}\n\n${this.statusLines(d)}\n`
-          + `Запросы сегодня: ${today.total.toLocaleString('ru')} из ${LIMIT_DAY.toLocaleString('ru')}\nВерсия: ${ver}\n\n`
+          + `Запросы сегодня: ${today.total.toLocaleString('ru')} из ${LIMIT_DAY.toLocaleString('ru')}\nВерсия: ${ver}${keyLine}\n\n`
           + `Пользователей с доступом: ${Object.keys(users).length}`;
         const rows = [
           [btn('👥 Пользователи', 'ap:users'), btn('🚪 Чужие', 'ap:str')],

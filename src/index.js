@@ -9,31 +9,51 @@ async function webhookSecret(env, kind = 'webhook') {
 }
 
 // ---- шифрование логина/пароля пользователей ----
-// Ключ — из отдельного секрета CREDS_KEY (не зависит от токена бота: токен можно менять, пароли не теряются).
-// Смена самого ключа: старый кладёшь в CREDS_KEY_OLD, новый — в CREDS_KEY; бот перешифрует всё при следующем запуске.
-// Старые записи (до CREDS_KEY) были зашифрованы ключом из токена — их бот тоже прочитает и перешифрует.
+// Ключи — в двух секретах-«ячейках»: CREDS_KEY и CREDS_KEY_2 (значения можно не помнить).
+// Бот помнит отпечатки ключей, которыми уже шифровал. Появился в ячейке ключ, которого он ещё не видел, —
+// он новый: бот расшифровывает всё текущим ключом и перешифровывает новым. Смена ключа = записать новое
+// значение в ту ячейку, которая сейчас НЕ активна (её показывает пульт). Ключ из токена — только для старых записей.
 const b64 = (u8) => btoa(String.fromCharCode(...u8));
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 async function keyFrom(material) {
   const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material));
   return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
-const mainKey = (env) => keyFrom(env.CREDS_KEY ? `key:${env.CREDS_KEY}` : `creds:${env.BOT_TOKEN}`);
-async function encrypt(env, obj) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await mainKey(env), new TextEncoder().encode(JSON.stringify(obj)));
-  return { iv: b64(iv), ct: b64(new Uint8Array(ct)), v: env.CREDS_KEY ? 2 : 1 };
+async function fingerprint(material) {
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`fp:${material}`));
+  return [...new Uint8Array(h)].slice(0, 6).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
-// → { data, stale } (stale — открылось не текущим ключом, надо перешифровать) или null
+async function slots(env) {
+  const out = [];
+  for (const name of ['CREDS_KEY', 'CREDS_KEY_2']) if (env[name]) out.push({ name, material: `key:${env[name]}` });
+  for (const s of out) s.fp = await fingerprint(s.material);
+  return out;
+}
+// Активная ячейка: новый (ещё не виденный) ключ, иначе тот, которым уже шифровали; без ключей — ключ из токена.
+async function activeKey(env, history, currentFp) {
+  const list = await slots(env);
+  if (!list.length) return { name: 'токен бота', material: `creds:${env.BOT_TOKEN}`, fp: await fingerprint(`creds:${env.BOT_TOKEN}`) };
+  const fresh = list.filter((k) => !history.includes(k.fp));
+  return fresh[0] || list.find((k) => k.fp === currentFp) || list.find((k) => k.fp === history.at(-1)) || list[0];
+}
+async function encrypt(key, obj) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await keyFrom(key.material), new TextEncoder().encode(JSON.stringify(obj)));
+  return { iv: b64(iv), ct: b64(new Uint8Array(ct)), fp: key.fp };
+}
 async function decrypt(env, box) {
-  const keys = [env.CREDS_KEY && `key:${env.CREDS_KEY}`, env.CREDS_KEY_OLD && `key:${env.CREDS_KEY_OLD}`, `creds:${env.BOT_TOKEN}`].filter(Boolean);
-  for (const [i, material] of keys.entries()) {
+  const list = [...(await slots(env)), { material: `creds:${env.BOT_TOKEN}` }];
+  for (const k of list) {
     try {
-      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, await keyFrom(material), unb64(box.ct));
-      return { data: JSON.parse(new TextDecoder().decode(pt)), stale: i > 0 };
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, await keyFrom(k.material), unb64(box.ct));
+      return JSON.parse(new TextDecoder().decode(pt));
     } catch { /* следующий ключ */ }
   }
   return null;
+}
+async function rememberKey(storage, fp) {
+  const h = (await storage.get('keyHist')) || [];
+  if (!h.includes(fp)) { h.push(fp); await storage.put('keyHist', h.slice(-20)); }
 }
 
 const mainStub = (env) => env.BOT.get(env.BOT.idFromName('main'));
@@ -49,15 +69,22 @@ export class Bot extends DurableObject {
     this.e = env;
     this.profile = null;
     this.creds = null;
+    this.key = null;
     this.build();
     ctx.blockConcurrencyWhile(async () => {
       this.profile = (await ctx.storage.get('profile')) || null;
       const box = await ctx.storage.get('creds');
+      const hist = (await ctx.storage.get('keyHist')) || [];
+      this.key = await activeKey(env, box?.fp ? [...hist, box.fp] : hist, box?.fp);
       if (box) {
-        const r = await decrypt(env, box);
-        if (r) {
-          this.creds = r.data;
-          if (r.stale) await ctx.storage.put('creds', await encrypt(env, r.data)); // перешифровать новым ключом
+        const data = await decrypt(env, box);
+        if (data) {
+          this.creds = data;
+          if (box.fp !== this.key.fp) { // появился новый ключ — перешифровать
+            if (box.fp) await rememberKey(ctx.storage, box.fp);
+            await ctx.storage.put('creds', await encrypt(this.key, data));
+          }
+          await rememberKey(ctx.storage, this.key.fp);
         } else {
           // ключ потерян (сменили токен/ключ без старого) — просим ввести заново
           await ctx.storage.delete('creds');
@@ -86,14 +113,24 @@ export class Bot extends DurableObject {
       storage: this.c.storage, env, scheduler: (t) => this.c.storage.setAlarm(t),
       sister: p ? null : (id, rec) => userStub(this.e, id, rec),
       creds: p ? (login, password) => this.saveCreds(login, password) : null,
-      seal: { enc: (o) => encrypt(this.e, o), dec: async (b) => (await decrypt(this.e, b))?.data || null },
+      seal: { enc: (o) => encrypt(this.key, o), dec: (b) => decrypt(this.e, b) },
     });
-    if (!p) this.logic.dbSize = () => this.c.storage.sql?.databaseSize ?? null;
+    if (!p) {
+      this.logic.dbSize = () => this.c.storage.sql?.databaseSize ?? null;
+      this.logic.keyInfo = async () => {
+        const hist = (await this.c.storage.get('keyHist')) || [];
+        const k = await activeKey(this.e, hist, hist.at(-1));
+        await rememberKey(this.c.storage, k.fp);
+        const all = await slots(this.e);
+        return { active: k.name, other: all.length ? ['CREDS_KEY', 'CREDS_KEY_2'].find((n) => n !== k.name) : null, slots: all.map((x) => x.name) };
+      };
+    }
   }
 
   async saveCreds(login, password) {
     this.creds = { login, password };
-    await this.c.storage.put('creds', await encrypt(this.e, this.creds));
+    await this.c.storage.put('creds', await encrypt(this.key, this.creds));
+    await rememberKey(this.c.storage, this.key.fp);
     await this.c.storage.delete('jar');
     this.build();
     try {

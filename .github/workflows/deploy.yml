@@ -29,10 +29,12 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
           CREDS_KEY: ${{ secrets.CREDS_KEY }}
+          CREDS_KEY_2: ${{ secrets.CREDS_KEY_2 }}
           SIS_LOGIN: ${{ secrets.EMAKTAB_LOGIN_SISTER }}
           SIS_PASSWORD: ${{ secrets.EMAKTAB_PASSWORD_SISTER }}
         run: |
           if [ -n "$SIS_LOGIN" ] && [ -n "$SIS_PASSWORD" ]; then echo "sister=true" >> "$GITHUB_OUTPUT"; fi
+          if [ -n "$CREDS_KEY_2" ]; then echo "ckey2=true" >> "$GITHUB_OUTPUT"; fi
           if [ -n "$CREDS_KEY" ]; then echo "ckey=true" >> "$GITHUB_OUTPUT"; else echo "::notice::Нет секрета CREDS_KEY — пароли пользователей шифруются ключом из токена бота"; fi
           if [ -n "$GH_TOKEN" ]; then echo "gh=true" >> "$GITHUB_OUTPUT"; else echo "::notice::Ключа GH_TOKEN нет — книги работать не будут"; fi
           missing=""
@@ -98,6 +100,19 @@ jobs:
             CREDS_KEY
         env:
           CREDS_KEY: ${{ secrets.CREDS_KEY }}
+
+      - name: Второй ключ шифрования паролей
+        if: steps.secrets.outputs.ready == 'true' && steps.secrets.outputs.ckey2 == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          wranglerVersion: "4.42.0"
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy --var GIT_SHA:${{ github.sha }} --var "DEPLOYED_AT:${{ steps.ver.outputs.at }}"
+          secrets: |
+            CREDS_KEY_2
+        env:
+          CREDS_KEY_2: ${{ secrets.CREDS_KEY_2 }}
 
       - name: Логин сестры
         if: steps.secrets.outputs.ready == 'true' && steps.secrets.outputs.sister == 'true'
