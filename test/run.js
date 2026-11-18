@@ -936,6 +936,22 @@ await ns.handleUpdate({ message: { chat: { id: 77 }, text: '📖 Домашка'
 const nsAdd = await ns.addHwStart();
 check('Без сайта: можно записать своё задание', JSON.stringify(nsAdd.markup).includes('hfree'));
 
+// выгрузка оценок в Excel
+{
+  const years = await bot.exportYears();
+  check('Excel: список лет с сайта', years.length >= 1 && /класс/.test(years[0].label) && years[0].periods.length >= 1);
+  const r = await bot.exportGrades(0, 'a');
+  const fs = await import('node:fs');
+  if (r.bytes) fs.writeFileSync('/tmp/export_test.xlsx', r.bytes);
+  check('Excel: файл собран', r.bytes?.length > 500 && /\.xlsx$/.test(r.name) && !r.partial);
+  const r1 = await bot.exportGrades(0, '0');
+  check('Excel: одна четверть', r1.bytes?.length > 500 && /1 чтв/.test(r1.name));
+  await bot.onGradeCallback('xp', '', '', null); c = take();
+  check('Excel: в профиле выбор года', kbOf(c[0]).some((b) => /^xy:0$/.test(b.callback_data)));
+  await bot.onGradeCallback('xq', '0', 'a', null); c = take();
+  check('Excel: файл приходит документом', c.some((x) => x.method === 'sendDocument'));
+}
+
 // начальная школа: оценки 1–5 с плюсами/минусами и двойные — средняя как на сайте
 {
   const { compactQuarter, isPrimary } = await import('../src/emaktab.js');

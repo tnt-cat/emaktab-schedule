@@ -255,8 +255,45 @@ export class Emaktab {
       studyYear: m.studyYear,
       periods: (hist.periods || []).map((p) => ({ id: p.id, name: p.name, number: p.number, isDefault: p.isDefault })),
       holidays: (m.holidays || []).map((h) => isoFromUnix(+h)),
+      years: allYears(ctx, m, group, hist),
     };
   }
+
+  // Сырой контекст со страницы дневника (для выгрузки и разбора)
+  async rawContext() {
+    const { res, url } = await this.request(`${this.site}/marks`);
+    const html = await res.text();
+    if (this.isLoginUrl(url)) throw new NeedLogin();
+    const i = html.indexOf('"context":{');
+    if (i < 0) throw new NeedLogin();
+    return extractJsonObject(html, i + '"context":'.length);
+  }
+}
+
+// Все учебные годы, которые знает сайт (история классов во всех школах): для выгрузки оценок
+function allYears(ctx, cur, curGroup, curHist) {
+  const out = [];
+  const seen = new Set();
+  for (const m of ctx.schoolMemberships || []) {
+    for (const g of m.groupHistory || []) {
+      const gid = g.id ?? g.groupId;
+      if (gid == null || seen.has(`${m.schoolId}:${gid}`) || !(g.periods || []).length) continue;
+      seen.add(`${m.schoolId}:${gid}`);
+      const name = g.name || g.groupName || g.title || (String(gid) === String(curGroup.groupId) ? curGroup.groupName : '');
+      const yearNum = Number(g.studyYear ?? g.year ?? g.academicYear ?? (String(gid) === String(curGroup.groupId) ? cur.studyYear : NaN));
+      out.push({
+        schoolId: m.schoolId, personId: m.personId, school: m.schoolName || '', groupId: gid, name: name || '', year: Number.isFinite(yearNum) ? yearNum : null,
+        current: String(gid) === String(curGroup.groupId) && m.schoolId === cur.schoolId,
+        periods: g.periods.map((p) => ({ id: p.id, name: p.name, number: p.number })),
+      });
+    }
+  }
+  if (!out.some((y) => y.current)) {
+    out.push({ schoolId: cur.schoolId, personId: cur.personId, school: cur.schoolName || '', groupId: curGroup.groupId, name: curGroup.groupName, year: cur.studyYear, current: true,
+      periods: (curHist.periods || []).map((p) => ({ id: p.id, name: p.name, number: p.number })) });
+  }
+  // новые сверху: по году, иначе по номеру класса
+  return out.sort((a, b) => (b.year ?? 0) - (a.year ?? 0) || (parseInt(b.name, 10) || 0) - (parseInt(a.name, 10) || 0));
 }
 
 // Ответ /api/v2/marks/diary → { 'YYYY-MM-DD': { lessons: [...], sor } }

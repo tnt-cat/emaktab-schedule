@@ -285,7 +285,11 @@ export class BotLogic {
   // Сырые ответы сайта (оценки за все четверти и дневник за 2 недели) — чтобы разобраться с форматом
   async rawDump() {
     const ctx = await this.context();
-    const out = { className: ctx.className, studyYear: ctx.studyYear, periods: ctx.periods, quarters: {} };
+    const raw = await this.withSession(() => this.em.rawContext()).catch(() => null);
+    const out = {
+      className: ctx.className, studyYear: ctx.studyYear, periods: ctx.periods, quarters: {},
+      groupHistory: (raw?.schoolMemberships || []).map((m) => ({ schoolId: m.schoolId, groupHistory: m.groupHistory })),
+    };
     const cur = await this.currentNumber();
     for (const p of ctx.periods) {
       if (p.number > cur) continue;
@@ -882,7 +886,7 @@ export class BotLogic {
       return void await rich(s.html, s.markup);
     }
     if (cmd === '/profile' || text === BTN.profile) {
-      const prow = [[btn('📝 Оценки', 'gl:'), btn('📅 Итог за год', 'gy')]];
+      const prow = [[btn('📝 Оценки', 'gl:'), btn('📅 Итог за год', 'gy')], [btn('📥 Скачать оценки (Excel)', 'xp')]];
       return void await rich(await this.profileScreen(), kb(prow));
     }
     if (cmd === '/grades') {

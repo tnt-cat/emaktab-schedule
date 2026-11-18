@@ -230,6 +230,8 @@ export class Bot extends DurableObject {
   userGradesCron(minute) { return this.profile ? this.logic.gradesCron(minute) : null; }
   userPanel(tableMode = null) { return this.profile ? this.logic.profileScreen({ tableMode }) : 'Нет данных.'; }
   async userStatus() { return this.profile ? { ...(await this.logic.statusData()), hasCreds: !!this.creds || !!this.profile.legacy || !!this.profile.cookiesOnly } : null; }
+  userExportYears() { return this.profile && !this.logic.nosite ? this.logic.exportYears() : []; }
+  userExport(sel, quarter) { return this.profile ? this.logic.exportGrades(sel, quarter) : { error: 'Нет данных.' }; }
   userDump() { return this.profile ? this.logic.rawDump() : null; }
   userRefresh() { return this.profile ? this.logic.refreshUi() : null; }
   userApp(body) { return this.profile ? this.logic.appLogin(body) : { ok: false, msg: 'Нет доступа.', done: true }; }

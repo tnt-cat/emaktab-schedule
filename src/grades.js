@@ -2,6 +2,8 @@
 import { markHtml, chip, chip5 } from './emoji.js';
 import { esc, subjName } from './render.js';
 import { todayISO, addDays, ddmm, MONTHS_GEN } from './time.js';
+import { compactQuarter, isPrimary } from './emaktab.js';
+import { xlsx } from './xlsx.js';
 
 const kb = (rows) => ({ inline_keyboard: rows });
 const btn = (text, data) => ({ text, callback_data: data });
@@ -235,7 +237,142 @@ export const gradeMethods = {
     return { html: h, markup: kb([[btn('◀ Оценки', 'gl:')]]) };
   },
 
+  // ---------- выгрузка оценок в Excel: по годам и четвертям ----------
+  async exportCtx() {
+    let ctx = await this.context();
+    if (!ctx.years) ctx = await this.context({ force: true });
+    return ctx;
+  },
+
+  yearLabel(y) {
+    const cls = y.name ? `${y.name}${/класс/i.test(y.name) ? '' : ' класс'}` : 'Класс';
+    return `${cls}${y.year ? ` · ${y.year}/${String(y.year + 1).slice(2)}` : ''}`;
+  },
+
+  async exportYears() {
+    const ctx = await this.exportCtx();
+    return (ctx.years || []).map((y, i) => ({ i, label: this.yearLabel(y), periods: y.periods.map((p) => p.number).sort((a, b) => a - b) }));
+  },
+
+  // Четверть любого года. Прошлые годы не меняются — храним навсегда, текущий — обновляем раз в 2 часа.
+  async quarterOf(ctx, y, p) {
+    const key = `qx${PARSER}:${y.schoolId}:${y.groupId}:${p.id}`;
+    const cached = await this.s.get(key);
+    if (cached && (!y.current || Date.now() - cached.at < 2 * HOUR)) return cached.q;
+    const json = await this.withSession(() => this.em.api(`/api/v2/marks/school/${y.schoolId}/person/${y.personId || ctx.personId}`, { groupId: y.groupId, periodId: p.id }));
+    const q = compactQuarter(json, { five: isPrimary(y.name) });
+    await this.s.put(key, { at: Date.now(), q });
+    return q;
+  },
+
+  // sel — номер года в списке или 'all'; quarter — 'a' (весь год) или номер четверти 0–3
+  async exportGrades(sel, quarter) {
+    const ctx = await this.exportCtx();
+    const years = sel === 'all' ? ctx.years || [] : [(ctx.years || [])[Number(sel)]].filter(Boolean);
+    if (!years.length) return { error: 'Год не найден — открой выгрузку заново.' };
+    const cur = await this.currentNumber().catch(() => 3);
+    const sheets = [];
+    let partial = false;
+    for (const y of years) {
+      const five = isPrimary(y.name);
+      const periods = [...y.periods].sort((a, b) => a.number - b.number)
+        .filter((p) => (quarter === 'a' || p.number === Number(quarter)) && !(y.current && p.number > cur));
+      const data = [];
+      for (const p of periods) {
+        try {
+          data.push({ p, q: await this.quarterOf(ctx, y, p) });
+        } catch (e) {
+          if (e?.constructor?.name === 'AuthBlocked') throw e;
+          console.log('export quarter', e.stack || e);
+          partial = true;
+          break;
+        }
+      }
+      if (data.length) sheets.push(this.exportSheet(ctx, y, data, five));
+      if (partial) break;
+    }
+    if (!sheets.length) return { error: partial ? 'Сайт не ответил — попробуй чуть позже.' : 'За выбранное время оценок нет.' };
+    const one = years.length === 1 ? years[0] : null;
+    const name = one ? `Оценки ${one.name || ''}${quarter === 'a' ? '' : ` ${Number(quarter) + 1} чтв`}`.trim() : 'Оценки';
+    return { bytes: xlsx(sheets), name: `${name.replace(/[\\/:*?"<>|]/g, '-')}.xlsx`, partial, count: sheets.length, total: years.length };
+  },
+
+  exportSheet(ctx, y, data, five) {
+    const H = (v) => ({ v, s: 2 });
+    const date = (iso) => (iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}` : '');
+    const rows = [[{ v: `${ctx.name} — ${this.yearLabel(y)}`, s: 3 }], [y.school || ctx.school || ''], []];
+    // итоги по предметам
+    const subj = new Map();
+    for (const { q } of data) for (const s of q.subjects) if (!subj.has(s.id)) subj.set(s.id, s.name);
+    const list = [...subj].sort((a, b) => subjName(a[1]).localeCompare(subjName(b[1]), 'ru'));
+    rows.push([{ v: 'Итоги', s: 1 }]);
+    rows.push([H('Предмет'), ...data.flatMap(({ p }) => [H(`${p.number + 1} чтв — ${five ? 'средняя' : 'баллы'}`), H(`${p.number + 1} чтв — оценка`)])]);
+    for (const [id, nm] of list) {
+      rows.push([subjName(nm), ...data.flatMap(({ q }) => {
+        const s = q.subjects.find((x) => x.id === id);
+        if (!s) return ['', ''];
+        const v = five ? avg5(s) : score(s);
+        const fin = s.finalMark ?? s.mark5;
+        const fv = fin == null || fin === '' ? '' : Number.isFinite(Number(fin)) ? Number(fin) : String(fin);
+        return [v ?? '', fv];
+      })]);
+    }
+    // все оценки
+    rows.push([], [{ v: 'Все оценки', s: 1 }]);
+    rows.push([H('Четверть'), H('Предмет'), H('Дата'), H('Работа'), H('Оценка'), ...(five ? [] : [H('Из')])]);
+    for (const { p, q } of data) {
+      for (const s of [...q.subjects].sort((a, b) => subjName(a.name).localeCompare(subjName(b.name), 'ru'))) {
+        for (const m of [...s.marks].sort((a, b) => (a.date || '').localeCompare(b.date || ''))) {
+          rows.push([`${p.number + 1} чтв`, subjName(s.name), date(m.date), m.work || '',
+            five ? m.label : m.v, ...(five ? [] : [m.test ? m.max ?? '' : ''])]);
+        }
+      }
+    }
+    // пропуски
+    rows.push([], [{ v: 'Пропуски', s: 1 }]);
+    rows.push([H('Четверть'), H('По болезни (Б)'), H('По причине (П)'), H('Без причины'), H('Опоздания')]);
+    for (const { p, q } of data) {
+      const sum = (k) => q.subjects.reduce((a, s) => a + (s[k] || 0), 0);
+      rows.push([`${p.number + 1} чтв`, sum('ill'), sum('reason'), sum('other'), sum('late')]);
+    }
+    return { name: this.yearLabel(y).replace(' · ', ' ').replace('/', '-'), cols: [22, 20, 14, 28, 12, 10, 14, 14, 14, 14], rows };
+  },
+
+  exportYearsScreen(years, prefix) {
+    const rows = years.map((y) => [btn(`📒 ${y.label}`, `${prefix}y:${y.i}`)]);
+    if (years.length > 1) rows.unshift([btn('📚 Все годы сразу', `${prefix}q:all:a`)]);
+    return { text: `📥 <b>Скачать оценки</b> (Excel)\n\nВыбери год.${years.length > 1 ? '' : '\n<i>Сайт отдаёт только этот год.</i>'}`, rows };
+  },
+
+  exportQuarterScreen(y, prefix) {
+    const rows = [[btn('📅 Весь год', `${prefix}q:${y.i}:a`)], y.periods.map((n) => btn(`${n + 1} чтв`, `${prefix}q:${y.i}:${n}`))];
+    return { text: `📥 <b>${esc(y.label)}</b>\n\nВесь год или одну четверть?`, rows };
+  },
+
+  async sendExport(chatId, r) {
+    if (r.error) return this.tg.send(chatId, `⚠️ ${esc(r.error)}`);
+    const note = r.partial ? `\n⚠️ Собрал ${r.count} из ${r.total} — сайт устал. Нажми ещё раз: готовое запомнено, докачаю остальное.` : '';
+    return this.tg.sendFileBytes(chatId, r.bytes, r.name, `📥 Оценки в Excel${note}`,
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  },
+
   async onGradeCallback(kind, a, b, msgId) {
+    // выгрузка своих оценок: xp → год → четверть
+    if (kind === 'xp' || kind === 'xy' || kind === 'xq') {
+      const send = (sc) => (msgId && kind !== 'xp'
+        ? this.tg.call('editMessageText', { chat_id: this.owner, message_id: msgId, text: sc.text, parse_mode: 'HTML', reply_markup: kb(sc.rows) })
+        : this.tg.send(this.owner, sc.text, { reply_markup: kb(sc.rows) }));
+      const years = await this.exportYears();
+      if (kind === 'xp') { await send(this.exportYearsScreen(years, 'x')); return true; }
+      if (kind === 'xy') {
+        const y = years[Number(a)];
+        if (y) await send({ ...this.exportQuarterScreen(y, 'x'), rows: [...this.exportQuarterScreen(y, 'x').rows, [btn('◀ Годы', 'xp')]] });
+        return true;
+      }
+      await this.tg.send(this.owner, '⏳ Собираю оценки…');
+      await this.sendExport(this.owner, await this.exportGrades(a, b));
+      return true;
+    }
     const edit = (s) => this.tg.editRich(this.owner, msgId, s.html, { reply_markup: s.markup });
     if (kind === 'gl') {
       const s = await this.gradesList(a);

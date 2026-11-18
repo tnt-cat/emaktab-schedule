@@ -370,7 +370,7 @@ export const adminMethods = {
 
   // ---------- экраны и действия ----------
   async adminAction(chatId, role, data, msgId) {
-    const [, act, a = '', b = ''] = data.split(':');
+    const [, act, a = '', b = '', c = ''] = data.split(':');
     const owner = role === 'owner';
     const show = async (text, rows) => {
       const markup = kb(rows);
@@ -502,7 +502,7 @@ export const adminMethods = {
         ];
         if (owner) {
           rows.push([btn('📊 Её/его оценки', `ap:ugrades:${a}`), btn('🚪 Выйти из eMaktab', `ap:ulogout:${a}`)]);
-          if (r.mode !== 'nosite') rows.push([btn('📤 Данные оценок с сайта (файл)', `ap:udump:${a}`)]);
+          if (r.mode !== 'nosite') rows.push([btn('📥 Оценки в Excel', `ap:xp:${a}`), btn('📤 Сырые данные', `ap:udump:${a}`)]);
           rows.push([btn(adm ? '🗑 Снять админку' : '🛡 Сделать админом', adm ? `ap:rmadm:${a}` : `ap:mkadm:${a}`)]);
         }
         if (owner || !adm) rows.push([btn('⛔ Забрать доступ', `ap:revq:${a}`)]);
@@ -534,6 +534,31 @@ export const adminMethods = {
         const mode = st.emojiTables === true ? 1 : Number(st.emojiTables) || 0;
         const html = await this.users(a, users[a]).userPanel(mode).catch((e) => `⚠️ ${esc(String(e.message || e))}`);
         await this.tg.sendRich(chatId, `<h2>👤 ${nameOf(users[a])}</h2>${html}`);
+        return true;
+      }
+      // выгрузка оценок пользователя в Excel: год → четверть
+      case 'xp': case 'xy': case 'xq': {
+        if (!owner) return deny();
+        if (!users[a]) return this.adminAction(chatId, role, 'ap:users', msgId);
+        const stub = this.users(a, users[a]);
+        const years = await stub.userExportYears().catch(() => []);
+        if (!years.length) return show('⚠️ Не получилось взять список лет с сайта (нет входа или сайт не ответил).', [[btn('◀ Назад', `ap:u:${a}`)]]);
+        const pre = `ap:x`;
+        const fix = (rows) => rows.map((r) => r.map((x) => ({ ...x, callback_data: x.callback_data.replace(/^ap:x(.)\:/, `ap:x$1:${a}:`) })));
+        if (act === 'xp') {
+          const sc = this.exportYearsScreen(years, pre);
+          return show(`${sc.text.replace('Скачать оценки</b>', `Оценки: ${nameOf(users[a])}</b>`)}`, [...fix(sc.rows), [btn('◀ Назад', `ap:u:${a}`)]]);
+        }
+        if (act === 'xy') {
+          const y = years[Number(b)];
+          if (!y) return this.adminAction(chatId, role, `ap:xp:${a}`, msgId);
+          const sc = this.exportQuarterScreen(y, pre);
+          return show(sc.text, [...fix(sc.rows), [btn('◀ Годы', `ap:xp:${a}`)]]);
+        }
+        await this.tg.send(chatId, '⏳ Собираю оценки…');
+        const res = await stub.userExport(b, c).catch((e) => ({ error: String(e.message || e) }));
+        await this.sendExport(chatId, res);
+        await this.audit(chatId, `скачал оценки ${users[a]?.name || a}`);
         return true;
       }
       case 'udump': {
