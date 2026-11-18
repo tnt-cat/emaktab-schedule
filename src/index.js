@@ -228,7 +228,7 @@ export class Bot extends DurableObject {
   }
   userCron() { return this.profile ? this.logic.cron() : null; }
   userGradesCron(minute) { return this.profile ? this.logic.gradesCron(minute) : null; }
-  userPanel() { return this.profile ? this.logic.profileScreen() : 'Нет данных.'; }
+  userPanel(tableMode = null) { return this.profile ? this.logic.profileScreen({ tableMode }) : 'Нет данных.'; }
   async userStatus() { return this.profile ? { ...(await this.logic.statusData()), hasCreds: !!this.creds || !!this.profile.legacy || !!this.profile.cookiesOnly } : null; }
   userDump() { return this.profile ? this.logic.rawDump() : null; }
   userRefresh() { return this.profile ? this.logic.refreshUi() : null; }

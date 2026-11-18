@@ -54,6 +54,13 @@ export function setEmojiMap(m, ui = null, tableMode = 0, m5 = null) {
   MAP = m; UIMAP = ui; MAP5 = m5; TABLE_MODE = Number(tableMode) || 0; TABLE_OK = TABLE_MODE > 0;
 }
 
+// Отрисовать с чужим режимом таблиц (пульт: оценки пользователя показываем так, как привык смотрящий)
+export function withTableMode(mode, fn) {
+  const was = [TABLE_MODE, TABLE_OK];
+  TABLE_MODE = Number(mode) || 0; TABLE_OK = TABLE_MODE > 0;
+  try { return fn(); } finally { [TABLE_MODE, TABLE_OK] = was; }
+}
+
 // Обходы бага для таблиц
 export function tableFix(tableHtml, mode) {
   if (mode === 2) return tableHtml.replace(/^<table([^>]*)>/, (_, a) => `<table${a.includes('compact') ? a : `${a} compact`}>`);

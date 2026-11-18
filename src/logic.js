@@ -1,7 +1,7 @@
 // Логика бота: команды, кнопки, расписание, домашка, профиль, проверка изменений.
 import { Emaktab, NeedLogin, compactDiary, compactQuarter, isPrimary } from './emaktab.js';
 import { Telegram } from './telegram.js';
-import { decorateMarkup } from './emoji.js';
+import { decorateMarkup, withTableMode } from './emoji.js';
 import { taskMethods } from './tasks.js';
 import { gradeMethods } from './grades.js';
 import { bookMethods } from './books.js';
@@ -558,7 +558,7 @@ export class BotLogic {
     return { html: weekHtml(monday, list, { note }), markup: this.weekKeyboard(monday) };
   }
 
-  async profileScreen() {
+  async profileScreen({ tableMode = null } = {}) {
     if (this.nosite) return '<p>👤 Профиль берётся из дневника eMaktab — в режиме «без сайта» его нет.</p>';
     const ctx = await this.context();
     let q = null;
@@ -568,7 +568,11 @@ export class BotLogic {
       if (!(e instanceof AuthBlocked)) throw e;
     }
     const period = (ctx.periods || []).find((p) => p.isDefault);
-    return profileHtml(ctx, q, { periodName: period?.name, today: todayISO(), lastCheck: await this.s.get('lastCheck') });
+    const lastCheck = await this.s.get('lastCheck');
+    const render = () => profileHtml(ctx, q, { periodName: period?.name, today: todayISO(), lastCheck });
+    if (tableMode == null) return render();
+    await this.loadEmoji();
+    return withTableMode(tableMode, render);
   }
 
   async settingsScreen() {

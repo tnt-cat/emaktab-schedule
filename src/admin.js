@@ -530,7 +530,9 @@ export const adminMethods = {
       }
       case 'ugrades': {
         if (!owner) return deny();
-        const html = await this.users(a, users[a]).userPanel().catch((e) => `⚠️ ${esc(String(e.message || e))}`);
+        const st = await this.settings();
+        const mode = st.emojiTables === true ? 1 : Number(st.emojiTables) || 0;
+        const html = await this.users(a, users[a]).userPanel(mode).catch((e) => `⚠️ ${esc(String(e.message || e))}`);
         await this.tg.sendRich(chatId, `<h2>👤 ${nameOf(users[a])}</h2>${html}`);
         return true;
       }
