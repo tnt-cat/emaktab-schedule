@@ -69,6 +69,7 @@ export class Bot extends DurableObject {
       storage: this.c.storage, env, scheduler: (t) => this.c.storage.setAlarm(t),
       sister: p ? null : (id, rec) => userStub(this.e, id, rec),
       creds: p ? (login, password) => this.saveCreds(login, password) : null,
+      seal: { enc: (o) => encrypt(this.e, o), dec: (b) => decrypt(this.e, b) },
     });
     if (!p) this.logic.dbSize = () => this.c.storage.sql?.databaseSize ?? null;
   }

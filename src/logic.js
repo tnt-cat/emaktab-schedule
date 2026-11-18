@@ -56,8 +56,9 @@ const btn = (text, data) => ({ text, callback_data: data });
 export class AuthBlocked extends Error {}
 
 export class BotLogic {
-  constructor({ storage, env, fetchImpl, scheduler, sister, creds }) {
+  constructor({ storage, env, fetchImpl, scheduler, sister, creds, seal }) {
     this.credsHook = creds || null; // сохранить логин/пароль eMaktab пользователя (шифрует объект бота)
+    this.seal = seal || null;       // шифрование временных данных (логин между шагами)
     this.s = storage;
     this.scheduler = scheduler;
     this.env = env;
@@ -1052,7 +1053,10 @@ export class BotLogic {
 
   async onCredLogin(text) {
     await this.tg.call('deleteMessage', { chat_id: this.owner, message_id: this.msgId }).catch(() => {});
-    await this.s.put('state', { step: 'cred_pass', login: text.slice(0, 100) });
+    // логин до ввода пароля тоже храним только зашифрованным
+    const login = text.slice(0, 100);
+    await this.s.put('state', { step: 'cred_pass', box: this.seal ? await this.seal.enc({ login }) : null });
+    this.pendingLogin = this.seal ? null : login;
     await this.reply('🔑 Теперь <b>пароль</b>.');
   }
 
@@ -1060,9 +1064,10 @@ export class BotLogic {
     await this.tg.call('deleteMessage', { chat_id: this.owner, message_id: this.msgId }).catch(() => {});
     const st = await this.s.get('state');
     await this.s.delete('state');
-    if (!this.credsHook || !st?.login) return void await this.reply('Не получилось, попробуй ещё раз: ⚙️ Настройки → 🔑 Вход в eMaktab.');
+    const login = st?.box && this.seal ? (await this.seal.dec(st.box))?.login : this.pendingLogin;
+    if (!this.credsHook || !login) return void await this.reply('Не получилось, попробуй ещё раз: ⚙️ Настройки → 🔑 Вход в eMaktab.');
     await this.reply('⏳ Проверяю вход…');
-    const r = await this.credsHook(st.login, text.slice(0, 100));
+    const r = await this.credsHook(login, text.slice(0, 100));
     await this.reply(r === true ? '✅ Вошёл в eMaktab. Теперь бот видит твой дневник.'
       : `⚠️ Не вошёл: ${esc(String(r))}. Попробуй ещё раз: ⚙️ Настройки → 🔑 Вход в eMaktab.`);
   }

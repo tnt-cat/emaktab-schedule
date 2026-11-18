@@ -792,6 +792,18 @@ check('Своя домашка: «✏️ Изменить»', kbOf(c[0]).some((b
 await bot.handleUpdate(cb('he:mbk1')); take();
 await bot.handleUpdate(msg('упр 5 на стр 3')); c = take();
 check('Текст домашки изменён', (await storage.get('myhw:bk1')).text === 'упр 5 на стр 3');
+// ввод логина/пароля: в базе ничего открытым текстом
+const credSaved = [];
+const cu = new BotLogic({ storage: new MemStorage(), scheduler: () => {}, env: { ...bot.env, OWNER_ID: '55', LITE: '1', NOSITE: '1', MODE: 'full' }, fetchImpl: bot.http,
+  creds: async (l, p) => { credSaved.push([l, p]); return true; },
+  seal: { enc: async (o) => ({ x: Buffer.from(JSON.stringify(o)).toString('base64').split('').reverse().join('') }), dec: async (b) => JSON.parse(Buffer.from(b.x.split('').reverse().join(''), 'base64').toString()) } });
+await cu.askCreds(); take();
+await cu.handleUpdate({ message: { message_id: 1, chat: { id: 55 }, text: 'ivanov_l' } }); c = take();
+const stCred = JSON.stringify(await cu.s.get('state'));
+check('Логин между шагами не лежит открытым текстом, сообщение удалено', !stCred.includes('ivanov_l') && c.some((x) => x.method === 'deleteMessage'));
+await cu.handleUpdate({ message: { message_id: 2, chat: { id: 55 }, text: 'Secr3t!' } }); c = take();
+check('Пароль: сообщение удалено, логин и пароль переданы на шифрование', credSaved[0]?.join() === 'ivanov_l,Secr3t!' && c.some((x) => x.method === 'deleteMessage'));
+
 // бот «без сайта»
 const ns = new BotLogic({ storage: new MemStorage(), scheduler: () => {}, env: { ...bot.env, OWNER_ID: '77', LITE: '1', NOSITE: '1' }, fetchImpl: bot.http });
 const loginsBefore = server.logins;
