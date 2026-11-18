@@ -5,6 +5,15 @@ export class Telegram {
   constructor(token, { api = 'https://api.telegram.org', fetchImpl } = {}) {
     this.base = `${api}/bot${token}`;
     this.fetch = fetchImpl || ((...a) => fetch(...a));
+    this.rec = null; // { chat, ids } — запоминаем ответы бота, чтобы потом убрать их из чата
+  }
+
+  // Удалить сообщения бота (до 100 за раз)
+  async deleteMany(chatId, ids) {
+    const list = [...new Set(ids.filter(Boolean))];
+    for (let i = 0; i < list.length; i += 100) {
+      await this.call('deleteMessages', { chat_id: chatId, message_ids: list.slice(i, i + 100) }).catch(() => {});
+    }
   }
 
   async call(method, payload = {}) {
@@ -18,6 +27,9 @@ export class Telegram {
     });
     const data = await res.json().catch(() => ({ ok: false, description: `HTTP ${res.status}` }));
     if (!data.ok) console.log(`telegram ${method}: ${data.description}`);
+    if (data.ok && this.rec && (method === 'sendMessage' || method === 'sendRichMessage') && String(payload.chat_id) === this.rec.chat && data.result?.message_id) {
+      this.rec.ids.push(data.result.message_id);
+    }
     return data;
   }
 

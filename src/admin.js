@@ -88,6 +88,28 @@ export const adminMethods = {
     const cq = u.callback_query;
     if (cq) await this.tg.call('answerCallbackQuery', { callback_query_id: cq.id });
     const msgId = cq?.message?.message_id;
+    // в чате остаётся только текущий экран пульта: прошлые ответы и твои сообщения (/pult, ID, даты) удаляются
+    const key = `apMsgs:${chatId}`;
+    const prev = (await this.s.get(key)) || [];
+    const lock = cq?.data === 'ap:lock';
+    await this.tg.deleteMany(chatId, [...prev.filter((id) => lock || id !== msgId), ...(u.message ? [u.message.message_id] : [])]);
+    const saved = this.tg.rec;
+    this.tg.rec = { chat: chatId, ids: [] };
+    try {
+      await this.onAdminInner(u, chatId, role, cq, msgId, lock);
+    } finally {
+      const ids = this.tg.rec.ids;
+      this.tg.rec = saved;
+      await this.s.put(key, lock ? [] : [...(msgId ? [msgId] : []), ...ids].slice(-30));
+    }
+  },
+
+  async onAdminInner(u, chatId, role, cq, msgId, lock) {
+    if (lock) {
+      await this.s.delete(`pinOk:${chatId}`);
+      if (msgId) await this.tg.deleteMany(chatId, [msgId]);
+      return;
+    }
     try {
       await this.loadEmoji();
       // заблокирован?

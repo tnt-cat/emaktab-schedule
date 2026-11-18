@@ -120,6 +120,7 @@ const bot = new BotLogic({
   },
 });
 
+await storage.put('settings', { siteHwOff: [], cleanChat: false });
 let fails = 0;
 const check = (name, cond) => { console.log(`${cond ? '✅' : '❌'} ${name}`); if (!cond) fails++; };
 const take = () => { const c = server.calls.splice(0); return c; };
@@ -701,7 +702,7 @@ await bot.handleUpdate(cb(kbOf(c[0]).find((b) => b.callback_data.startsWith('bre
 check('«Повторить» запускает обработку заново', server.gh.length === ghBefore + 1 && server.gh.at(-1).body.inputs.url.includes('drive.google.com'));
 
 // ===================== пульт и пользователи =====================
-const scr = (c) => c.find((x) => x.method !== 'answerCallbackQuery');
+const scr = (c) => c.find((x) => !['answerCallbackQuery', 'deleteMessages', 'deleteMessage'].includes(x.method));
 const uCalls = [];
 bot.users = (id, rec) => ({
   userSetup: async (i, mode, name) => { uCalls.push(['setup', i, mode]); return true; },
@@ -782,10 +783,23 @@ await bot.handleUpdate(msg('/pult')); take();
 for (const p of ['0000', '0001']) { await bot.handleUpdate(msg(p)); take(); }
 await bot.handleUpdate(msg('0002')); c = take();
 check('Владелец: 3 неверных PIN — пульт на час заблокирован + тревога', /заблокирован на час/.test(text(c.at(-1))));
+await bot.handleUpdate(cb('ap:lock')); c = take();
 await bot.handleUpdate(msg('/pult')); c = take();
 check('…и правда заблокирован', /заблокирован до/.test(text(scr(c))));
 await bot.resetOwnerPin(); take();
 check('Сброс PIN через GitHub', !(await storage.get('pin:owner')));
+// пульт держит на экране одно сообщение
+await bot.resetOwnerPin(); take();
+await bot.handleUpdate({ message: { message_id: 801, chat: { id: 42 }, text: '/pult' } }); take();
+await bot.handleUpdate({ message: { message_id: 802, chat: { id: 42 }, text: '4321' } }); take();
+await bot.handleUpdate({ message: { message_id: 803, chat: { id: 42 }, text: '4321' } }); c = take();
+const panelId = (await storage.get('apMsgs:42')).at(-1);
+await bot.handleUpdate({ message: { message_id: 804, chat: { id: 42 }, text: '/pult' } }); c = take();
+const d2 = c.find((x) => x.method === 'deleteMessages');
+check('Пульт: новый /pult убирает старый экран и саму команду', d2 && d2.payload.message_ids.includes(panelId) && d2.payload.message_ids.includes(804));
+await bot.handleUpdate({ callback_query: { id: 'q', data: 'ap:lock', message: { message_id: (await storage.get('apMsgs:42')).at(-1), chat: { id: 42 } } } }); c = take();
+check('«Выйти из пульта» — пульт исчезает из чата', c.some((x) => x.method === 'deleteMessages') && (await storage.get('apMsgs:42')).length === 0 && !(await bot.sessionOk('42')));
+
 // изменить свою домашку
 await bot.handleUpdate(cb('hi:mbk1:a:')); c = take();
 check('Своя домашка: «✏️ Изменить»', kbOf(c[0]).some((b) => b.callback_data === 'he:mbk1'));
@@ -803,6 +817,18 @@ const stCred = JSON.stringify(await cu.s.get('state'));
 check('Логин между шагами не лежит открытым текстом, сообщение удалено', !stCred.includes('ivanov_l') && c.some((x) => x.method === 'deleteMessage'));
 await cu.handleUpdate({ message: { message_id: 2, chat: { id: 55 }, text: 'Secr3t!' } }); c = take();
 check('Пароль: сообщение удалено, логин и пароль переданы на шифрование', credSaved[0]?.join() === 'ivanov_l,Secr3t!' && c.some((x) => x.method === 'deleteMessage'));
+
+// чистый чат: новая команда убирает прошлые ответы и само сообщение
+await storage.put('settings', { ...(await bot.settings()), cleanChat: true });
+await storage.put('screens', []);
+await bot.handleUpdate({ message: { message_id: 901, chat: { id: 42 }, text: '/help' } }); c = take();
+const helpId = c.find((x) => x.method === 'sendMessage')?.result_id;
+const scr1 = await storage.get('screens');
+check('Чистый чат: ответ бота запомнен', scr1.length === 1);
+await bot.handleUpdate({ message: { message_id: 902, chat: { id: 42 }, text: '/settings' } }); c = take();
+const del = c.find((x) => x.method === 'deleteMessages');
+check('Чистый чат: прошлый ответ и моя команда удалены', del && del.payload.message_ids.includes(scr1[0]) && del.payload.message_ids.includes(902));
+await storage.put('settings', { ...(await bot.settings()), cleanChat: false });
 
 // бот «без сайта»
 const ns = new BotLogic({ storage: new MemStorage(), scheduler: () => {}, env: { ...bot.env, OWNER_ID: '77', LITE: '1', NOSITE: '1' }, fetchImpl: bot.http });

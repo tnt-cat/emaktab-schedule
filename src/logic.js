@@ -685,6 +685,17 @@ export class BotLogic {
       if (u.message) await this.tg.send(chatId, 'Это личный бот 🙂');
       return;
     }
+    // «чистый чат»: новая команда убирает прошлые ответы бота и само сообщение с командой.
+    // Уведомления (оценки, сводка, изменения расписания), фото и страницы книг не трогаем.
+    const clean = (await this.settings()).cleanChat !== false;
+    if (clean) {
+      if (u.message?.text) {
+        const prev = (await this.s.get('screens')) || [];
+        await this.tg.deleteMany(this.owner, [...prev, u.message.message_id]);
+        await this.s.put('screens', []);
+      }
+      this.tg.rec = { chat: this.owner, ids: [] };
+    }
     try {
       await this.loadEmoji();
       if (u.callback_query) await this.onCallback(u.callback_query);
@@ -699,6 +710,12 @@ export class BotLogic {
         console.log('update error', e.stack || e);
         await this.logErr('сообщение', e);
         await this.tg.send(this.owner, `⚠️ Ошибка: ${esc(String(e.message || e).slice(0, 300))}`);
+      }
+    } finally {
+      if (clean && this.tg.rec) {
+        const ids = this.tg.rec.ids;
+        this.tg.rec = null;
+        if (ids.length) await this.s.put('screens', [...((await this.s.get('screens')) || []), ...ids].slice(-60));
       }
     }
   }
@@ -939,6 +956,13 @@ export class BotLogic {
         await this.reply('📎 Пришли фото (можно несколько).', kb([[btn('✖️ Отмена', 'hc')]]));
         break;
       case 'cred': await this.askCreds(); break;
+      case 'scc': { // чистый чат вкл/выкл
+        const st = await this.settings();
+        await this.s.put('settings', { ...st, cleanChat: st.cleanChat === false });
+        const m = await this.settingsMenu();
+        await editText(m.text, m.markup);
+        break;
+      }
       case 'he': { // изменить текст своей домашки
         await this.s.put('state', { step: 'hw_edit', key: a });
         await this.reply('✏️ Напиши новый текст задания.', kb([[btn('✖️ Отмена', 'hc')]]));
