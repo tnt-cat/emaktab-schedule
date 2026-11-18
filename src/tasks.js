@@ -60,7 +60,7 @@ export const taskMethods = {
         [btn('📖 Домашка с сайта по предметам', 'sm:hw')],
         [btn('🎓 Допы', 'sm:dp'), btn('🎯 Хобби', 'sm:hb')],
         [btn('📂 Проекты', 'sm:pj'), btn('⏰ Напоминания', 'sm:rm')],
-        this.lite ? [btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se')]
+        this.lite ? [btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se'), ...(this.env.MODE === 'full' ? [btn('🔑 Вход в eMaktab', 'cred')] : [])]
           : [btn('📚 Книги', 'sm:bk'), btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se')],
       ]),
     };
@@ -631,9 +631,11 @@ export const taskMethods = {
   // Что напомнить сегодня: [{ key, kind, ... }]
   async digestItems(today) {
     const items = [];
+    // каникулы: школьная домашка не напоминается, допы/хобби/проекты/напоминания — да
+    const vac = await this.vacation();
     // домашка: окно напоминаний = важность (1 → за день, 2 → за 2 дня, 3 → за 3 дня, 4 → за неделю)
-    const { days } = await this.getDays(today, addDays(today, 7));
-    for (const it of await this.homeworkItems(days, { from: addDays(today, 1), to: addDays(today, 7) })) {
+    const { days } = vac ? { days: {} } : await this.getDays(today, addDays(today, 7));
+    for (const it of vac ? [] : await this.homeworkItems(days, { from: addDays(today, 1), to: addDays(today, 7) })) {
       if (it.done) continue;
       const left = daysBetween(today, it.date);
       const win = it.imp >= 4 ? 7 : it.imp;
@@ -658,8 +660,9 @@ export const taskMethods = {
 
   async missedItems(today) {
     const missed = [];
-    const { days } = await this.getWeek(mondayOf(today));
-    for (const it of await this.homeworkItems(days, { from: today, to: today })) {
+    const vac = await this.vacation();
+    const { days } = vac ? { days: {} } : await this.getWeek(mondayOf(today));
+    for (const it of vac ? [] : await this.homeworkItems(days, { from: today, to: today })) {
       if (!it.done) missed.push(`${esc(subjName(it.subj))}: ${esc(it.text)}${it.own ? '' : ' 🏫'}`);
     }
     for (const p of await this.listPrefix('proj:')) {
@@ -739,6 +742,7 @@ export const taskMethods = {
   // auto — плановая сводка (помечаем день отправленным); /digest вручную день не «съедает»
   async sendDigest({ auto = false } = {}) {
     const today = todayISO();
+    await this.logEv(auto ? 'сводка отправлена' : 'сводка по запросу');
     if (auto) await this.s.put('digestAutoSent', today);
     const d = await this.digestHtml(today);
     await this.tg.sendRich(this.owner, d.html, d.markup ? { reply_markup: d.markup } : {});

@@ -295,6 +295,7 @@ export const bookMethods = {
       book.target = { type: t.type, id: t.id, name: t.name };
       await this.s.put(`book:${book.id}`, book);
       await this.reply(this.bookReadyText(book));
+      await this.logEv(`книга готова: ${book.name}`);
       await this.askIconNames(book.id, 0);
     } else {
       await this.s.put(`book:${book.id}`, book);

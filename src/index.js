@@ -8,55 +8,129 @@ async function webhookSecret(env, kind = 'webhook') {
   return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 48);
 }
 
-// Состояние бота живёт в Durable Object: «main» — твой бот, «sister» — бот сестры
-// (свой аккаунт eMaktab, свои cookies, своё расписание сводки).
+// ---- шифрование логина/пароля пользователей (ключ выводится из токена бота, в базе только шифр) ----
+const b64 = (u8) => btoa(String.fromCharCode(...u8));
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function credsKey(env) {
+  const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`creds:${env.BOT_TOKEN}`));
+  return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+async function encrypt(env, obj) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await credsKey(env), new TextEncoder().encode(JSON.stringify(obj)));
+  return { iv: b64(iv), ct: b64(new Uint8Array(ct)) };
+}
+async function decrypt(env, box) {
+  try {
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, await credsKey(env), unb64(box.ct));
+    return JSON.parse(new TextDecoder().decode(pt));
+  } catch {
+    return null;
+  }
+}
+
+const mainStub = (env) => env.BOT.get(env.BOT.idFromName('main'));
+// бот пользователя: старая «сестра» живёт под своим именем, остальные — u:<id>
+const userStub = (env, id, rec) => env.BOT.get(env.BOT.idFromName(rec?.doName || `u:${id}`));
+
+// Состояние живёт в Durable Object: «main» — твой бот (и пульт), у каждого пользователя с доступом — свой
+// (свой аккаунт eMaktab, свои cookies, своя домашка и сводка).
 export class Bot extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.c = ctx;
     this.e = env;
     this.profile = null;
+    this.creds = null;
     this.build();
     ctx.blockConcurrencyWhile(async () => {
       this.profile = (await ctx.storage.get('profile')) || null;
+      const box = await ctx.storage.get('creds');
+      this.creds = box ? await decrypt(env, box) : null;
       this.build();
     });
   }
 
   build() {
     const p = this.profile;
-    const env = p ? {
-      ...this.e, OWNER_ID: p.ownerId, LITE: '1',
-      EMAKTAB_LOGIN: this.e.EMAKTAB_LOGIN_SISTER, EMAKTAB_PASSWORD: this.e.EMAKTAB_PASSWORD_SISTER,
-    } : this.e;
+    let env = this.e;
+    if (p) {
+      // старый бот сестры мог получать логин из секретов GitHub
+      const legacy = p.legacy || p.mode === undefined; // старый бот сестры: логин из секретов GitHub
+      const login = this.creds?.login || (legacy ? this.e.EMAKTAB_LOGIN_SISTER : null);
+      const password = this.creds?.password || (legacy ? this.e.EMAKTAB_PASSWORD_SISTER : null);
+      const full = p.mode !== 'nosite';
+      env = {
+        ...this.e, OWNER_ID: p.ownerId, LITE: '1', MODE: full ? 'full' : 'nosite',
+        NOSITE: full && login && password ? '' : '1', EMAKTAB_LOGIN: login || '', EMAKTAB_PASSWORD: password || '',
+      };
+    }
     this.logic = new BotLogic({
       storage: this.c.storage, env, scheduler: (t) => this.c.storage.setAlarm(t),
-      sister: p ? null : () => sisterStub(this.e),
+      sister: p ? null : (id, rec) => userStub(this.e, id, rec),
+      creds: p ? (login, password) => this.saveCreds(login, password) : null,
     });
+    if (!p) this.logic.dbSize = () => this.c.storage.sql?.databaseSize ?? null;
   }
 
-  // ---- бот сестры ----
-  async registerSister(ownerId) {
-    this.profile = { ownerId: String(ownerId) };
+  async saveCreds(login, password) {
+    this.creds = { login, password };
+    await this.c.storage.put('creds', await encrypt(this.e, this.creds));
+    await this.c.storage.delete('jar');
+    this.build();
+    try {
+      await this.logic.relogin({ force: true });
+      await this.logic.check({ notify: false }).catch(() => {});
+      return true;
+    } catch {
+      const a = await this.c.storage.get('auth');
+      return a?.reason === 'captcha' ? 'сайт просит капчу — картинка выше' : a?.reason === 'wrong' ? 'неверный логин или пароль' : 'сайт не пустил';
+    }
+  }
+
+  // ---- основной бот ----
+  update(u) { return this.logic.handleUpdate(u); }
+  async cron() { await this.logic.countReq('cron'); await this.logic.cron(); await this.logic.fanOut('userCron'); }
+  async gradesCron(minute) { await this.logic.countReq('cron'); await this.logic.gradesCron(minute); await this.logic.fanOut('userGradesCron', minute); }
+  async setup(origin, secret) { await this.logic.countReq('deploy'); return this.logic.setup(origin, secret); }
+  async bookDone(data) { await this.logic.countReq('books'); return this.logic.bookDone(data); }
+  resetPin() { return this.logic.resetOwnerPin(); }
+
+  // ---- бот пользователя (вызывает основной) ----
+  async userSetup(ownerId, mode, name, legacy = false) {
+    const had = !!this.profile;
+    this.profile = { ownerId: String(ownerId), mode, name, legacy: legacy || this.profile?.legacy || false };
     await this.c.storage.put('profile', this.profile);
     this.build();
-    return this.logic.sisterWelcome();
+    if (!had) return this.logic.userWelcome(mode === 'full' && !this.creds && !legacy);
+    if (mode === 'full' && !this.creds && !this.profile.legacy) await this.logic.askCreds();
+    return true;
   }
-  sisterUpdate(u) { return this.profile ? this.logic.handleUpdate(u) : null; }
-  sisterCron() { return this.profile ? this.logic.cron() : null; }
-  sisterGradesCron() { return this.profile ? this.logic.gradesCron() : null; }
-  sisterPanel() { return this.profile ? this.logic.profileScreen() : 'Бот сестры ещё не подключён.'; }
+  userUpdate(u) { return this.profile ? this.logic.handleUpdate(u) : null; }
+  userCron() { return this.profile ? this.logic.cron() : null; }
+  userGradesCron(minute) { return this.profile ? this.logic.gradesCron(minute) : null; }
+  userPanel() { return this.profile ? this.logic.profileScreen() : 'Нет данных.'; }
+  async userStatus() { return this.profile ? { ...(await this.logic.statusData()), hasCreds: !!this.creds || !!this.profile.legacy } : null; }
+  userMemory() { return this.profile ? this.logic.memoryData(this.c.storage.sql?.databaseSize ?? null) : null; }
+  async userSettings(patch) {
+    const st = await this.logic.settings();
+    await this.c.storage.put('settings', { ...st, ...patch });
+    return true;
+  }
+  async userLogout() { await this.c.storage.delete('jar'); await this.c.storage.delete('auth'); return true; }
+  userCheck() { return this.profile ? this.logic.check().then(() => true, (e) => String(e.message || e)) : false; }
+  async userRevoke() {
+    if (this.profile) await this.logic.tg.send(this.profile.ownerId, '🔒 Доступ к боту закрыт.', { reply_markup: { remove_keyboard: true } }).catch(() => {});
+    await this.c.storage.deleteAlarm();
+    await this.c.storage.deleteAll();
+    this.profile = null;
+    this.creds = null;
+    this.build();
+    return true;
+  }
 
   alarm() { return this.logic.onAlarm(); }
-  update(u) { return this.logic.handleUpdate(u); }
-  cron() { return this.logic.cron(); }
-  gradesCron() { return this.logic.gradesCron(); }
-  setup(origin, secret) { return this.logic.setup(origin, secret); }
-  bookDone(data) { return this.logic.bookDone(data); }
 }
-
-const stub = (env) => env.BOT.get(env.BOT.idFromName('main'));
-const sisterStub = (env) => env.BOT.get(env.BOT.idFromName('sister'));
 
 export default {
   async fetch(request, env) {
@@ -66,7 +140,7 @@ export default {
         return new Response('forbidden', { status: 403 });
       }
       try {
-        await stub(env).update(await request.json());
+        await mainStub(env).update(await request.json());
       } catch (e) {
         console.log('update failed', e.stack || e);
       }
@@ -75,24 +149,23 @@ export default {
     // GitHub закончил обработку книги
     if (url.pathname === '/books' && request.method === 'POST') {
       if (request.headers.get('X-Books-Secret') !== await webhookSecret(env, 'books')) return new Response('forbidden', { status: 403 });
-      return Response.json(await stub(env).bookDone(await request.json()));
+      return Response.json(await mainStub(env).bookDone(await request.json()));
+    }
+    // сброс PIN пульта — только из GitHub (workflow «Сброс PIN»)
+    if (url.pathname === '/reset-pin' && request.method === 'POST') {
+      if (request.headers.get('X-Reset-Secret') !== await webhookSecret(env, 'reset-pin')) return new Response('forbidden', { status: 403 });
+      return Response.json(await mainStub(env).resetPin());
     }
     if (url.pathname === '/setup') {
-      const result = await stub(env).setup(url.origin, await webhookSecret(env));
+      const result = await mainStub(env).setup(url.origin, await webhookSecret(env));
       return Response.json(result);
     }
     return new Response('emaktab bot работает');
   },
 
   async scheduled(event, env, ctx) {
-    const s = stub(env);
-    const grades = event.cron.startsWith('*/');
-    ctx.waitUntil(grades ? s.gradesCron() : s.cron());
-    if (env.EMAKTAB_LOGIN_SISTER) {
-      const sis = sisterStub(env);
-      // оценки сестры — раз в час, расписание — как у тебя
-      if (!grades) ctx.waitUntil(sis.sisterCron());
-      else if (new Date(event.scheduledTime).getUTCMinutes() === 0) ctx.waitUntil(sis.sisterGradesCron());
-    }
+    const s = mainStub(env);
+    if (event.cron.startsWith('*/')) ctx.waitUntil(s.gradesCron(new Date(event.scheduledTime).getUTCMinutes()));
+    else ctx.waitUntil(s.cron());
   },
 };

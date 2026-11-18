@@ -112,6 +112,7 @@ export const gradeMethods = {
       { reply_markup: kb([[btn('📝 Все оценки', 'gl:')]]) });
     // отмечаем оценки «увиденными» только если уведомление дошло — иначе пришлём при следующей проверке
     if (r?.ok) await saveSeen();
+    await this.logEv(`новых оценок: ${fresh.length}`);
     return fresh.length;
   },
 

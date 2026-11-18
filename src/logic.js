@@ -4,6 +4,7 @@ import { Telegram } from './telegram.js';
 import { taskMethods } from './tasks.js';
 import { gradeMethods } from './grades.js';
 import { bookMethods } from './books.js';
+import { adminMethods } from './admin.js';
 import {
   dayHtml, weekHtml, profileHtml, hwListHtml, hwItemHtml, esc, subjName, DIFF, DIFF_NAME, IMP,
 } from './render.js';
@@ -55,12 +56,14 @@ const btn = (text, data) => ({ text, callback_data: data });
 export class AuthBlocked extends Error {}
 
 export class BotLogic {
-  constructor({ storage, env, fetchImpl, scheduler, sister }) {
+  constructor({ storage, env, fetchImpl, scheduler, sister, creds }) {
+    this.credsHook = creds || null; // сохранить логин/пароль eMaktab пользователя (шифрует объект бота)
     this.s = storage;
     this.scheduler = scheduler;
     this.env = env;
-    this.lite = env.LITE === '1';      // упрощённый бот (сестра): без книг
-    this.sister = sister || null;      // доступ к боту сестры (только у основного)
+    this.lite = env.LITE === '1';      // бот пользователя с доступом: без книг и без пульта
+    this.nosite = env.NOSITE === '1';  // режим «без сайта»: своя домашка, допы, напоминания
+    this.users = sister || null;       // (id) → бот пользователя (только у основного)
     this.http = fetchImpl || ((...a) => fetch(...a));
     this.owner = String(env.OWNER_ID);
     this.tg = new Telegram(env.BOT_TOKEN, { api: env.TG_API, fetchImpl });
@@ -102,6 +105,7 @@ export class BotLogic {
     const logins = auth.logins?.day === day ? auth.logins.n + 1 : 1;
     if (r.ok) {
       await this.s.put('auth', { fails: 0, lastOk: Date.now(), logins: { day, n: logins } });
+      await this.logEv('вход в eMaktab с паролем');
       if (auth.notified) await this.tg.send(this.owner, '✅ Снова получилось войти в eMaktab.');
       return { recovered: !!auth.notified };
     }
@@ -110,6 +114,7 @@ export class BotLogic {
       ...auth, fails: (auth.fails || 0) + 1, pausedUntil: Date.now() + pause, notified: true,
       reason: r.reason, detail: r.detail || null, failedAt: Date.now(), logins: { day, n: logins },
     });
+    await this.logErr('вход в eMaktab', { message: `${r.reason}${r.detail?.text ? `: ${r.detail.text}` : ''}` });
     // капча: присылаем картинку, цифры вводишь ты — и бот входит
     let capErr = '';
     if (r.reason === 'captcha') {
@@ -225,6 +230,7 @@ export class BotLogic {
   }
 
   async getWeek(monday) {
+    if (this.nosite) return { days: {}, stale: false };
     const cached = await this.s.get(`week:${monday}`);
     if (cached && Date.now() - cached.at < WEEK_FRESH) return { days: cached.days, stale: false };
     try {
@@ -355,7 +361,8 @@ export class BotLogic {
       [d(1), d(2), d(3)],
       [i(1), i(2), i(3), i(4)],
       photoRow,
-      [btn(it.own ? '🗑 Удалить' : '🙈 Скрыть', `hx:${it.key}`), btn('◀ К списку', back)],
+      it.own ? [btn('✏️ Изменить', `he:${it.key}`), btn('🗑 Удалить', `hx:${it.key}`)] : [btn('🙈 Скрыть', `hx:${it.key}`)],
+      [btn('◀ К списку', back)],
     ]);
   }
 
@@ -406,6 +413,7 @@ export class BotLogic {
     for (let i = 0; i < list.length; i += 2) rows.push(list.slice(i, i + 2).map(([id, name]) => btn(subjName(name), `hj:${id}`)));
     const dops = await this.dopButtons();
     for (let i = 0; i < dops.length; i += 2) rows.push(dops.slice(i, i + 2));
+    if (this.nosite || !list.length) rows.push([btn('📝 Своё задание (без предмета)', 'hfree')]);
     rows.push([btn('✖️ Отмена', 'hc')]);
     return { text: dops.length ? '✍️ Куда записать: предмет или допы?' : '✍️ По какому предмету домашка?', markup: kb(rows) };
   }
@@ -513,6 +521,7 @@ export class BotLogic {
   }
 
   async profileScreen() {
+    if (this.nosite) return '<p>👤 Профиль берётся из дневника eMaktab — в режиме «без сайта» его нет.</p>';
     const ctx = await this.context();
     let q = null;
     try {
@@ -569,6 +578,7 @@ export class BotLogic {
     } catch (e) {
       if (!(e instanceof AuthBlocked)) console.log('grades error', e.stack || e);
     }
+    if (changed && notify) await this.logEv(`расписание изменилось (${changed} дн.)`);
     return changed;
   }
 
@@ -593,11 +603,18 @@ export class BotLogic {
   }
 
   // частая проверка только оценок (и подстраховка будильника сводки)
-  async gradesCron() {
-    try {
-      await this.checkGrades();
-    } catch (e) {
-      if (!(e instanceof AuthBlocked)) console.log('grades cron error', e.stack || e);
+  // Проверка оценок: по частоте из настроек (15/30/60 мин), не в каникулы и не без сайта
+  async gradesCron(minute = null) {
+    const st = await this.settings();
+    const every = st.gradesEvery || (this.lite ? 60 : 15);
+    const m = minute ?? Math.round(((Date.now() / 60000) % 60) / 15) * 15 % 60;
+    if (!this.nosite && !(await this.vacation()) && m % every === 0) {
+      try {
+        await this.checkGrades();
+        await this.s.put('lastGradesCheck', Date.now());
+      } catch (e) {
+        if (!(e instanceof AuthBlocked)) { console.log('grades cron error', e.stack || e); await this.logErr('проверка оценок', e); }
+      }
     }
     const at = await this.s.get('digestAt');
     if (!at || Date.now() >= at) await this.onAlarm();
@@ -605,12 +622,43 @@ export class BotLogic {
   }
 
   async cron() {
-    try {
-      await this.check();
-    } catch (e) {
-      if (!(e instanceof AuthBlocked)) console.log('cron error', e.stack || e);
+    if (!this.nosite && !(await this.vacation())) {
+      try {
+        await this.check();
+      } catch (e) {
+        if (!(e instanceof AuthBlocked)) { console.log('cron error', e.stack || e); await this.logErr('проверка расписания', e); }
+      }
     }
     await this.onAlarm();
+  }
+
+  // ---- каникулы, журналы, счётчик запросов ----
+  async vacation() {
+    const until = (await this.settings()).vacationUntil;
+    return !!until && todayISO() <= until;
+  }
+
+  async logErr(where, e) {
+    const list = (await this.s.get('log:err')) || [];
+    list.unshift({ at: Date.now(), where, msg: String(e?.message || e).slice(0, 200) });
+    await this.s.put('log:err', list.slice(0, 30));
+  }
+
+  async logEv(text) {
+    const list = (await this.s.get('log:ev')) || [];
+    list.unshift({ at: Date.now(), text: String(text).slice(0, 200) });
+    await this.s.put('log:ev', list.slice(0, 40));
+  }
+
+  // Запросы к боту за день (бесплатный лимит Cloudflare — 100 000 в день): кто сколько потратил
+  async countReq(source) {
+    const day = todayISO();
+    const key = `stats:${day.slice(0, 7)}`;
+    const st = (await this.s.get(key)) || {};
+    const d = st[day] || (st[day] = { total: 0, src: {} });
+    d.total++;
+    d.src[source] = (d.src[source] || 0) + 1;
+    await this.s.put(key, st);
   }
 
   // ======================= Telegram =======================
@@ -622,22 +670,17 @@ export class BotLogic {
     }
     const chatId = String(u.message?.chat?.id ?? u.callback_query?.message?.chat?.id ?? '');
     if (!chatId) return;
-    if (chatId !== this.owner) {
-      if (this.sister) {
-        const sid = await this.s.get('sisterId');
-        if (sid && chatId === String(sid)) return void await this.sister().sisterUpdate(u);
-        // новый человек и есть логин сестры — спрашиваем владельца
-        if (!sid && this.env.EMAKTAB_LOGIN_SISTER && u.message) {
-          if (await this.s.get(`sisAsked:${chatId}`)) return;
-          await this.s.put(`sisAsked:${chatId}`, 1);
-          const f = u.message.from || {};
-          const name = [f.first_name, f.last_name].filter(Boolean).join(' ') || f.username || 'без имени';
-          await this.tg.send(chatId, 'Привет! Подожди немного — брат должен подтвердить, что это ты 🙂');
-          await this.tg.send(this.owner, `👧 Боту написал(а) <b>${esc(name)}</b>${f.username ? ` (@${esc(f.username)})` : ''}. Это сестра?`,
-            { reply_markup: kb([[btn('✅ Да, это сестра', `sis:${chatId}`), btn('❌ Нет', 'sisno')]]) });
-          return;
-        }
+    if (this.users) {
+      // основной бот: счётчик запросов, пульт, пользователи с доступом, чужие
+      await this.countReq(chatId === this.owner ? 'owner' : `u:${chatId}`);
+      if (await this.isAdminUpdate(u, chatId)) return this.onAdmin(u, chatId);
+      if (chatId !== this.owner) {
+        const users = (await this.s.get('users')) || {};
+        if (users[chatId]) return void await this.users(chatId, users[chatId]).userUpdate(u);
+        await this.onStranger(u, chatId);
+        return;
       }
+    } else if (chatId !== this.owner) {
       if (u.message) await this.tg.send(chatId, 'Это личный бот 🙂');
       return;
     }
@@ -646,13 +689,14 @@ export class BotLogic {
       if (u.callback_query) await this.onCallback(u.callback_query);
       else if (u.message?.photo) await this.onPhoto(u.message);
       else if (u.message?.document) await this.onDocument(u.message);
-      else if (u.message?.text) await this.onText(u.message.text.trim());
+      else if (u.message?.text) { this.msgId = u.message.message_id; await this.onText(u.message.text.trim()); }
     } catch (e) {
       if (u.callback_query) await this.tg.call('answerCallbackQuery', { callback_query_id: u.callback_query.id });
       if (e instanceof AuthBlocked) {
         await this.tg.send(this.owner, '⚠️ eMaktab сейчас недоступен, а сохранённых данных нет. Нажми /retry позже.');
       } else {
         console.log('update error', e.stack || e);
+        await this.logErr('сообщение', e);
         await this.tg.send(this.owner, `⚠️ Ошибка: ${esc(String(e.message || e).slice(0, 300))}`);
       }
     }
@@ -735,6 +779,15 @@ export class BotLogic {
       if (cap && Date.now() - cap.at < 10 * 60 * 1000 && await this.solveCaptcha(text)) return;
     }
     if (state?.step === 'bk_icon' && !isMenu) return this.onIconName(state, text);
+    if (state?.step === 'hw_edit' && !isMenu) {
+      await this.s.delete('state');
+      const it = await this.getHwItem(state.key);
+      if (!it?.own) return void await this.reply('Задание не найдено.');
+      await this.updateHw(state.key, { text: text.slice(0, 500) });
+      return void await this.tg.sendRich(this.owner, hwItemHtml({ ...it, text }), { reply_markup: this.hwItemKeyboard({ ...it, text }) });
+    }
+    if (state?.step === 'cred_login' && !isMenu) return this.onCredLogin(text);
+    if (state?.step === 'cred_pass' && !isMenu) return this.onCredPass(text);
     if (state?.step === 'coll_name' && !isMenu) return this.onCollectionName(text);
     if (state?.step === 'hw_text' && !isMenu) return this.createOwnHw(state, text, state.photos || []);
     if (state?.step === 'dp_task' && !isMenu) return this.saveDopTask(state.id, text, state.photos || []);
@@ -760,7 +813,6 @@ export class BotLogic {
     }
     if (cmd === '/profile' || text === BTN.profile) {
       const prow = [[btn('📝 Оценки', 'gl:'), btn('📅 Итог за год', 'gy')]];
-      if (this.sister && await this.s.get('sisterId')) prow.push([btn('👧 Сестра', 'sisp')]);
       return void await rich(await this.profileScreen(), kb(prow));
     }
     if (cmd === '/grades') {
@@ -885,6 +937,17 @@ export class BotLogic {
         await this.s.put('state', { step: 'hw_photo', key: a, at: Date.now() });
         await this.reply('📎 Пришли фото (можно несколько).', kb([[btn('✖️ Отмена', 'hc')]]));
         break;
+      case 'cred': await this.askCreds(); break;
+      case 'he': { // изменить текст своей домашки
+        await this.s.put('state', { step: 'hw_edit', key: a });
+        await this.reply('✏️ Напиши новый текст задания.', kb([[btn('✖️ Отмена', 'hc')]]));
+        break;
+      }
+      case 'hfree': { // своё задание без предмета (на завтра)
+        await this.s.put('state', { step: 'hw_text', subj: 'Своё', subjId: 0, date: addDays(todayISO(), 1), n: 0, photos: [] });
+        await editText('📝 Своё задание на завтра. Напиши, что сделать:');
+        break;
+      }
       case 'hx': {
         if (a.startsWith('m')) await this.s.delete(`myhw:${a.slice(1)}`);
         else await this.updateHw(a, { hidden: true });
@@ -939,25 +1002,6 @@ export class BotLogic {
         await editText(s.text, s.markup);
         break;
       }
-      case 'sis': { // это сестра — подключаем её бота
-        if (!this.sister) break;
-        await this.s.put('sisterId', String(a));
-        await edit('👧 Подключаю бота сестры…');
-        try {
-          await this.sister().registerSister(String(a));
-          await edit('✅ Сестра подключена. Её оценки — в 👤 Профиль → 👧 Сестра.');
-        } catch (e) {
-          await edit(`⚠️ Не получилось: ${esc(String(e.message || e))}`);
-        }
-        break;
-      }
-      case 'sisno': await edit('Ок, игнорирую.'); break;
-      case 'sisp': {
-        if (!this.sister) break;
-        const html = await this.sister().sisterPanel().catch((e) => `⚠️ ${esc(String(e.message || e))}`);
-        await this.tg.sendRich(this.owner, `<h2>👧 Сестра</h2>${html}`);
-        break;
-      }
       default: {
         const r = (await this.onTaskCallback(kind, a, b, msgId)) || (await this.onGradeCallback(kind, a, b, msgId))
           || (await this.onBookCallback(kind, a, b, c, msgId));
@@ -969,16 +1013,58 @@ export class BotLogic {
 
   // ======================= первичная настройка =======================
 
+  commandList() {
+    return [
+      { command: 'today', description: 'Расписание на сегодня' },
+      { command: 'tomorrow', description: 'Расписание на завтра' },
+      { command: 'week', description: 'Расписание на неделю' },
+      { command: 'homework', description: 'Домашка' },
+      { command: 'profile', description: 'Профиль' },
+      { command: 'grades', description: 'Оценки' },
+      { command: 'digest', description: 'Сводка напоминаний сейчас' },
+      { command: 'settings', description: 'Настройки' },
+      { command: 'check', description: 'Проверить изменения сейчас' },
+      { command: 'retry', description: 'Снова войти в eMaktab' },
+      { command: 'help', description: 'Что умеет бот' },
+    ];
+  }
+
   help() {
     return this.lite ? HELP.split('\n').filter((l) => !/Книги|книги/.test(l)).join('\n') : HELP;
   }
 
-  // Бот сестры: первое сообщение после подтверждения
-  async sisterWelcome() {
-    await this.tg.send(this.owner, `Привет! 👋 Брат подключил тебе бота с твоим дневником.\n\n${this.help()}`, { reply_markup: MAIN_KEYBOARD });
-    try { await this.check({ notify: false }); } catch (e) { console.log('sister first check', e.stack || e); }
+  // Бот пользователя с доступом: первое сообщение
+  async userWelcome(needCreds) {
+    await this.tg.send(this.owner, `Привет! 👋 Тебе открыли доступ к боту.\n\n${this.help()}`, { reply_markup: MAIN_KEYBOARD });
+    if (needCreds) await this.askCreds();
+    else if (!this.nosite) {
+      try { await this.check({ notify: false }); } catch (e) { console.log('user first check', e.stack || e); }
+    }
     await this.scheduleDigest().catch(() => {});
     return true;
+  }
+
+  async askCreds() {
+    await this.s.put('state', { step: 'cred_login' });
+    await this.reply('🔑 Чтобы бот видел твой дневник, напиши <b>логин</b> от eMaktab.\n\nСообщения с логином и паролем я сразу удалю из чата, '
+      + 'а хранить буду только в зашифрованном виде.', kb([[btn('✖️ Не сейчас', 'hc')]]));
+  }
+
+  async onCredLogin(text) {
+    await this.tg.call('deleteMessage', { chat_id: this.owner, message_id: this.msgId }).catch(() => {});
+    await this.s.put('state', { step: 'cred_pass', login: text.slice(0, 100) });
+    await this.reply('🔑 Теперь <b>пароль</b>.');
+  }
+
+  async onCredPass(text) {
+    await this.tg.call('deleteMessage', { chat_id: this.owner, message_id: this.msgId }).catch(() => {});
+    const st = await this.s.get('state');
+    await this.s.delete('state');
+    if (!this.credsHook || !st?.login) return void await this.reply('Не получилось, попробуй ещё раз: ⚙️ Настройки → 🔑 Вход в eMaktab.');
+    await this.reply('⏳ Проверяю вход…');
+    const r = await this.credsHook(st.login, text.slice(0, 100));
+    await this.reply(r === true ? '✅ Вошёл в eMaktab. Теперь бот видит твой дневник.'
+      : `⚠️ Не вошёл: ${esc(String(r))}. Попробуй ещё раз: ⚙️ Настройки → 🔑 Вход в eMaktab.`);
   }
 
   async setup(origin, secret) {
@@ -992,21 +1078,10 @@ export class BotLogic {
       allowed_updates: ['message', 'callback_query', 'my_chat_member'],
       drop_pending_updates: true,
     });
-    const cmds = await this.tg.call('setMyCommands', {
-      commands: [
-        { command: 'today', description: 'Расписание на сегодня' },
-        { command: 'tomorrow', description: 'Расписание на завтра' },
-        { command: 'week', description: 'Расписание на неделю' },
-        { command: 'homework', description: 'Домашка' },
-        { command: 'profile', description: 'Профиль' },
-        { command: 'grades', description: 'Оценки' },
-        { command: 'digest', description: 'Сводка напоминаний сейчас' },
-        { command: 'settings', description: 'Настройки' },
-        { command: 'check', description: 'Проверить изменения сейчас' },
-        { command: 'retry', description: 'Снова войти в eMaktab' },
-        { command: 'help', description: 'Что умеет бот' },
-      ],
-    });
+    const cmds = await this.tg.call('setMyCommands', { commands: this.commandList() });
+    // /pult в меню — только у тебя и у админов
+    await this.setAdminCommands(this.owner, true);
+    for (const id of Object.keys(await this.getAdmins())) await this.setAdminCommands(id, true);
     let first = 'skipped';
     try {
       if (!(await this.s.get('lastCheck'))) { await this.check({ notify: false }); first = 'ok'; }
@@ -1024,4 +1099,4 @@ export class BotLogic {
   }
 }
 
-Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods);
+Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, adminMethods);

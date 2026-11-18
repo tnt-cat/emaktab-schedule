@@ -1,0 +1,666 @@
+// 🛡 Пульт управления (/pult): только владелец и назначенные им админы.
+// Защита: проверка Telegram ID на каждом шаге, PIN (хранится только хэш), сессия 15 минут,
+// 3 неверных PIN — блок (у админа — пока владелец не разблокирует, у владельца — на час),
+// владельца нельзя ни удалить, ни заблокировать, ни ограничить; админы не могут назначать админов.
+import { esc } from './render.js';
+import { todayISO, addDays, localHM, ddmm } from './time.js';
+
+const kb = (rows) => ({ inline_keyboard: rows });
+const btn = (text, data) => ({ text, callback_data: data });
+const SESSION = 15 * 60 * 1000;
+const OWNER_LOCK = 60 * 60 * 1000;
+const LIMIT_DAY = 100000;
+const fmtT = (ts) => {
+  const t = typeof ts === 'number' ? ts : typeof ts === 'string' ? Date.parse(ts) : (ts?.at ?? NaN);
+  if (!Number.isFinite(t)) return '—';
+  return `${ddmm(new Date(t + 5 * 3600e3).toISOString().slice(0, 10))} ${localHM(t)}`;
+};
+const nameOf = (r) => esc(r?.name || r?.username || r?.id || '—');
+const kbSize = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1).replace('.', ',')} МБ` : `${Math.max(1, Math.round(n / 1024))} КБ`);
+
+async function pinHash(pin, salt, pepper) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(`${pin}:${pepper}`), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(salt), iterations: 100000 }, key, 256);
+  return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export const adminMethods = {
+  // ---------- кто есть кто ----------
+  async getUsers() {
+    const users = (await this.s.get('users')) || {};
+    // перенос старой «сестры» в общий список
+    const sid = await this.s.get('sisterId');
+    if (sid && !users[sid]) {
+      users[sid] = { id: String(sid), name: 'Сестра', mode: 'full', doName: 'sister', legacy: true, at: Date.now(), addedBy: this.owner };
+      await this.s.put('users', users);
+      await this.s.delete('sisterId');
+    }
+    return users;
+  },
+
+  async getAdmins() { return (await this.s.get('admins')) || {}; },
+
+  async roleOf(chatId) {
+    if (chatId === this.owner) return 'owner';
+    return (await this.getAdmins())[chatId] ? 'admin' : null;
+  },
+
+  async isAdminUpdate(u, chatId) {
+    const role = await this.roleOf(chatId);
+    if (!role) return false;
+    const t = u.message?.text?.trim() || '';
+    if (/^\/pult(@\w+)?$/.test(t)) return true;
+    if (u.callback_query?.data?.startsWith('ap:')) return true;
+    if (u.message && (await this.s.get(`apwait:${chatId}`))) return true;
+    return false;
+  },
+
+  async audit(by, action) {
+    const list = (await this.s.get('log:audit')) || [];
+    list.unshift({ at: Date.now(), by, action: String(action).slice(0, 200) });
+    await this.s.put('log:audit', list.slice(0, 100));
+  },
+
+  // ---------- чужие ----------
+  async onStranger(u, chatId) {
+    const blocked = (await this.s.get('blocked')) || {};
+    if (blocked[chatId]) return; // заблокированным даже не отвечаем
+    const f = u.message?.from || u.callback_query?.from || {};
+    const strangers = (await this.s.get('strangers')) || {};
+    const prev = strangers[chatId];
+    strangers[chatId] = {
+      id: chatId, name: [f.first_name, f.last_name].filter(Boolean).join(' ') || prev?.name || '', username: f.username || prev?.username || '',
+      first: prev?.first || Date.now(), last: Date.now(), count: (prev?.count || 0) + 1,
+    };
+    const ids = Object.keys(strangers).sort((a, b) => strangers[b].last - strangers[a].last).slice(0, 100);
+    await this.s.put('strangers', Object.fromEntries(ids.map((i) => [i, strangers[i]])));
+    if (u.message) await this.tg.send(chatId, 'Это личный бот 🙂');
+    if (!prev) {
+      const r = strangers[chatId];
+      await this.tg.send(this.owner, `👤 Боту написал(а) <b>${nameOf(r)}</b>${r.username ? ` (@${esc(r.username)})` : ''}, ID <code>${chatId}</code>.`,
+        { reply_markup: kb([[btn('📒 Дать доступ', `ap:grant:${chatId}:full`), btn('⛔ Блок', `ap:block:${chatId}`)]]) });
+    }
+  },
+
+  // ---------- вход в пульт ----------
+  async onAdmin(u, chatId) {
+    const role = await this.roleOf(chatId);
+    const cq = u.callback_query;
+    if (cq) await this.tg.call('answerCallbackQuery', { callback_query_id: cq.id });
+    const msgId = cq?.message?.message_id;
+    try {
+      await this.loadEmoji();
+      // заблокирован?
+      const lock = await this.lockState(chatId, role);
+      if (lock) return void await this.tg.send(chatId, lock);
+      const wait = await this.s.get(`apwait:${chatId}`);
+      if (u.message && wait) {
+        await this.s.delete(`apwait:${chatId}`);
+        return this.onAdminInput(chatId, role, wait, u.message);
+      }
+      const data = cq ? cq.data : 'ap:home';
+      // сессия: без PIN — ничего
+      if (!(await this.sessionOk(chatId))) return this.askPin(chatId, role, data);
+      await this.adminAction(chatId, role, data, msgId);
+    } catch (e) {
+      console.log('admin error', e.stack || e);
+      await this.logErr('пульт', e);
+      await this.tg.send(chatId, `⚠️ Ошибка пульта: ${esc(String(e.message || e).slice(0, 200))}`);
+    }
+  },
+
+  async lockState(chatId, role) {
+    if (role === 'owner') {
+      const p = await this.s.get('pin:owner');
+      if (p?.lockedUntil && Date.now() < p.lockedUntil) return `🔒 Пульт заблокирован до ${localHM(p.lockedUntil)} после трёх неверных PIN.`;
+      return null;
+    }
+    const a = (await this.getAdmins())[chatId];
+    return a?.locked ? '🔒 Пульт заблокирован после трёх неверных PIN. Разблокировать может только владелец.' : null;
+  },
+
+  async sessionOk(chatId) {
+    const until = await this.s.get(`pinOk:${chatId}`);
+    return !!until && Date.now() < until;
+  },
+
+  async pinRecord(chatId, role) {
+    return role === 'owner' ? await this.s.get('pin:owner') : (await this.getAdmins())[chatId]?.pin || null;
+  },
+
+  async askPin(chatId, role, then) {
+    const rec = await this.pinRecord(chatId, role);
+    if (!rec?.hash) {
+      await this.s.put(`apwait:${chatId}`, { kind: 'pinset', then });
+      return void await this.tg.send(chatId, '🛡 <b>Пульт</b>\n\nПридумай PIN-код из 4–6 цифр и пришли его. Сообщение я сразу удалю, храню только хэш.');
+    }
+    await this.s.put(`apwait:${chatId}`, { kind: 'pin', then });
+    await this.tg.send(chatId, '🛡 Введи PIN пульта.');
+  },
+
+  async onAdminInput(chatId, role, wait, m) {
+    const text = (m.text || '').trim();
+    if (['pinset', 'pinset2', 'pin'].includes(wait.kind)) {
+      await this.tg.call('deleteMessage', { chat_id: chatId, message_id: m.message_id }).catch(() => {});
+    }
+    const pepper = this.env.BOT_TOKEN;
+    if (wait.kind === 'pinset') {
+      if (!/^\d{4,6}$/.test(text)) {
+        await this.s.put(`apwait:${chatId}`, wait);
+        return void await this.tg.send(chatId, 'Нужно 4–6 цифр. Пришли ещё раз.');
+      }
+      const salt = crypto.randomUUID();
+      await this.s.put(`apwait:${chatId}`, { kind: 'pinset2', then: wait.then, salt, hash: await pinHash(text, salt, pepper) });
+      return void await this.tg.send(chatId, 'Повтори PIN.');
+    }
+    if (wait.kind === 'pinset2') {
+      if (await pinHash(text, wait.salt, pepper) !== wait.hash) {
+        await this.s.put(`apwait:${chatId}`, { kind: 'pinset', then: wait.then });
+        return void await this.tg.send(chatId, 'Не совпало. Придумай PIN заново.');
+      }
+      const rec = { salt: wait.salt, hash: wait.hash, fails: 0 };
+      if (role === 'owner') await this.s.put('pin:owner', rec);
+      else {
+        const admins = await this.getAdmins();
+        admins[chatId] = { ...admins[chatId], pin: rec };
+        await this.s.put('admins', admins);
+      }
+      await this.audit(chatId, 'задал PIN пульта');
+      await this.s.put(`pinOk:${chatId}`, Date.now() + SESSION);
+      return this.adminAction(chatId, role, wait.then || 'ap:home', null);
+    }
+    if (wait.kind === 'pin') {
+      const rec = await this.pinRecord(chatId, role);
+      if (rec && await pinHash(text, rec.salt, pepper) === rec.hash) {
+        await this.savePinFails(chatId, role, 0);
+        await this.s.put(`pinOk:${chatId}`, Date.now() + SESSION);
+        return this.adminAction(chatId, role, wait.then || 'ap:home', null);
+      }
+      const fails = (rec?.fails || 0) + 1;
+      if (fails >= 3) {
+        await this.lockOut(chatId, role);
+        return;
+      }
+      await this.savePinFails(chatId, role, fails);
+      await this.s.put(`apwait:${chatId}`, wait);
+      return void await this.tg.send(chatId, `❌ Неверный PIN. Осталось попыток: ${3 - fails}.`);
+    }
+    // ввод ID или даты для действия
+    if (!(await this.sessionOk(chatId))) return this.askPin(chatId, role, 'ap:home');
+    if (wait.kind === 'addid' || wait.kind === 'addadmin') {
+      const id = text.replace(/\D/g, '');
+      if (!id) return void await this.tg.send(chatId, 'Нужен числовой Telegram ID.');
+      if (wait.kind === 'addadmin') return this.adminAction(chatId, role, `ap:mkadm:${id}`, null);
+      return this.adminAction(chatId, role, `ap:card:${id}`, null);
+    }
+    if (wait.kind === 'vacdate') {
+      const m2 = text.match(/^(\d{1,2})\.(\d{1,2})$/);
+      if (!m2) return void await this.tg.send(chatId, 'Напиши дату так: 25.12');
+      const t = todayISO();
+      let iso = `${t.slice(0, 4)}-${m2[2].padStart(2, '0')}-${m2[1].padStart(2, '0')}`;
+      if (iso < t) iso = `${Number(t.slice(0, 4)) + 1}${iso.slice(4)}`;
+      return this.adminAction(chatId, role, `ap:vacset:${wait.target}:${iso}`, null);
+    }
+  },
+
+  async savePinFails(chatId, role, fails) {
+    if (role === 'owner') {
+      const p = await this.s.get('pin:owner');
+      if (p) await this.s.put('pin:owner', { ...p, fails });
+    } else {
+      const admins = await this.getAdmins();
+      if (admins[chatId]?.pin) { admins[chatId].pin.fails = fails; await this.s.put('admins', admins); }
+    }
+  },
+
+  async lockOut(chatId, role) {
+    await this.s.delete(`pinOk:${chatId}`);
+    if (role === 'owner') {
+      const p = await this.s.get('pin:owner');
+      await this.s.put('pin:owner', { ...p, fails: 0, lockedUntil: Date.now() + OWNER_LOCK });
+      await this.audit(chatId, '3 неверных PIN — пульт владельца заблокирован на час');
+      return void await this.tg.send(this.owner, '🚨 Три неверных PIN подряд — пульт заблокирован на час.\n\nЕсли это был не ты — кто-то в твоём Telegram. '
+        + 'Завершите чужие сеансы: Настройки → Устройства, и включи облачный пароль.');
+    }
+    const admins = await this.getAdmins();
+    if (admins[chatId]) { admins[chatId].locked = true; if (admins[chatId].pin) admins[chatId].pin.fails = 0; await this.s.put('admins', admins); }
+    await this.audit(chatId, '3 неверных PIN — админ заблокирован');
+    await this.tg.send(chatId, '🔒 Три неверных PIN — пульт заблокирован. Разблокировать может только владелец.');
+    await this.tg.send(this.owner, `🚨 Админ <b>${nameOf(admins[chatId])}</b> (ID <code>${chatId}</code>) трижды ввёл неверный PIN — его пульт заблокирован.`,
+      { reply_markup: kb([[btn('🔓 Разблокировать', `ap:unlock:${chatId}`), btn('🗑 Снять админку', `ap:rmadm:${chatId}`)]]) });
+  },
+
+  async resetOwnerPin() {
+    await this.s.delete('pin:owner');
+    await this.s.delete(`pinOk:${this.owner}`);
+    await this.audit('github', 'PIN владельца сброшен через GitHub');
+    await this.tg.send(this.owner, '🛡 PIN пульта сброшен через GitHub. При следующем входе в /pult придумай новый.');
+    return { ok: true };
+  },
+
+  // ---------- данные для экранов ----------
+  async statusData() {
+    const auth = (await this.s.get('auth')) || {};
+    const st = await this.settings();
+    return {
+      mode: this.nosite ? 'nosite' : 'full',
+      lastOk: auth.lastOk || null, failedAt: auth.failedAt || null, reason: auth.reason || null,
+      paused: !!(auth.pausedUntil && Date.now() < auth.pausedUntil), pausedUntil: auth.pausedUntil || null,
+      loginsToday: auth.logins?.day === todayISO() ? auth.logins.n : 0, soft: auth.soft || 0,
+      lastCheck: (await this.s.get('lastCheck')) || null, lastGradesCheck: (await this.s.get('lastGradesCheck')) || null,
+      digestAt: (await this.s.get('digestAt')) || null,
+      vacationUntil: st.vacationUntil && todayISO() <= st.vacationUntil ? st.vacationUntil : null,
+      gradesEvery: st.gradesEvery || (this.lite ? 60 : 15),
+      captcha: !!(await this.s.get('captcha')),
+    };
+  },
+
+  async memoryData(dbSize) {
+    const groups = [
+      ['Домашка', /^(myhw:|hwindex|hwstate|hw:)/], ['Книги и задачники', /^(book|bookjob|bookfail)/],
+      ['Кэш с сайта (расписание, оценки)', /^(week:|q:|ctx|quarter|seenMarks|lastScores)/],
+      ['Допы, хобби, проекты, напоминания', /^(dop:|hobby:|proj:|rem:)/], ['Вход в eMaktab', /^(jar|auth|captcha|creds)$/],
+      ['Статистика и журналы', /^(stats:|log:)/], ['Иконки', /^emojiMap/], ['Пользователи и пульт', /^(users|admins|strangers|blocked|pin|apwait|pinOk)/],
+    ];
+    const out = Object.fromEntries([...groups.map(([n]) => [n, 0]), ['Настройки и прочее', 0]]);
+    for (const [k, v] of await this.s.list()) {
+      const size = k.length + JSON.stringify(v ?? null).length;
+      const g = groups.find(([, re]) => re.test(k));
+      out[g ? g[0] : 'Настройки и прочее'] += size;
+    }
+    return { groups: out, total: dbSize ?? Object.values(out).reduce((a, b) => a + b, 0) };
+  },
+
+  async fanOut(method, arg) {
+    const users = await this.getUsers();
+    for (const [id, rec] of Object.entries(users)) {
+      try { await this.users(id, rec)[method](arg); } catch (e) { await this.logErr(`бот пользователя ${rec.name || id}`, e); }
+    }
+  },
+
+  statusLines(d) {
+    if (!d) return 'нет данных';
+    const login = d.mode === 'nosite' ? '📝 без сайта'
+      : d.captcha ? '🔐 ждёт капчу' : d.paused ? `⚠️ пауза до ${localHM(d.pausedUntil)} (${esc(d.reason || '')})` : d.lastOk ? '✅ вход ок' : '— ещё не входил';
+    return [
+      `eMaktab: ${login}${d.lastOk ? ` · последний вход ${fmtT(d.lastOk)}` : ''}${d.mode === 'full' ? ` · с паролем сегодня: ${d.loginsToday}` : ''}`,
+      d.mode === 'full' ? `Оценки: каждые ${d.gradesEvery} мин (8:00–23:00) · проверка ${fmtT(d.lastGradesCheck)}` : '',
+      d.mode === 'full' ? `Расписание: проверка ${fmtT(d.lastCheck)}` : '',
+      `Сводка: ${d.digestAt ? fmtT(d.digestAt) : '—'}`,
+      `Каникулы: ${d.vacationUntil ? `до ${ddmm(d.vacationUntil)}` : 'нет'}`,
+    ].filter(Boolean).join('\n');
+  },
+
+  // ---------- экраны и действия ----------
+  async adminAction(chatId, role, data, msgId) {
+    const [, act, a = '', b = ''] = data.split(':');
+    const owner = role === 'owner';
+    const show = async (text, rows) => {
+      const markup = kb(rows);
+      if (msgId) {
+        const r = await this.tg.call('editMessageText', { chat_id: chatId, message_id: msgId, text, parse_mode: 'HTML', reply_markup: markup });
+        if (r?.ok !== false) return;
+      }
+      await this.tg.send(chatId, text, { reply_markup: markup });
+    };
+    const back = [btn('◀ Пульт', 'ap:home')];
+    const deny = () => show('⛔ Это может только владелец.', [back]);
+    const protect = (id) => String(id) === this.owner;
+    const users = await this.getUsers();
+
+    switch (act) {
+      case 'home': {
+        const d = await this.statusData();
+        const today = await this.statsDay(todayISO());
+        const ver = this.env.GIT_SHA ? `${this.env.GIT_SHA.slice(0, 7)}${this.env.DEPLOYED_AT ? ` от ${esc(this.env.DEPLOYED_AT)}` : ''}` : '—';
+        const text = `🛡 <b>Пульт</b>${owner ? '' : ' (админ)'}\n\n${this.statusLines(d)}\n`
+          + `Запросы сегодня: ${today.total.toLocaleString('ru')} из ${LIMIT_DAY.toLocaleString('ru')}\nВерсия: ${ver}\n\n`
+          + `Пользователей с доступом: ${Object.keys(users).length}`;
+        const rows = [
+          [btn('👥 Пользователи', 'ap:users'), btn('🚪 Чужие', 'ap:str')],
+          [btn('📊 Статистика', 'ap:stats'), btn('💾 Память', 'ap:mem')],
+          [btn('📜 Журналы', 'ap:logs'), btn('⚙️ Действия', 'ap:acts')],
+        ];
+        if (owner) {
+          rows.push([btn('🏖 Каникулы', 'ap:vac:me'), btn('⏱ Частота', 'ap:freq:me')]);
+          rows.push([btn('🛡 Админы', 'ap:adms'), btn('📦 Экспорт', 'ap:export')]);
+          rows.push([btn('📌 Версия', 'ap:ver')]);
+        }
+        rows.push([btn('🔒 Выйти из пульта', 'ap:lock')]);
+        return show(text, rows);
+      }
+      case 'lock':
+        await this.s.delete(`pinOk:${chatId}`);
+        return show('🔒 Вышел из пульта. Снова — /pult и PIN.', []);
+
+      // --- пользователи ---
+      case 'users': {
+        const list = Object.values(users);
+        const text = `👥 <b>Пользователи с доступом</b>: ${list.length}\n\n`
+          + (list.map((r) => `• ${nameOf(r)}${r.username ? ` @${esc(r.username)}` : ''} — ${r.mode === 'nosite' ? '📝 без сайта' : '📒 с дневником'}`).join('\n') || 'Пока никого.');
+        const rows = list.map((r) => [btn(`${r.mode === 'nosite' ? '📝' : '📒'} ${r.name || r.id}`.slice(0, 40), `ap:u:${r.id}`)]);
+        rows.push([btn('➕ Добавить по ID', 'ap:addid')], back);
+        return show(text, rows);
+      }
+      case 'addid':
+        await this.s.put(`apwait:${chatId}`, { kind: 'addid' });
+        return show('➕ Пришли Telegram ID человека (только цифры). Узнать свой ID человек может у @userinfobot.', [back]);
+      case 'card': { // ID без доступа: дать доступ / блок
+        if (users[a]) return this.adminAction(chatId, role, `ap:u:${a}`, msgId);
+        if (protect(a)) return show('Это владелец бота.', [back]);
+        const s = ((await this.s.get('strangers')) || {})[a];
+        const blocked = ((await this.s.get('blocked')) || {})[a];
+        const text = `🚪 <b>${s ? nameOf(s) : 'ID'}</b> ${s?.username ? `@${esc(s.username)} ` : ''}<code>${a}</code>\n`
+          + `${s ? `Писал(а): ${s.count} раз, последний ${fmtT(s.last)}\n` : 'Боту ещё не писал(а).\n'}${blocked ? '⛔ Заблокирован(а)' : ''}`;
+        const rows = blocked ? [[btn('🔓 Разблокировать', `ap:unblock:${a}`)]]
+          : [[btn('📒 Доступ с дневником', `ap:grant:${a}:full`)], [btn('📝 Доступ без сайта', `ap:grant:${a}:nosite`)], [btn('⛔ Заблокировать', `ap:block:${a}`)]];
+        rows.push([btn('◀ Чужие', 'ap:str')]);
+        return show(text, rows);
+      }
+      case 'grant': {
+        if (protect(a)) return show('Это владелец бота.', [back]);
+        if (((await this.s.get('blocked')) || {})[a]) return show('Сначала разблокируй.', [back]);
+        const mode = b === 'nosite' ? 'nosite' : 'full';
+        const s = ((await this.s.get('strangers')) || {})[a] || {};
+        const rec = { ...(users[a] || {}), id: a, name: users[a]?.name || s.name || '', username: users[a]?.username || s.username || '', mode, addedBy: users[a]?.addedBy || chatId, at: users[a]?.at || Date.now() };
+        users[a] = rec;
+        await this.s.put('users', users);
+        await this.users(a, rec).userSetup(a, mode, rec.name, !!rec.legacy);
+        await this.audit(chatId, `дал доступ ${rec.name || a} (${mode === 'nosite' ? 'без сайта' : 'с дневником'})`);
+        if (!owner) await this.tg.send(this.owner, `🛡 Админ ${nameOf((await this.getAdmins())[chatId])} дал доступ: ${nameOf(rec)} (${mode === 'nosite' ? 'без сайта' : 'с дневником'}).`);
+        await this.logEv(`доступ: ${rec.name || a}`);
+        return this.adminAction(chatId, role, `ap:u:${a}`, msgId);
+      }
+      case 'u': {
+        const r = users[a];
+        if (!r) return this.adminAction(chatId, role, `ap:card:${a}`, msgId);
+        const st = await this.users(a, r).userStatus().catch(() => null);
+        const adm = (await this.getAdmins())[a];
+        const text = `👤 <b>${nameOf(r)}</b>${r.username ? ` @${esc(r.username)}` : ''} <code>${a}</code>${adm ? ' · 🛡 админ' : ''}\n`
+          + `Режим: ${r.mode === 'nosite' ? '📝 без сайта' : '📒 с дневником'}${r.mode !== 'nosite' && st && !st.hasCreds ? ' (ещё не ввёл логин)' : ''}\n`
+          + `Доступ с ${fmtT(r.at)}\n\n${this.statusLines(st)}`;
+        const rows = [
+          [btn(r.mode === 'nosite' ? '📒 Включить дневник' : '📝 Сделать «без сайта»', `ap:grant:${a}:${r.mode === 'nosite' ? 'full' : 'nosite'}`)],
+          [btn('🔄 Проверить сейчас', `ap:ucheck:${a}`), btn('🏖 Каникулы', `ap:vac:${a}`)],
+          [btn('⏱ Частота', `ap:freq:${a}`)],
+        ];
+        if (owner) {
+          rows.push([btn('📊 Её/его оценки', `ap:ugrades:${a}`), btn('🚪 Выйти из eMaktab', `ap:ulogout:${a}`)]);
+          rows.push([btn(adm ? '🗑 Снять админку' : '🛡 Сделать админом', adm ? `ap:rmadm:${a}` : `ap:mkadm:${a}`)]);
+        }
+        if (owner || !adm) rows.push([btn('⛔ Забрать доступ', `ap:revq:${a}`)]);
+        rows.push([btn('◀ Пользователи', 'ap:users')]);
+        return show(text, rows);
+      }
+      case 'revq':
+        return show(`⛔ Забрать доступ у ${nameOf(users[a])}? Все его данные в боте (домашка, допы, вход в eMaktab) удалятся.`,
+          [[btn('Да, забрать', `ap:rev:${a}`), btn('Отмена', `ap:u:${a}`)]]);
+      case 'rev': {
+        const r = users[a];
+        if (!r) return this.adminAction(chatId, role, 'ap:users', msgId);
+        if (!owner && (await this.getAdmins())[a]) return deny();
+        await this.users(a, r).userRevoke().catch(() => {});
+        delete users[a];
+        await this.s.put('users', users);
+        await this.audit(chatId, `забрал доступ у ${r.name || a}`);
+        if (!owner) await this.tg.send(this.owner, `🛡 Админ ${nameOf((await this.getAdmins())[chatId])} забрал доступ у ${nameOf(r)}.`);
+        return this.adminAction(chatId, role, 'ap:users', msgId);
+      }
+      case 'ucheck': {
+        const r = await this.users(a, users[a]).userCheck().catch((e) => String(e.message || e));
+        await this.tg.send(chatId, r === true ? '✅ Проверил.' : `⚠️ ${esc(String(r))}`);
+        return this.adminAction(chatId, role, `ap:u:${a}`, msgId);
+      }
+      case 'ugrades': {
+        if (!owner) return deny();
+        const html = await this.users(a, users[a]).userPanel().catch((e) => `⚠️ ${esc(String(e.message || e))}`);
+        await this.tg.sendRich(chatId, `<h2>👤 ${nameOf(users[a])}</h2>${html}`);
+        return true;
+      }
+      case 'ulogout': {
+        if (!owner) return deny();
+        await this.users(a, users[a]).userLogout();
+        await this.audit(chatId, `стёр сессию eMaktab у ${users[a]?.name || a}`);
+        await this.tg.send(chatId, '🚪 Сессию eMaktab стёр — при следующей проверке бот войдёт заново.');
+        return true;
+      }
+
+      // --- чужие и блок ---
+      case 'str': {
+        const st = (await this.s.get('strangers')) || {};
+        const blocked = (await this.s.get('blocked')) || {};
+        const list = Object.values(st).filter((s) => !users[s.id]).sort((x, y) => y.last - x.last).slice(0, 20);
+        const text = `🚪 <b>Писали боту без доступа</b>: ${list.length}\n\n`
+          + (list.map((s) => `• ${nameOf(s)}${s.username ? ` @${esc(s.username)}` : ''} <code>${s.id}</code> — ${s.count} раз, ${fmtT(s.last)}${blocked[s.id] ? ' ⛔' : ''}`).join('\n') || 'Никто.');
+        const rows = list.map((s) => [btn(`${blocked[s.id] ? '⛔ ' : ''}${s.name || s.username || s.id}`.slice(0, 40), `ap:card:${s.id}`)]);
+        rows.push([btn('➕ По ID', 'ap:addid')], back);
+        return show(text, rows);
+      }
+      case 'block': case 'unblock': {
+        if (protect(a)) return show('Владельца заблокировать нельзя.', [back]);
+        if (act === 'block' && (await this.getAdmins())[a] && !owner) return deny();
+        const blocked = (await this.s.get('blocked')) || {};
+        if (act === 'block') {
+          blocked[a] = { at: Date.now(), by: chatId };
+          if (users[a]) { await this.users(a, users[a]).userRevoke().catch(() => {}); delete users[a]; await this.s.put('users', users); }
+          if (owner) { const admins = await this.getAdmins(); if (admins[a]) { delete admins[a]; await this.s.put('admins', admins); } }
+        } else delete blocked[a];
+        await this.s.put('blocked', blocked);
+        await this.audit(chatId, `${act === 'block' ? 'заблокировал' : 'разблокировал'} ${a}`);
+        return this.adminAction(chatId, role, `ap:card:${a}`, msgId);
+      }
+
+      // --- админы (только владелец) ---
+      case 'adms': {
+        if (!owner) return deny();
+        const admins = await this.getAdmins();
+        const list = Object.values(admins);
+        const text = `🛡 <b>Админы</b>: ${list.length}\n\nАдмины видят пульт, дают и забирают обычный доступ. Назначать админов, экспорт и чужие оценки — только ты.\n\n`
+          + (list.map((x) => `• ${nameOf(x)} <code>${x.id}</code>${x.locked ? ' 🔒' : ''}${x.pin ? '' : ' (PIN ещё не задан)'}`).join('\n') || 'Пока никого.');
+        const rows = list.map((x) => [btn(`${x.locked ? '🔒 ' : ''}${x.name || x.id}`.slice(0, 40), `ap:adm:${x.id}`)]);
+        rows.push([btn('➕ Админ по ID', 'ap:addadm')], back);
+        return show(text, rows);
+      }
+      case 'addadm':
+        if (!owner) return deny();
+        await this.s.put(`apwait:${chatId}`, { kind: 'addadmin' });
+        return show('➕ Пришли Telegram ID нового админа.', [back]);
+      case 'adm': {
+        if (!owner) return deny();
+        const x = (await this.getAdmins())[a];
+        if (!x) return this.adminAction(chatId, role, 'ap:adms', msgId);
+        const rows = [];
+        if (x.locked) rows.push([btn('🔓 Разблокировать', `ap:unlock:${a}`)]);
+        rows.push([btn('🔑 Сбросить его PIN', `ap:rstpin:${a}`), btn('🗑 Снять админку', `ap:rmadm:${a}`)], [btn('◀ Админы', 'ap:adms')]);
+        return show(`🛡 <b>${nameOf(x)}</b> <code>${a}</code>\nАдмин с ${fmtT(x.at)}${x.locked ? '\n🔒 Заблокирован (3 неверных PIN)' : ''}`, rows);
+      }
+      case 'mkadm': {
+        if (!owner) return deny();
+        if (protect(a)) return show('Ты и так владелец 🙂', [back]);
+        if (((await this.s.get('blocked')) || {})[a]) return show('Этот ID заблокирован.', [back]);
+        const admins = await this.getAdmins();
+        const s = ((await this.s.get('strangers')) || {})[a] || users[a] || {};
+        admins[a] = { id: a, name: s.name || '', username: s.username || '', at: Date.now(), pin: null, locked: false };
+        await this.s.put('admins', admins);
+        await this.setAdminCommands(a, true);
+        await this.audit(chatId, `назначил админом ${s.name || a}`);
+        await this.tg.send(a, '🛡 Тебе открыли пульт бота: команда /pult. При первом входе придумай PIN.').catch(() => {});
+        return this.adminAction(chatId, role, `ap:adm:${a}`, msgId);
+      }
+      case 'rmadm': {
+        if (!owner) return deny();
+        const admins = await this.getAdmins();
+        const x = admins[a];
+        delete admins[a];
+        await this.s.put('admins', admins);
+        await this.s.delete(`pinOk:${a}`);
+        await this.setAdminCommands(a, false);
+        await this.audit(chatId, `снял админку ${x?.name || a}`);
+        return this.adminAction(chatId, role, 'ap:adms', msgId);
+      }
+      case 'unlock': case 'rstpin': {
+        if (!owner) return deny();
+        const admins = await this.getAdmins();
+        if (admins[a]) {
+          admins[a].locked = false;
+          if (act === 'rstpin') admins[a].pin = null;
+          else if (admins[a].pin) admins[a].pin.fails = 0;
+          await this.s.put('admins', admins);
+          await this.audit(chatId, `${act === 'unlock' ? 'разблокировал' : 'сбросил PIN'} админа ${admins[a].name || a}`);
+        }
+        return this.adminAction(chatId, role, `ap:adm:${a}`, msgId);
+      }
+
+      // --- статистика, память, журналы ---
+      case 'stats': {
+        const month = todayISO().slice(0, 7);
+        const st = (await this.s.get(`stats:${month}`)) || {};
+        const today = st[todayISO()] || { total: 0, src: {} };
+        const sum = {};
+        let monthTotal = 0;
+        for (const d of Object.values(st)) { monthTotal += d.total; for (const [k, v] of Object.entries(d.src)) sum[k] = (sum[k] || 0) + v; }
+        const label = (k) => (k === 'owner' ? 'Ты' : k === 'cron' ? 'Проверки по расписанию' : k === 'books' ? 'Книги' : k === 'deploy' ? 'Обновления бота'
+          : k.startsWith('u:') ? (users[k.slice(2)] ? nameOf(users[k.slice(2)]) : 'Чужие') : esc(k));
+        const merged = {};
+        for (const [k, v] of Object.entries(sum)) merged[label(k)] = (merged[label(k)] || 0) + v;
+        const lines = Object.entries(merged).sort((x, y) => y[1] - x[1]).map(([k, v]) => `• ${k}: ${v.toLocaleString('ru')}`);
+        const pct = ((today.total / LIMIT_DAY) * 100).toFixed(1).replace('.', ',');
+        return show(`📊 <b>Запросы к боту</b>\n\nСегодня: ${today.total.toLocaleString('ru')} из ${LIMIT_DAY.toLocaleString('ru')} (${pct}%)\n`
+          + `За месяц: ${monthTotal.toLocaleString('ru')}\n\n<b>Кто потратил за месяц:</b>\n${lines.join('\n') || '—'}\n\n`
+          + '<i>Лимит Cloudflare бесплатный — 100 000 запросов в день, сбрасывается каждый день.</i>', [back]);
+      }
+      case 'mem': {
+        const mine = await this.memoryData(this.dbSize?.());
+        const lines = Object.entries(mine.groups).filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1]).map(([k, v]) => `• ${k}: ${kbSize(v)}`);
+        let others = '';
+        for (const [id, r] of Object.entries(users)) {
+          const m = await this.users(id, r).userMemory().catch(() => null);
+          if (m) others += `\n• ${nameOf(r)}: ${kbSize(m.total)}`;
+        }
+        return show(`💾 <b>Память бота</b> (лимит 1 ГБ на каждого)\n\n<b>Твой бот:</b> ${kbSize(mine.total)}\n${lines.join('\n')}`
+          + `${others ? `\n\n<b>Пользователи:</b>${others}` : ''}`, [back]);
+      }
+      case 'logs':
+        return show('📜 <b>Журналы</b>', [[btn('⚠️ Ошибки', 'ap:lerr'), btn('📝 События', 'ap:lev')], ...(owner ? [[btn('🛡 Действия админов', 'ap:laud')]] : []), back]);
+      case 'lerr': case 'lev': case 'laud': {
+        if (act === 'laud' && !owner) return deny();
+        const key = { lerr: 'log:err', lev: 'log:ev', laud: 'log:audit' }[act];
+        const list = ((await this.s.get(key)) || []).slice(0, 20);
+        const admins = await this.getAdmins();
+        const who = (id) => (id === this.owner ? 'ты' : id === 'github' ? 'GitHub' : nameOf(admins[id] || { id }));
+        const lines = list.map((x) => `• ${fmtT(x.at)} — ${act === 'lerr' ? `<b>${esc(x.where)}</b>: ${esc(x.msg)}` : act === 'laud' ? `${who(x.by)}: ${esc(x.action)}` : esc(x.text)}`);
+        return show(`📜 <b>${{ lerr: 'Ошибки', lev: 'События', laud: 'Действия админов' }[act]}</b>\n\n${lines.join('\n') || 'Пусто.'}`, [[btn('◀ Журналы', 'ap:logs')]]);
+      }
+
+      // --- действия ---
+      case 'acts': {
+        const rows = [[btn('🔄 Проверить сейчас', 'ap:do:check'), btn('🔑 Войти заново', 'ap:do:relogin')],
+          [btn('🧹 Очистить кэш', 'ap:do:cache')]];
+        if (owner) rows.push([btn('🔔 Сводка сейчас', 'ap:do:digest'), btn('🚪 Выйти из eMaktab', 'ap:do:logout')]);
+        rows.push(back);
+        return show('⚙️ <b>Действия</b> (с твоим ботом)', rows);
+      }
+      case 'do': {
+        if ((a === 'digest' || a === 'logout') && !owner) return deny();
+        let msg = '';
+        if (a === 'check') {
+          try { await this.check(); await this.checkGrades(); msg = '✅ Проверил расписание и оценки.'; } catch (e) { msg = `⚠️ ${esc(String(e.message || e))}`; }
+        } else if (a === 'relogin') {
+          try { await this.relogin({ force: true }); msg = '✅ Вошёл в eMaktab.'; } catch { msg = '⚠️ Не вошёл — подробности в сообщении бота выше.'; }
+        } else if (a === 'cache') {
+          let n = 0;
+          for (const [k] of await this.s.list()) if (/^(week:|q:|ctx|emojiMap)/.test(k)) { await this.s.delete(k); n++; }
+          msg = `🧹 Очистил кэш: ${n} записей. Данные заново подтянутся с сайта.`;
+        } else if (a === 'digest') {
+          await this.sendDigest({ auto: false }); msg = '🔔 Сводку отправил.';
+        } else if (a === 'logout') {
+          await this.s.delete('jar'); await this.s.delete('auth'); msg = '🚪 Сессию eMaktab стёр — бот войдёт заново при следующей проверке.';
+        }
+        await this.audit(chatId, `действие: ${a}`);
+        await this.tg.send(chatId, msg);
+        return true;
+      }
+
+      // --- каникулы и частота (me — твой бот, иначе ID пользователя) ---
+      case 'vac': {
+        if (a === 'me' && !owner) return deny();
+        const target = a;
+        const rows = [
+          [btn('До конца недели', `ap:vacset:${target}:week`), btn('7 дней', `ap:vacset:${target}:7`)],
+          [btn('14 дней', `ap:vacset:${target}:14`), btn('До даты…', `ap:vacdate:${target}`)],
+          [btn('❌ Выключить', `ap:vacset:${target}:off`)],
+          [target === 'me' ? back[0] : btn('◀ Назад', `ap:u:${target}`)],
+        ];
+        return show('🏖 <b>Каникулы</b>\n\nНе приходят школьные уведомления и не проверяется сайт. Допы, хобби, проекты и напоминания приходят как обычно.', rows);
+      }
+      case 'vacdate':
+        await this.s.put(`apwait:${chatId}`, { kind: 'vacdate', target: a });
+        return show('🏖 До какого числа? Напиши так: 25.12', [back]);
+      case 'vacset': {
+        if (a === 'me' && !owner) return deny();
+        const t = todayISO();
+        const until = b === 'off' ? null : b === 'week' ? addDays(t, 6 - ((new Date(`${t}T00:00:00Z`).getUTCDay() + 6) % 7)) : /^\d+$/.test(b) ? addDays(t, Number(b) - 1) : b;
+        if (a === 'me') await this.s.put('settings', { ...(await this.settings()), vacationUntil: until });
+        else await this.users(a, users[a]).userSettings({ vacationUntil: until });
+        await this.audit(chatId, `каникулы ${a === 'me' ? 'у владельца' : `у ${users[a]?.name || a}`}: ${until ? `до ${ddmm(until)}` : 'выкл'}`);
+        await this.tg.send(chatId, until ? `🏖 Каникулы до ${ddmm(until)} включительно.` : '🏖 Каникулы выключены.');
+        return this.adminAction(chatId, role, a === 'me' ? 'ap:home' : `ap:u:${a}`, msgId);
+      }
+      case 'freq': {
+        if (a === 'me' && !owner) return deny();
+        const rows = [[15, 30, 60].map((n) => btn(`${n} мин`, `ap:freqset:${a}:${n}`)), [a === 'me' ? back[0] : btn('◀ Назад', `ap:u:${a}`)]];
+        return show('⏱ <b>Как часто проверять оценки</b> (с 8:00 до 23:00)\n\nРеже — меньше запросов и заходов на сайт, но оценки приходят позже.', rows);
+      }
+      case 'freqset': {
+        if (a === 'me' && !owner) return deny();
+        const n = [15, 30, 60].includes(Number(b)) ? Number(b) : 15;
+        if (a === 'me') await this.s.put('settings', { ...(await this.settings()), gradesEvery: n });
+        else await this.users(a, users[a]).userSettings({ gradesEvery: n });
+        await this.audit(chatId, `частота оценок ${a === 'me' ? 'у владельца' : `у ${users[a]?.name || a}`}: ${n} мин`);
+        await this.tg.send(chatId, `⏱ Оценки — каждые ${n} мин.`);
+        return this.adminAction(chatId, role, a === 'me' ? 'ap:home' : `ap:u:${a}`, msgId);
+      }
+
+      // --- экспорт и версия (только владелец) ---
+      case 'export': {
+        if (!owner) return deny();
+        const skip = /^(jar|auth|captcha|creds|week:|q:|ctx|emojiMap|stats:|log:|pin|pinOk|apwait|hwindex)/;
+        const data = {};
+        for (const [k, v] of await this.s.list()) if (!skip.test(k)) data[k] = v;
+        const json = JSON.stringify({ exported: new Date().toISOString(), data }, null, 1);
+        await this.tg.sendFileBytes(chatId, new TextEncoder().encode(json), `emaktab-${todayISO()}.json`,
+          '📦 Твои данные из бота: домашка, допы, хобби, проекты, напоминания, книги (оглавления), настройки, пользователи. Без паролей и кэша.', 'application/json');
+        await this.audit(chatId, 'экспорт данных');
+        return true;
+      }
+      case 'ver': {
+        if (!owner) return deny();
+        let log = '';
+        if (this.env.GH_TOKEN) {
+          try {
+            const r = await this.http(`${this.env.GH_API || 'https://api.github.com'}/repos/${this.env.GH_REPO}/commits?per_page=6`, {
+              headers: { Authorization: `Bearer ${this.env.GH_TOKEN}`, Accept: 'application/vnd.github+json', 'User-Agent': 'emaktab-bot' },
+            });
+            const list = await r.json();
+            log = list.map((c) => `• ${esc(c.commit.message.split('\n')[0].slice(0, 110))}`).join('\n');
+          } catch { log = ''; }
+        }
+        return show(`📌 <b>Версия</b>: ${esc((this.env.GIT_SHA || '—').slice(0, 7))}${this.env.DEPLOYED_AT ? ` от ${esc(this.env.DEPLOYED_AT)}` : ''}\n\n`
+          + `<b>Последние изменения:</b>\n${log || '—'}`, [back]);
+      }
+      default:
+        return this.adminAction(chatId, role, 'ap:home', msgId);
+    }
+  },
+
+  async statsDay(day) {
+    const st = (await this.s.get(`stats:${day.slice(0, 7)}`)) || {};
+    return st[day] || { total: 0, src: {} };
+  },
+
+  // Команда /pult видна в меню только владельцу и админам
+  async setAdminCommands(chatId, on) {
+    if (!on) return this.tg.call('deleteMyCommands', { scope: { type: 'chat', chat_id: Number(chatId) } }).catch(() => {});
+    return this.tg.call('setMyCommands', { scope: { type: 'chat', chat_id: Number(chatId) }, commands: [...this.commandList(), { command: 'pult', description: '🛡 Пульт' }] }).catch(() => {});
+  },
+};

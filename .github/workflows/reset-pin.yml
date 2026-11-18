@@ -1,0 +1,17 @@
+name: Сброс PIN пульта
+
+# Если забыл PIN от /pult или пульт заблокирован: Actions → «Сброс PIN пульта» → Run workflow.
+on:
+  workflow_dispatch:
+
+jobs:
+  reset:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Сбросить
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          URL: https://emaktab-bot.tnt-cat34.workers.dev
+        run: |
+          SECRET=$(printf 'reset-pin:%s' "$BOT_TOKEN" | sha256sum | cut -c1-48)
+          curl -fsS -X POST "$URL/reset-pin" -H "X-Reset-Secret: $SECRET"

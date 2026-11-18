@@ -700,36 +700,106 @@ const ghBefore = server.gh.length;
 await bot.handleUpdate(cb(kbOf(c[0]).find((b) => b.callback_data.startsWith('bre:')).callback_data)); take();
 check('«Повторить» запускает обработку заново', server.gh.length === ghBefore + 1 && server.gh.at(-1).body.inputs.url.includes('drive.google.com'));
 
-// ===================== сестра =====================
-const sisCalls = [];
-bot.sister = () => ({
-  registerSister: async (id) => { sisCalls.push(['reg', id]); return true; },
-  sisterUpdate: async (u) => { sisCalls.push(['upd', u.message?.text]); },
-  sisterPanel: async () => '<p>оценки сестры</p>',
+// ===================== пульт и пользователи =====================
+const scr = (c) => c.find((x) => x.method !== 'answerCallbackQuery');
+const uCalls = [];
+bot.users = (id, rec) => ({
+  userSetup: async (i, mode, name) => { uCalls.push(['setup', i, mode]); return true; },
+  userUpdate: async (u) => { uCalls.push(['upd', u.message?.text]); },
+  userStatus: async () => ({ mode: 'full', lastOk: Date.now(), loginsToday: 1, gradesEvery: 60, hasCreds: true }),
+  userMemory: async () => ({ groups: {}, total: 5000 }),
+  userRevoke: async () => { uCalls.push(['revoke', id]); return true; },
+  userCron: async () => {}, userGradesCron: async () => {},
 });
-bot.env.EMAKTAB_LOGIN_SISTER = 'sis';
-const sisMsg = (t) => ({ message: { chat: { id: 77 }, from: { id: 77, first_name: 'Мадина' }, text: t } });
-await bot.handleUpdate(sisMsg('/start')); c = take();
-const sisBtn = c.find((x) => x.payload.chat_id === '42' || x.payload.chat_id === 42);
-check('Сестра пишет боту → тебе вопрос «Это сестра?»', /Мадина/.test(text(sisBtn)) && kbOf(sisBtn).some((b) => b.callback_data === 'sis:77') && c.some((x) => String(x.payload.chat_id) === '77'));
-await bot.handleUpdate(sisMsg('ещё раз')); c = take();
-check('…спрашивает один раз', c.length === 0);
-await bot.handleUpdate(cb('sis:77')); take();
-check('«Да» → её бот подключён', sisCalls.some(([k, id]) => k === 'reg' && id === '77') && (await storage.get('sisterId')) === '77');
-await bot.handleUpdate(sisMsg('сегодня')); take();
-check('Её сообщения уходят в её бота', sisCalls.some(([k, t]) => k === 'upd' && t === 'сегодня'));
-await bot.handleUpdate(msg('👤 Профиль')); c = take();
-check('В профиле — кнопка «👧 Сестра»', kbOf(c[0]).some((b) => b.callback_data === 'sisp'));
-await bot.handleUpdate(cb('sisp')); c = take();
-check('«Сестра» → её оценки', /Сестра/.test(text(c[0])) && /оценки сестры/.test(text(c[0])));
-// упрощённый бот: без книг
-const lite = new BotLogic({ storage: new MemStorage(), scheduler: () => {}, env: { ...bot.env, OWNER_ID: '77', LITE: '1' }, fetchImpl: bot.http });
-await lite.handleUpdate({ message: { chat: { id: 77 }, document: { file_id: 'X', file_name: 'a.pdf', mime_type: 'application/pdf', file_size: 10 } } }); c = take();
-check('Бот сестры: книги не принимает', /Книги в этом боте не подключены/.test(text(c[0])));
-await lite.handleUpdate({ message: { chat: { id: 77 }, text: '/settings' } }); c = take();
-check('Бот сестры: в настройках нет «Книги»', !kbOf(c[0]).some((b) => b.callback_data === 'sm:bk'));
-await lite.handleUpdate({ message: { chat: { id: 77 }, text: '/help' } }); c = take();
-check('Бот сестры: в помощи нет книг', !/Книги/.test(text(c[0])));
+const from = (id, name) => ({ id, first_name: name });
+const chatMsg = (id, t, name = 'Мадина') => ({ message: { message_id: 500, chat: { id }, from: from(id, name), text: t } });
+const chatCb = (id, data) => ({ callback_query: { id: 'q', data, from: from(id, 'X'), message: { message_id: 9, chat: { id } } } });
+// чужой пишет
+await bot.handleUpdate(chatMsg(77, 'привет')); c = take();
+const note = c.find((x) => String(x.payload.chat_id) === '42');
+check('Чужой: ему «личный бот», тебе — карточка с «Дать доступ»', c.some((x) => String(x.payload.chat_id) === '77' && /личный бот/.test(text(x))) && kbOf(note).some((b) => b.callback_data === 'ap:grant:77:full'));
+// вход в пульт: PIN
+await bot.handleUpdate(msg('/pult')); c = take();
+check('Пульт: просит придумать PIN', /Придумай PIN/.test(text(scr(c))));
+await bot.handleUpdate(msg('1234')); c = take();
+check('PIN: сообщение удаляется, просит повторить', c.some((x) => x.method === 'deleteMessage') && /Повтори PIN/.test(text(c.at(-1))));
+await bot.handleUpdate(msg('1234')); c = take();
+check('PIN задан → пульт открыт', /Пульт/.test(text(c.at(-1))) && kbOf(c.at(-1)).some((b) => b.callback_data === 'ap:users'));
+check('PIN хранится только хэшем', !JSON.stringify(await storage.get('pin:owner')).includes('1234'));
+// дать доступ
+await bot.handleUpdate(cb('ap:grant:77:nosite')); take();
+check('Доступ «без сайта» выдан', uCalls.some(([k, i, m]) => k === 'setup' && i === '77' && m === 'nosite') && (await storage.get('users'))['77'].mode === 'nosite');
+await bot.handleUpdate(chatMsg(77, 'сегодня')); take();
+check('Сообщения пользователя уходят в его бота', uCalls.some(([k, t]) => k === 'upd' && t === 'сегодня'));
+await bot.handleUpdate(cb('ap:u:77')); c = take();
+check('Карточка пользователя: статус и кнопки', /Мадина/.test(text(scr(c))) && kbOf(scr(c)).some((b) => b.callback_data === 'ap:revq:77'));
+// владельца трогать нельзя
+await bot.handleUpdate(cb('ap:block:42')); c = take();
+check('Владельца заблокировать нельзя', /Владельца заблокировать нельзя/.test(text(scr(c))));
+await bot.handleUpdate(cb('ap:grant:42:full')); c = take();
+check('Владельцу «доступ» не выдаётся', /владелец/.test(text(scr(c))) && !(await storage.get('users'))['42']);
+// админ
+await bot.handleUpdate(cb('ap:mkadm:88')); c = take();
+check('Админ назначен, /pult появился у него в меню', !!(await bot.getAdmins())['88'] && c.some((x) => x.method === 'setMyCommands' && x.payload.scope?.chat_id === 88));
+await bot.handleUpdate(chatMsg(88, '/pult', 'Админ')); take();
+await bot.handleUpdate(chatMsg(88, '5555', 'Админ')); take();
+await bot.handleUpdate(chatMsg(88, '5555', 'Админ')); c = take();
+check('Админ: свой PIN и пульт с пометкой «админ»', /Пульт<\/b> \(админ\)/.test(text(c.at(-1))) && !kbOf(c.at(-1)).some((b) => b.callback_data === 'ap:adms'));
+await bot.handleUpdate(chatCb(88, 'ap:mkadm:99')); c = take();
+check('Админ не может назначать админов', /только владелец/.test(text(scr(c))) && !(await bot.getAdmins())['99']);
+await bot.handleUpdate(chatCb(88, 'ap:export')); c = take();
+check('Админ не может делать экспорт', /только владелец/.test(text(scr(c))));
+await bot.handleUpdate(chatCb(88, 'ap:grant:66:full')); c = take();
+check('Админ может дать обычный доступ — тебе уведомление', (await storage.get('users'))['66'] && c.some((x) => String(x.payload.chat_id) === '42' && /Админ .* дал доступ/.test(text(x))));
+// админ ошибся PIN 3 раза → блок до владельца
+await bot.handleUpdate(chatCb(88, 'ap:lock')); take();
+await bot.handleUpdate(chatMsg(88, '/pult', 'Админ')); take();
+for (const p of ['1111', '2222']) { await bot.handleUpdate(chatMsg(88, p, 'Админ')); take(); }
+await bot.handleUpdate(chatMsg(88, '3333', 'Админ')); c = take();
+check('3 неверных PIN: админ заблокирован, тебе тревога с «Разблокировать»', (await bot.getAdmins())['88'].locked
+  && c.some((x) => String(x.payload.chat_id) === '42' && kbOf(x).some((b) => b.callback_data === 'ap:unlock:88')));
+await bot.handleUpdate(chatMsg(88, '/pult', 'Админ')); c = take();
+check('Заблокированный админ не войдёт, даже с верным PIN', /заблокирован/.test(text(scr(c))));
+await bot.handleUpdate(cb('ap:unlock:88')); take();
+check('Владелец разблокировал', !(await bot.getAdmins())['88'].locked);
+// статистика, память, экспорт, каникулы
+await bot.handleUpdate(cb('ap:stats')); c = take();
+check('Статистика: запросы и кто потратил', /Запросы к боту/.test(text(scr(c))) && /Ты:/.test(text(scr(c))) && /100 000/.test(text(scr(c))));
+await bot.handleUpdate(cb('ap:mem')); c = take();
+check('Память: разбивка (домашка, книги…)', /Память бота/.test(text(scr(c))) && /Домашка/.test(text(scr(c))));
+await bot.handleUpdate(cb('ap:export')); c = take();
+check('Экспорт: файл', c.some((x) => x.method === 'sendDocument'));
+await bot.handleUpdate(cb('ap:vacset:me:7')); take();
+check('Каникулы включены', !!(await bot.settings()).vacationUntil && await bot.vacation());
+await bot.handleUpdate(cb('ap:vacset:me:off')); take();
+check('Каникулы выключены', !(await bot.vacation()));
+// забрать доступ
+await bot.handleUpdate(cb('ap:rev:77')); take();
+check('Доступ забран', !(await storage.get('users'))['77'] && uCalls.some(([k, i]) => k === 'revoke' && i === '77'));
+// владелец: 3 неверных PIN → блок на час
+await bot.handleUpdate(cb('ap:lock')); take();
+await bot.handleUpdate(msg('/pult')); take();
+for (const p of ['0000', '0001']) { await bot.handleUpdate(msg(p)); take(); }
+await bot.handleUpdate(msg('0002')); c = take();
+check('Владелец: 3 неверных PIN — пульт на час заблокирован + тревога', /заблокирован на час/.test(text(c.at(-1))));
+await bot.handleUpdate(msg('/pult')); c = take();
+check('…и правда заблокирован', /заблокирован до/.test(text(scr(c))));
+await bot.resetOwnerPin(); take();
+check('Сброс PIN через GitHub', !(await storage.get('pin:owner')));
+// изменить свою домашку
+await bot.handleUpdate(cb('hi:mbk1:a:')); c = take();
+check('Своя домашка: «✏️ Изменить»', kbOf(c[0]).some((b) => b.callback_data === 'he:mbk1'));
+await bot.handleUpdate(cb('he:mbk1')); take();
+await bot.handleUpdate(msg('упр 5 на стр 3')); c = take();
+check('Текст домашки изменён', (await storage.get('myhw:bk1')).text === 'упр 5 на стр 3');
+// бот «без сайта»
+const ns = new BotLogic({ storage: new MemStorage(), scheduler: () => {}, env: { ...bot.env, OWNER_ID: '77', LITE: '1', NOSITE: '1' }, fetchImpl: bot.http });
+const loginsBefore = server.logins;
+await ns.handleUpdate({ message: { chat: { id: 77 }, text: '/today' } }); c = take();
+check('Без сайта: расписание не тянет с сайта', server.logins === loginsBefore && c.length > 0);
+await ns.handleUpdate({ message: { chat: { id: 77 }, text: '📖 Домашка' } }); take();
+const nsAdd = await ns.addHwStart();
+check('Без сайта: можно записать своё задание', JSON.stringify(nsAdd.markup).includes('hfree'));
 
 console.log(fails ? `\n❌ Ошибок: ${fails}` : '\n✅ Все проверки прошли');
 process.exit(fails ? 1 : 0);

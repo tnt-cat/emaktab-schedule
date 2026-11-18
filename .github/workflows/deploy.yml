@@ -15,6 +15,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Время обновления
+        id: ver
+        run: echo "at=$(TZ=Asia/Tashkent date '+%d.%m %H:%M')" >> "$GITHUB_OUTPUT"
+
       - name: Проверка секретов
         id: secrets
         env:
@@ -47,7 +51,7 @@ jobs:
           wranglerVersion: "4.42.0"
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy
+          command: deploy --var GIT_SHA:${{ github.sha }} --var "DEPLOYED_AT:${{ steps.ver.outputs.at }}"
 
       - name: Секреты и финальный деплой
         id: deploy
@@ -57,7 +61,7 @@ jobs:
           wranglerVersion: "4.42.0"
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy
+          command: deploy --var GIT_SHA:${{ github.sha }} --var "DEPLOYED_AT:${{ steps.ver.outputs.at }}"
           secrets: |
             EMAKTAB_LOGIN
             EMAKTAB_PASSWORD
@@ -74,7 +78,7 @@ jobs:
           wranglerVersion: "4.42.0"
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy
+          command: deploy --var GIT_SHA:${{ github.sha }} --var "DEPLOYED_AT:${{ steps.ver.outputs.at }}"
           secrets: |
             GH_TOKEN
         env:
@@ -87,7 +91,7 @@ jobs:
           wranglerVersion: "4.42.0"
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy
+          command: deploy --var GIT_SHA:${{ github.sha }} --var "DEPLOYED_AT:${{ steps.ver.outputs.at }}"
           secrets: |
             EMAKTAB_LOGIN_SISTER
             EMAKTAB_PASSWORD_SISTER
