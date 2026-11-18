@@ -90,7 +90,7 @@ export function tableSafeChip(label) {
 const REPLACE = [
   ['📅', 'cal'], ['📆', 'today'], ['👋', 'wave'], ['🗓', 'calclock'], ['📚', 'books'], ['📦', 'package'], ['📸', 'photo'], ['🏆', 'trophy'],
   ['❗', 'alert'], ['❓', 'question'], ['👏', 'clap'], ['😕', 'confused'], ['🏠', 'house'], ['🌐', 'globe'], ['📖', 'hw'], ['🏫', 'site'], ['✅', 'done'], ['❌', 'miss'], ['⏳', 'wait'],
-  ['📷', 'photo'], ['📂', 'proj'], ['🎓', 'dop'], ['⏰', 'rem'], ['🔔', 'bell'], ['👤', 'site'],
+  ['📷', 'photo'], ['📂', 'proj'], ['🎓', 'dop'], ['⏰', 'rem'], ['🔔', 'bell'], ['👤', 'prof'],
   ['⚙️', 'gear'], ['⚙', 'gear'], ['⚠️', 'warn'], ['⚠', 'warn'], ['📝', 'grade'], ['📊', 'chart'],
   ['📋', 'list'], ['🔄', 'update'], ['🎉', 'party'], ['🏥', 'sick'], ['🔮', 'trend'],
   ['🟢', 'd1'], ['🟡', 'd2'], ['🔴', 'd3'],

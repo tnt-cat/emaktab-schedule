@@ -417,7 +417,7 @@ await bot.handleUpdate(cb('hc')); take();
 // ---------- интерфейс ----------
 await bot.handleUpdate(msg('/start')); c = take();
 const keys = c[0].payload.reply_markup.keyboard.map((r) => r.map((b) => b.text).join('|'));
-check('Клавиатура: Сегодня|Неделя / Профиль / Домашка|Настройки', keys.join(' / ') === '📆 Сегодня|🗓 Неделя / 👤 Профиль / 📖 Домашка|⚙️ Настройки');
+check('Клавиатура: Сегодня|Неделя / Профиль / Домашка|Настройки', keys.join(' / ') === '📆 Сегодня|🗓 Неделя / 🏫 Профиль / 📖 Домашка|⚙️ Настройки');
 await bot.handleUpdate(msg('сегодня')); c = take();
 check('Кнопки дней: полное название без даты', kbOf(c[0]).some((b) => b.text === '◀ Суббота') && kbOf(c[0]).some((b) => b.text === 'Вторник ▶'));
 check('Домашка с сайта подписана 🏫', /🏫/.test(text(c[0])));

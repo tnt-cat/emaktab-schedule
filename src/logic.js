@@ -20,7 +20,7 @@ const LOGIN_PAUSE_SOFT = HOUR;      // после другой ошибки — 
 
 const BTN = {
   today: '📆 Сегодня', tomorrow: '➡️ Завтра', week: '🗓 Неделя',
-  hw: '📖 Домашка', profile: '👤 Профиль', settings: '⚙️ Настройки',
+  hw: '📖 Домашка', profile: '🏫 Профиль', settings: '⚙️ Настройки',
 };
 const MAIN_KEYBOARD = {
   keyboard: [
