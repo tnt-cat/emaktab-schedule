@@ -403,7 +403,7 @@ export const adminMethods = {
         if (owner) {
           rows.push([btn('🏖 Каникулы', 'ap:vac:me'), btn('⏱ Частота', 'ap:freq:me')]);
           rows.push([btn('🛡 Админы', 'ap:adms'), btn('📦 Экспорт', 'ap:export')]);
-          rows.push([btn('📌 Версия', 'ap:ver'), btn(ki?.slots.length ? '🔄 Сменить ключ' : '🔑 Создать ключ паролей', 'ap:key')]);
+          rows.push([btn('🏷 Версия', 'ap:ver'), btn(ki?.slots.length ? '🔄 Сменить ключ' : '🔑 Создать ключ паролей', 'ap:key')]);
         }
         rows.push([btn('🔒 Выйти из пульта', 'ap:lock')]);
         return show(text, rows);
@@ -502,6 +502,7 @@ export const adminMethods = {
         ];
         if (owner) {
           rows.push([btn('📊 Её/его оценки', `ap:ugrades:${a}`), btn('🚪 Выйти из eMaktab', `ap:ulogout:${a}`)]);
+          if (r.mode !== 'nosite') rows.push([btn('📤 Данные оценок с сайта (файл)', `ap:udump:${a}`)]);
           rows.push([btn(adm ? '🗑 Снять админку' : '🛡 Сделать админом', adm ? `ap:rmadm:${a}` : `ap:mkadm:${a}`)]);
         }
         if (owner || !adm) rows.push([btn('⛔ Забрать доступ', `ap:revq:${a}`)]);
@@ -531,6 +532,14 @@ export const adminMethods = {
         if (!owner) return deny();
         const html = await this.users(a, users[a]).userPanel().catch((e) => `⚠️ ${esc(String(e.message || e))}`);
         await this.tg.sendRich(chatId, `<h2>👤 ${nameOf(users[a])}</h2>${html}`);
+        return true;
+      }
+      case 'udump': {
+        if (!owner) return deny();
+        const json = await this.users(a, users[a]).userDump().catch((e) => null);
+        if (!json) return void await this.tg.send(chatId, '⚠️ Не получилось взять данные с сайта (нет входа или сайт не ответил).');
+        await this.tg.sendFileBytes(chatId, new TextEncoder().encode(json), 'marks.json', `Оценки с сайта: ${users[a]?.name || a}. Перешли этот файл Claude.`, 'application/json');
+        await this.audit(chatId, `выгрузил данные оценок ${users[a]?.name || a}`);
         return true;
       }
       case 'ulogout': {
@@ -761,7 +770,7 @@ export const adminMethods = {
             log = list.map((c) => `• ${esc(c.commit.message.split('\n')[0].slice(0, 110))}`).join('\n');
           } catch { log = ''; }
         }
-        return show(`📌 <b>Версия</b>: ${esc((this.env.GIT_SHA || '—').slice(0, 7))}${this.env.DEPLOYED_AT ? ` от ${esc(this.env.DEPLOYED_AT.replace('_', ' '))}` : ''}\n\n`
+        return show(`🏷 <b>Версия</b>: ${esc((this.env.GIT_SHA || '—').slice(0, 7))}${this.env.DEPLOYED_AT ? ` от ${esc(this.env.DEPLOYED_AT.replace('_', ' '))}` : ''}\n\n`
           + `<b>Последние изменения:</b>\n${log || '—'}`, [back]);
       }
       default:

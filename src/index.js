@@ -230,6 +230,7 @@ export class Bot extends DurableObject {
   userGradesCron(minute) { return this.profile ? this.logic.gradesCron(minute) : null; }
   userPanel() { return this.profile ? this.logic.profileScreen() : 'Нет данных.'; }
   async userStatus() { return this.profile ? { ...(await this.logic.statusData()), hasCreds: !!this.creds || !!this.profile.legacy || !!this.profile.cookiesOnly } : null; }
+  userDump() { return this.profile ? this.logic.rawDump() : null; }
   userRefresh() { return this.profile ? this.logic.refreshUi() : null; }
   userApp(body) { return this.profile ? this.logic.appLogin(body) : { ok: false, msg: 'Нет доступа.', done: true }; }
   // отпечаток ключа, которым зашифрован пароль (заодно перешифровывает, если ключ сменился); null — пароля нет

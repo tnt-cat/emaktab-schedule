@@ -70,6 +70,7 @@ export class BotLogic {
     this.owner = String(env.OWNER_ID);
     this.tg = new Telegram(env.BOT_TOKEN, { api: env.TG_API, fetchImpl });
     this.tg.prepare = () => this.loadEmoji();
+    this.tg.onKeyboard = (chat, id) => this.keepKeyboard(chat, id);
     this.em = new Emaktab({
       storage,
       login: env.EMAKTAB_LOGIN,
@@ -279,6 +280,24 @@ export class BotLogic {
       { groupId: ctx.groupId, periodId },
     ));
     return compactQuarter(json);
+  }
+
+  // Сырые ответы сайта (оценки за все четверти и дневник за 2 недели) — чтобы разобраться с форматом
+  async rawDump() {
+    const ctx = await this.context();
+    const out = { className: ctx.className, studyYear: ctx.studyYear, periods: ctx.periods, quarters: {} };
+    const cur = await this.currentNumber();
+    for (const p of ctx.periods) {
+      if (p.number > cur) continue;
+      out.quarters[p.number] = await this.withSession(() => this.em.api(
+        `/api/v2/marks/school/${ctx.schoolId}/person/${ctx.personId}`, { groupId: ctx.groupId, periodId: p.id }));
+    }
+    const today = todayISO();
+    out.diary = await this.withSession(() => this.em.api('/api/v2/marks/diary', {
+      personId: ctx.personId, schoolId: ctx.schoolId,
+      startDate: String(unixMidnight(addDays(today, -14))), finishDate: String(unixMidnight(addDays(today, 1))),
+    }));
+    return JSON.stringify(out, null, 1);
   }
 
   async quarter() {
@@ -847,7 +866,7 @@ export class BotLogic {
     const today = todayISO();
     const rich = (html, markup) => this.tg.sendRich(this.owner, html, markup ? { reply_markup: markup } : {});
     if (cmd === '/start') return void await this.reply(`Привет! 👋\n\n${this.help()}`, MAIN_KEYBOARD);
-    if (cmd === '/help') return void await this.reply(this.help(), MAIN_KEYBOARD);
+    if (cmd === '/help') return void await this.reply(this.help());
     if (cmd === '/today' || text === BTN.today) return this.showDay(today);
     if (cmd === '/tomorrow' || text === BTN.tomorrow) return this.showDay(addDays(today, 1));
     if (cmd === '/week' || text === BTN.week) {
@@ -915,7 +934,7 @@ export class BotLogic {
     if (await this.onBookQuery(text)) return;
     const iso = parseDateQuery(text, today);
     if (iso) return this.showDay(iso);
-    await this.reply(`Не понял 🤔\n\n${this.help()}`, MAIN_KEYBOARD);
+    await this.reply(`Не понял 🤔\n\n${this.help()}`);
   }
 
   async onCallback(q) {
@@ -1069,6 +1088,7 @@ export class BotLogic {
 
   commandList() {
     return [
+      { command: 'start', description: 'Запустить бота (вернуть кнопки)' },
       { command: 'today', description: 'Расписание на сегодня' },
       { command: 'tomorrow', description: 'Расписание на завтра' },
       { command: 'week', description: 'Расписание на неделю' },
@@ -1181,13 +1201,21 @@ export class BotLogic {
   async refreshUi() {
     await this.s.delete('emojiMap');
     await this.loadEmoji();
-    const sig = JSON.stringify(decorateMarkup(MAIN_KEYBOARD));
+    const sig = `v2:${JSON.stringify(decorateMarkup(MAIN_KEYBOARD))}`;
     if ((await this.s.get('kbSig')) === sig) return false;
-    const r = await this.tg.call('sendMessage', { chat_id: this.owner, text: '🔄 Обновил кнопки', reply_markup: MAIN_KEYBOARD, disable_notification: true });
+    // сообщение с кнопками остаётся (иначе кнопки пропадут), прошлое такое же — удаляется
+    const r = await this.tg.call('sendMessage', { chat_id: this.owner, text: '🔄 Кнопки обновлены', reply_markup: MAIN_KEYBOARD, disable_notification: true });
     if (!r?.ok) return false;
-    await this.tg.deleteMany(this.owner, [r.result.message_id]);
     await this.s.put('kbSig', sig);
     return true;
+  }
+
+  // Последнее сообщение с нижними кнопками держим в чате, прошлое — удаляем (кнопки остаются от нового)
+  async keepKeyboard(chat, id) {
+    if (chat !== this.owner) return;
+    const prev = await this.s.get('kbMsg');
+    await this.s.put('kbMsg', id);
+    if (prev && prev !== id) await this.tg.deleteMany(chat, [prev]);
   }
 
   async setup(origin, secret) {

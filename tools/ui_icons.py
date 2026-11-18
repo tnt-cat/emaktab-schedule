@@ -203,6 +203,21 @@ ICONS = [
     ("package", "blue", None),
     ("today", "blue", None),
     ("wave", "blue", None),
+    ("shield", "blue", None),
+    ("users", "blue", None),
+    ("door", "blue", None),
+    ("save", "blue", None),
+    ("scroll", "blue", None),
+    ("beach", "blue", None),
+    ("timer", "blue", None),
+    ("tag", "blue", None),
+    ("lock", "blue", None),
+    ("unlock", "blue", None),
+    ("noentry", "blue", None),
+    ("notebook", "blue", None),
+    ("key", "blue", None),
+    ("broom", "blue", None),
+    ("siren", "blue", None),
 ]
 
 FALLBACK = {
@@ -212,6 +227,8 @@ FALLBACK = {
     "i1": "1️⃣", "i2": "2️⃣", "i3": "3️⃣", "i4": "4️⃣", "i5": "5️⃣", "hobby": "🎯",
     "back": "◀️", "next": "▶️", "paint": "🎨", "edit": "✏️", "num": "🔢", "star": "⭐", "box": "⬜",
     "house": "🏠", "globe": "🌐", "trophy": "🏆", "okc": "✔️", "plus": "➕", "minus": "➖", "eyeoff": "🙈", "trash": "🗑", "clip": "📎", "doc": "📄", "clock": "🕓", "calclock": "🗓", "alert": "❗", "question": "❓", "clap": "👏", "confused": "😕", "books": "📚", "package": "📦", "today": "📆", "wave": "👋",
+    "shield": "🛡", "users": "👥", "door": "🚪", "save": "💾", "scroll": "📜", "beach": "🏖", "timer": "⏱", "tag": "🏷",
+    "lock": "🔒", "unlock": "🔓", "noentry": "⛔", "notebook": "📒", "key": "🔑", "broom": "🧹", "siren": "🚨",
 }
 
 

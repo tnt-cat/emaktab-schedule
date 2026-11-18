@@ -134,13 +134,14 @@ await new Promise((r) => setTimeout(r, 200));
 let r = await bot.setup('https://example.workers.dev', 'sec');
 let c = take();
 check('setup: webhook + команды + первый снимок', r.webhook && r.commands && r.firstCheck === 'ok');
-check('setup: без лишних сообщений (разве что пропущенная сводка и тихое обновление кнопок)', c.filter((x) => x.method.startsWith('send')).every((x) => /Напоминания|Обновил кнопки/.test(text(x))));
-const kbMsg = c.find((x) => /Обновил кнопки/.test(text(x)));
-check('setup: новые нижние кнопки присланы тихо и сообщение сразу удалено', kbMsg?.payload.disable_notification && c.some((x) => x.method === 'deleteMessages'));
+check('setup: без лишних сообщений (разве что пропущенная сводка и тихое обновление кнопок)', c.filter((x) => x.method.startsWith('send')).every((x) => /Напоминания|Кнопки обновлены/.test(text(x))));
+const kbMsg = c.find((x) => /Кнопки обновлены/.test(text(x)));
+check('setup: новые нижние кнопки присланы тихо и сообщение с ними остаётся', kbMsg?.payload.disable_notification && !!(await storage.get('kbMsg')));
+check('/start первым в списке команд', c.find((x) => x.method === 'setMyCommands')?.payload.commands[0].command === 'start');
 check('setup: /pult убран из всех меню', c.some((x) => x.method === 'deleteMyCommands' && x.payload.scope?.chat_id === 42) && !c.some((x) => JSON.stringify(x.payload).includes('"pult"')));
 await storage.put('uiRefreshAt', 0);
 await bot.setup('https://example.workers.dev', 'sec'); c = take();
-check('setup ещё раз: кнопки не менялись — ничего не присылает', !c.some((x) => /Обновил кнопки/.test(text(x))));
+check('setup ещё раз: кнопки не менялись — ничего не присылает', !c.some((x) => /Кнопки обновлены/.test(text(x))));
 check('setup: вход выполнен один раз', server.logins === 1);
 
 await bot.handleUpdate(msg('/start')); c = take();
@@ -915,6 +916,15 @@ check('Чистый чат: ответ бота запомнен', scr1.length =
 await bot.handleUpdate({ message: { message_id: 902, chat: { id: 42 }, text: '/settings' } }); c = take();
 const del = c.find((x) => x.method === 'deleteMessages');
 check('Чистый чат: прошлый ответ и моя команда удалены', del && del.payload.message_ids.includes(scr1[0]) && del.payload.message_ids.includes(902));
+// /start: приветствие с нижними кнопками чистый чат не трогает (иначе кнопки пропадают)
+await bot.handleUpdate({ message: { message_id: 903, chat: { id: 42 }, text: '/start' } }); c = take();
+const welcomeId = c.some((x) => x.method === 'sendMessage' && x.payload.reply_markup?.keyboard) && await storage.get('kbMsg');
+const scrNow = await storage.get('screens');
+await bot.handleUpdate({ message: { message_id: 904, chat: { id: 42 }, text: '/help' } }); c = take();
+const del2 = c.find((x) => x.method === 'deleteMessages');
+check('Чистый чат: сообщение с нижними кнопками остаётся', welcomeId && !scrNow.includes(welcomeId) && (await storage.get('kbMsg')) === welcomeId && !(del2?.payload.message_ids || []).includes(welcomeId));
+await bot.handleUpdate({ message: { message_id: 905, chat: { id: 42 }, text: '/start' } }); c = take();
+check('Повторный /start: старое приветствие с кнопками убрано, новое осталось', c.some((x) => x.method === 'deleteMessages' && x.payload.message_ids.includes(welcomeId)) && (await storage.get('kbMsg')) !== welcomeId);
 await storage.put('settings', { ...(await bot.settings()), cleanChat: false });
 
 // бот «без сайта»

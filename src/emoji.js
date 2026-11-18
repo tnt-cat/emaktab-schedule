@@ -27,6 +27,7 @@ export const UI = {
   i1: '1️⃣', i2: '2️⃣', i3: '3️⃣', i4: '4️⃣', i5: '5️⃣', hobby: '🎯',
   back: '◀️', next: '▶️', paint: '🎨', edit: '✏️', num: '🔢', star: '⭐', box: '⬜',
   house: '🏠', globe: '🌐', trophy: '🏆', okc: '✔️', plus: '➕', minus: '➖', eyeoff: '🙈', trash: '🗑', clip: '📎', doc: '📄', clock: '🕓', calclock: '🗓', alert: '❗', question: '❓', clap: '👏', confused: '😕', books: '📚', package: '📦', today: '📆', wave: '👋',
+  shield: '🛡', users: '👥', door: '🚪', save: '💾', scroll: '📜', beach: '🏖', timer: '⏱', tag: '🏷', lock: '🔒', unlock: '🔓', noentry: '⛔', notebook: '📒', key: '🔑', broom: '🧹', siren: '🚨',
 };
 export const UI_KEYS = Object.keys(UI);
 
@@ -95,6 +96,9 @@ const REPLACE = [
   ['📋', 'list'], ['🔄', 'update'], ['🎉', 'party'], ['🏥', 'sick'], ['🔮', 'trend'],
   ['🟢', 'd1'], ['🟡', 'd2'], ['🔴', 'd3'],
   ['1️⃣', 'i1'], ['2️⃣', 'i2'], ['3️⃣', 'i3'], ['4️⃣', 'i4'], ['5️⃣', 'i5'], ['🎯', 'hobby'],
+  ['🛡️', 'shield'], ['🛡', 'shield'], ['👥', 'users'], ['🚪', 'door'], ['💾', 'save'], ['📜', 'scroll'], ['🏖️', 'beach'], ['🏖', 'beach'],
+  ['⏱️', 'timer'], ['⏱', 'timer'], ['🏷️', 'tag'], ['🏷', 'tag'], ['🔒', 'lock'], ['🔐', 'lock'], ['🔓', 'unlock'], ['⛔', 'noentry'],
+  ['📒', 'notebook'], ['🔑', 'key'], ['🧹', 'broom'], ['🚨', 'siren'],
 ];
 
 function swap(text) {

@@ -6,6 +6,7 @@ export class Telegram {
     this.base = `${api}/bot${token}`;
     this.fetch = fetchImpl || ((...a) => fetch(...a));
     this.rec = null; // { chat, ids } — запоминаем ответы бота, чтобы потом убрать их из чата
+    this.onKeyboard = null; // (chat, id) — пришло новое сообщение с нижними кнопками
     this.prepare = null; // перед отправкой: подгрузить свежие иконки (сводка по будильнику, крон, пульт…)
   }
 
@@ -35,7 +36,11 @@ export class Telegram {
     });
     const data = await res.json().catch(() => ({ ok: false, description: `HTTP ${res.status}` }));
     if (!data.ok) console.log(`telegram ${method}: ${data.description}`);
-    if (data.ok && this.rec && (method === 'sendMessage' || method === 'sendRichMessage') && String(payload.chat_id) === this.rec.chat && data.result?.message_id) {
+    const sent = data.ok && (method === 'sendMessage' || method === 'sendRichMessage') && data.result?.message_id;
+    // сообщение с нижними кнопками не удаляем «чистым чатом»: удалишь его — пропадут и кнопки
+    if (sent && payload.reply_markup?.keyboard) {
+      if (this.onKeyboard) await this.onKeyboard(String(payload.chat_id), data.result.message_id);
+    } else if (sent && this.rec && String(payload.chat_id) === this.rec.chat) {
       this.rec.ids.push(data.result.message_id);
     }
     return data;
