@@ -3,7 +3,7 @@ import { humanDate, shortHuman, weekday, addDays, ddmm, MONTHS_GEN, WD_SHORT } f
 
 const WD_SHORT_LOWER = WD_SHORT.map((w) => w.toLowerCase());
 
-import { marksRow, ic, tablesOk } from './emoji.js';
+import { marksRow, ic, tablesOk, chip5 } from './emoji.js';
 
 const SHORT_NAMES = { 'Информатика и ИКТ': 'Информатика' };
 export const subjName = (n) => SHORT_NAMES[n] || n;
@@ -103,12 +103,17 @@ export function profileHtml(ctx, q, { periodName, today, lastCheck } = {}) {
   let h = `<h2>${ic('site')} ${esc(ctx.name)}</h2><p>${esc(ctx.className)} · ${esc(ctx.school)} · ${ctx.studyYear}/${ctx.studyYear + 1}</p>`;
   if (!q) return h + '<p><i>Данные четверти пока недоступны</i></p>';
 
-  const score = (s) => s.siteScore ?? (s.score || null);
-  const simple = q.subjects.flatMap((s) => s.marks.filter((m) => !m.test).map((m) => m.v));
+  const five = !!q.five; // начальная школа: оценки 1–5, без баллов
+  const fa = (v) => (v == null ? null : String(Math.round(v * 100) / 100).replace('.', ','));
+  const score = (s) => (five ? fa(s.avg) : s.siteScore ?? (s.score || null));
+  const simple = five ? q.subjects.flatMap((s) => s.marks.flatMap((m) => m.parts))
+    : q.subjects.flatMap((s) => s.marks.filter((m) => !m.test).map((m) => m.v));
   const avg = simple.length ? (simple.reduce((a, b) => a + b, 0) / simple.length).toFixed(2) : '—';
   const withTests = q.subjects.filter((s) => s.testSum > 0 && score(s));
-  const scored = (withTests.length ? withTests : q.subjects.filter((s) => score(s))).sort((a, b) => score(b) - score(a));
-  const rows = [['Средний балл', simple.length ? `${avg} <i>(${simple.length} ${plural(simple.length, 'оценка', 'оценки', 'оценок')})</i>` : 'оценок пока нет']];
+  const val = (s) => (five ? s.avg : score(s));
+  const scored = (five ? q.subjects.filter((s) => s.avg != null) : withTests.length ? withTests : q.subjects.filter((s) => score(s)))
+    .sort((a, b) => val(b) - val(a));
+  const rows = [['Средний балл', simple.length ? `${five ? avg.replace('.', ',') : avg} <i>(${simple.length} ${plural(simple.length, 'оценка', 'оценки', 'оценок')})</i>` : 'оценок пока нет']];
   if (scored.length) {
     rows.push(['Лучший предмет', `${esc(subjName(scored[0].name))} — ${score(scored[0])}`]);
     rows.push(['Слабее всего', `${esc(subjName(scored.at(-1).name))} — ${score(scored.at(-1))}`]);
@@ -130,7 +135,7 @@ export function profileHtml(ctx, q, { periodName, today, lastCheck } = {}) {
   h += `<h3>${ic('sick')} Пропуски</h3><table bordered>${abs.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
 
   const name = (s) => esc(subjName(s.name)) + (s.half ? '*' : '');
-  const few = q.subjects.filter((s) => s.simpleCount > 0 && s.simpleCount < 4);
+  const few = five ? [] : q.subjects.filter((s) => s.simpleCount > 0 && s.simpleCount < 4);
   if (few.length) {
     h += `<details><summary>${ic('warn')} Мало оценок (${few.length})</summary>`
       + '<p>Нужно минимум 4 оценки для четвертной, иначе баллы не выйдут.</p>'
@@ -139,13 +144,14 @@ export function profileHtml(ctx, q, { periodName, today, lastCheck } = {}) {
   // Таблицей, если в /emojitest выбран рабочий способ; иначе списком (у Telegram баг со значками в таблицах).
   if (tablesOk()) {
     const trs = q.subjects.map((s) => `<tr><td><b>${name(s)}</b></td><td>${score(s) || '—'}</td><td>${marksRow(s) || '—'}</td></tr>`).join('');
-    h += `<details><summary>${ic('list')} Оценки и баллы</summary><table bordered><tr><th>Предмет</th><th>Б.</th><th>Оценки</th></tr>${trs}</table>`;
+    h += `<details><summary>${ic('list')} ${five ? 'Оценки' : 'Оценки и баллы'}</summary><table bordered><tr><th>Предмет</th><th>${five ? 'Ср.' : 'Б.'}</th><th>Оценки</th></tr>${trs}</table>`;
   } else {
     const list = q.subjects.map((s) => {
       const sc = score(s);
-      return `<li><b>${name(s)}</b>${sc ? ` · <b>${sc}</b> б.` : ''} — ${marksRow(s) || '<i>нет оценок</i>'}</li>`;
+      const fin = five && s.finalMark ? ` · за четверть ${chip5(s.finalMark)}` : '';
+      return `<li><b>${name(s)}</b>${sc ? ` · <b>${sc}</b>${five ? '' : ' б.'}` : ''}${fin} — ${marksRow(s) || '<i>нет оценок</i>'}</li>`;
     }).join('');
-    h += `<details><summary>${ic('list')} Оценки и баллы</summary><ul>${list}</ul>`;
+    h += `<details><summary>${ic('list')} ${five ? 'Оценки' : 'Оценки и баллы'}</summary><ul>${list}</ul>`;
   }
   if (q.subjects.some((s) => s.half)) h += '<p><i>* оценивается за полугодие, а не за четверть</i></p>';
   h += '</details>';

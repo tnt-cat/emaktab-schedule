@@ -936,5 +936,25 @@ await ns.handleUpdate({ message: { chat: { id: 77 }, text: '📖 Домашка'
 const nsAdd = await ns.addHwStart();
 check('Без сайта: можно записать своё задание', JSON.stringify(nsAdd.markup).includes('hfree'));
 
+// начальная школа: оценки 1–5 с плюсами/минусами и двойные — средняя как на сайте
+{
+  const { compactQuarter, isPrimary } = await import('../src/emaktab.js');
+  const { profileHtml } = await import('../src/render.js');
+  const w = (vals) => vals.map((v, i) => ({ name: 'Ответ', date: 1757980800 + i * 86400, marks: [{ id: `${v}-${i}-${Math.random()}`, value: v }] }));
+  const q = compactQuarter({ subjects: [
+    { id: 1, name: 'Воспитание', works: w(['5-', '4/5+']) },
+    { id: 2, name: 'Читательская грамота', works: w(['5', '5', '5', '4', '5', '5/5+', '5', '4-/5', '5', '4', '4', '5', '5/5+', '5', '5']), finalWorks: [{ marks: [{ value: '5' }] }] },
+    { id: 3, name: 'Рус.яз', works: w(['5', '5', '5-', '5-', '5/4', '5', '5', '5-', '4']) },
+    { id: 4, name: 'Музыка', works: w(['5', '5']), finalWorks: [{ marks: [{ value: 'ОСВ' }] }] },
+  ] }, { five: isPrimary('3-А') });
+  const av = (i) => Math.round(q.subjects[i].avg * 100) / 100;
+  check('Начальная школа: «3-А» — пятибалльная, «10-А» — нет', isPrimary('3-А') && isPrimary('1 «Б»') && !isPrimary('10-А'));
+  check('Начальная школа: «5-» и «4/5+» не теряются, средняя 4,67 как на сайте', q.subjects[0].marks.length === 2 && av(0) === 4.67);
+  check('Начальная школа: читательская грамота 4,78, рус.яз 4,8 — как на сайте', av(1) === 4.78 && av(2) === 4.8);
+  check('Начальная школа: без баллов и без правила 4 оценок', q.subjects.every((x) => x.score === null) && q.subjects[3].finalMark === 'ОСВ');
+  const ph = profileHtml({ name: 'Сестра', className: '3-А', school: 'Школа', studyYear: 2026 }, q, { today: '2026-11-18' });
+  check('Начальная школа: профиль без «баллов» и «мало оценок», средняя через запятую', !/балл\b|б\.|Мало оценок/.test(ph.replace('Средний балл', '')) && /4,67/.test(ph) && /5-/.test(ph) && /4\/5\+/.test(ph));
+}
+
 console.log(fails ? `\n❌ Ошибок: ${fails}` : '\n✅ Все проверки прошли');
 process.exit(fails ? 1 : 0);

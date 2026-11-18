@@ -8,6 +8,18 @@ export function emojiLabels() {
   return out;
 }
 
+// Начальная школа: 1–5 с плюсом/минусом, «ОСВ» и двойные «4/5+» (порядок как в tools/make_emoji.py)
+const M5 = [1, 2, 3, 4, 5].flatMap((n) => [`${n}`, `${n}+`, `${n}-`]);
+const M5D = [2, 3, 4, 5].flatMap((n) => [`${n}`, `${n}+`, `${n}-`]);
+export function emojiLabels5() {
+  return [...M5, 'ОСВ', ...M5D.flatMap((a) => M5D.map((b) => `${a}/${b}`))];
+}
+const square5 = (label) => {
+  if (!/^\d/.test(label)) return '⬜';
+  const low = Math.min(...label.split('/').map((x) => parseInt(x, 10)));
+  return low >= 4 ? '🟩' : low === 3 ? '🟧' : '🟥';
+};
+
 function square(label) {
   if (label === 'Б' || label === 'П') return '⬜';
   if (label.includes('/')) {
@@ -32,13 +44,14 @@ export const UI = {
 export const UI_KEYS = Object.keys(UI);
 
 let MAP = null;      // оценки → id
+let MAP5 = null;     // оценки начальной школы → id
 let UIMAP = null;    // иконки → id
 // Режим своих эмодзи в таблицах (у Telegram баг: строки с ними растягиваются в высоту).
 // 0 — в таблицах обычные эмодзи; 1–4 — способы обойти баг (выбираются через /emojitest).
 let TABLE_MODE = 0;
 let TABLE_OK = false;
-export function setEmojiMap(m, ui = null, tableMode = 0) {
-  MAP = m; UIMAP = ui; TABLE_MODE = Number(tableMode) || 0; TABLE_OK = TABLE_MODE > 0;
+export function setEmojiMap(m, ui = null, tableMode = 0, m5 = null) {
+  MAP = m; UIMAP = ui; MAP5 = m5; TABLE_MODE = Number(tableMode) || 0; TABLE_OK = TABLE_MODE > 0;
 }
 
 // Обходы бага для таблиц
@@ -65,8 +78,16 @@ export function ic(key, { table = false } = {}) {
   return tag(id, UI[key]);
 }
 
+// Оценка начальной школы («5-», «4/5+», «ОСВ») → значок или текст
+export function chip5(label) {
+  const id = MAP5?.[label];
+  return id ? tag(id, square5(label)) : esc5(label);
+}
+const esc5 = (t) => String(t).replace(/[<>&]/g, '');
+
 // Оценка из compactQuarter → значок (или текст, если значков нет).
 export function markHtml(m) {
+  if (m.five) return chip5(m.label);
   if (m.test) {
     const t = `${m.v}/${m.max ?? '?'}`;
     return Number.isInteger(m.v) && MAXES.includes(m.max) && m.v >= 0 && m.v <= m.max ? chip(t, t) : t;
@@ -80,7 +101,8 @@ export function marksRow(s) {
     ...s.marks.map((m) => ({ date: m.date || '', html: markHtml(m) })),
     ...(s.absences || []).map((a) => ({ date: a.date || '', html: ['Б', 'П'].includes(a.v) ? chip(a.v) : a.v })),
   ].sort((a, b) => a.date.localeCompare(b.date));
-  return items.map((x) => x.html).join(MAP ? '' : ' ');
+  // значки идут вплотную, обычный текст — через пробел
+  return items.reduce((out, x, i) => out + (i && !(x.html.startsWith('<tg-emoji') && items[i - 1].html.startsWith('<tg-emoji')) ? ' ' : '') + x.html, '');
 }
 
 export function tableSafeChip(label) {

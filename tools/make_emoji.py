@@ -72,6 +72,47 @@ def draw(label):
     return buf.getvalue()
 
 
+# ---- начальная школа (1–4 класс): 1–5 с плюсом/минусом, «ОСВ» и двойные «4/5+» ----
+M5 = [f"{n}{m}" for n in range(1, 6) for m in ("", "+", "-")]
+M5D = [f"{n}{m}" for n in range(2, 6) for m in ("", "+", "-")]
+
+
+def labels5():
+    """Порядок важен: тот же, что emojiLabels5() в src/emoji.js."""
+    return M5 + ["ОСВ"] + [f"{a}/{b}" for a in M5D for b in M5D]
+
+
+def color5(label):
+    if not label[0].isdigit():
+        return GRAY
+    low = min(int(x[0]) for x in label.split("/"))
+    return GREEN if low >= 4 else ORANGE if low == 3 else RED
+
+
+def draw5(label):
+    """Как на сайте: 4 и 5 — зелёные, 3 — оранжевая, 2 и 1 — красные; надпись подгоняется по ширине."""
+    k = 4
+    im = Image.new("RGBA", (100 * k, 100 * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle((3 * k, 3 * k, 97 * k, 97 * k), radius=15 * k, fill=color5(label), outline=NAVY, width=6 * k)
+    text = label.replace("-", "−")
+    size = 60 if len(text) == 1 else 50
+    while True:
+        f = ImageFont.truetype(FONT, size * k)
+        b = d.textbbox((0, 0), text, font=f)
+        if b[2] - b[0] <= 82 * k or size <= 16:
+            break
+        size -= 2
+    d.text((50 * k - (b[2] - b[0]) / 2 - b[0], 50 * k - (b[3] - b[1]) / 2 - b[1]), text, font=f, fill="white")
+    buf = io.BytesIO()
+    im.resize((100, 100), Image.LANCZOS).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def fallback5(label):
+    return {GREEN: "🟩", ORANGE: "🟧", RED: "🟥", GRAY: "⬜"}[color5(label)]
+
+
 def fallback(label):
     return {GREEN: "🟩", ORANGE: "🟧", RED: "🟥", GRAY: "⬜"}[color(label)]
 
@@ -182,6 +223,8 @@ def main(which):
     # all — создать недостающее; grades / ui — создать или обновить картинки этого набора
     if which in ("all", "grades"):
         upload("grades", bot, "Оценки eMaktab", [(l, draw(l), fallback(l)) for l in labels()], which == "grades")
+    if which in ("all", "marks5"):
+        upload("marks5", bot, "Оценки начальной школы", [(l, draw5(l), fallback5(l)) for l in labels5()], which == "marks5")
     from ui_outline import draw_outline  # запасной стиль, если своей картинки нет
 
     def ui_png(k):

@@ -1,6 +1,6 @@
 // Этап 3: проекты (большие задачи), допы, напоминания, ежедневная сводка и отчёт за день.
 import { esc, subjName, DIFF, IMP } from './render.js';
-import { emojiLabels, setEmojiMap, UI_KEYS, ic, chip, tableFix } from './emoji.js';
+import { emojiLabels, emojiLabels5, setEmojiMap, UI_KEYS, ic, chip, tableFix } from './emoji.js';
 import {
   todayISO, addDays, weekday, mondayOf, parseDateQuery, shortHuman, humanDate, ddmm, WEEKDAYS, WD_SHORT,
 } from './time.js';
@@ -85,23 +85,24 @@ export const taskMethods = {
         }
         return null;
       };
-      let map = null, ui = null;
+      let map = null, ui = null, map5 = null;
       try {
         let bot = await this.s.get('botName');
         if (!bot) { bot = (await this.tg.call('getMe')).result?.username; if (bot) await this.s.put('botName', bot); }
         if (bot) {
           map = await load('grades', bot, emojiLabels());
           ui = await load('ui', bot, UI_KEYS);
+          map5 = await load('marks5', bot, emojiLabels5());
         }
       } catch (e) {
         console.log('emoji error', e);
       }
-      cached = { at: Date.now(), map, ui };
+      cached = { at: Date.now(), map, ui, map5 };
       await this.s.put('emojiMap', cached);
     }
     // переключатель отключает только значки оценок; иконки интерфейса остаются всегда
     const mode = st.emojiTables === true ? 1 : Number(st.emojiTables) || 0;
-    setEmojiMap(st.emoji === false ? null : cached.map, cached.ui, mode);
+    setEmojiMap(st.emoji === false ? null : cached.map, cached.ui, mode, st.emoji === false ? null : cached.map5 || null);
   },
 
   // Проверка: рисует ли Telegram свои эмодзи внутри таблиц.

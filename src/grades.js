@@ -1,5 +1,5 @@
 // Этап 4: оценки — уведомления о новых, экран предмета, четверти, итог за год, прогноз.
-import { markHtml, chip } from './emoji.js';
+import { markHtml, chip, chip5 } from './emoji.js';
 import { esc, subjName } from './render.js';
 import { todayISO, addDays, ddmm, MONTHS_GEN } from './time.js';
 
@@ -12,7 +12,12 @@ const GRADES = [[86, 5], [71, 4], [56, 3], [0, 2]];
 const toMark5 = (score) => GRADES.find(([min]) => score >= min)[1];
 
 const fmtMark = markHtml;
-const score = (s) => s.siteScore ?? (s.score || null);
+const score = (s) => (s.five ? null : s.siteScore ?? (s.score || null));
+// начальная школа: вместо баллов — средняя оценка, как на сайте («4,83»)
+const avg5 = (s) => (s.avg == null ? null : Math.round(s.avg * 100) / 100);
+const fmtAvg = (v) => (v == null ? '—' : String(v).replace('.', ','));
+const finalChip = (s) => (s.finalMark ? chip5(String(s.finalMark)) : '');
+const PARSER = 2; // версия разбора оценок: сменилась — старые оценки не считаем новыми
 
 function mergeHalf(cur, prev) {
   for (const s of cur.subjects) {
@@ -36,7 +41,7 @@ export const gradeMethods = {
     const periods = ctx.periods || [];
     const period = periods.find((p) => p.number === number);
     if (!period) return null;
-    const key = `q:${period.id}`;
+    const key = `q${PARSER}:${period.id}`;
     const cached = await this.s.get(key);
     const fresh = period.isDefault ? 2 * HOUR : 24 * HOUR;
     if (!force && cached && Date.now() - cached.at < fresh) return cached.q;
@@ -66,7 +71,10 @@ export const gradeMethods = {
     const q = await this.quarterByNumber(number, { force: true });
     if (!q) return 0;
     const seen = new Set((await this.s.get('seenMarks')) || []);
-    const first = seen.size === 0;
+    // разбор оценок поменялся (например, «5-» и «4/5+» раньше пропускались) — не шлём их как новые
+    const reparse = (await this.s.get('marksParser')) !== PARSER;
+    if (reparse) await this.s.put('marksParser', PARSER);
+    const first = seen.size === 0 || reparse;
     const fresh = [];
     for (const s of q.subjects) {
       for (const m of s.marks) {
@@ -78,7 +86,7 @@ export const gradeMethods = {
     const prevScores = (await this.s.get('lastScores')) || {};
     const saveSeen = async () => {
       await this.s.put('seenMarks', [...seen]);
-      await this.s.put('lastScores', Object.fromEntries(q.subjects.map((x) => [x.id, score(x)])));
+      await this.s.put('lastScores', Object.fromEntries(q.subjects.map((x) => [x.id, x.five ? avg5(x) : score(x)])));
     };
     if (first || !fresh.length || !notify) { await saveSeen(); return first ? 0 : fresh.length; }
 
@@ -101,6 +109,14 @@ export const gradeMethods = {
     };
     // каждая оценка — отдельным блоком: заголовок (значок + предмет) и строка с деталями
     const blocks = fresh.map(({ s, m }) => {
+      if (s.five) {
+        const a = avg5(s);
+        const was = prevScores[s.id];
+        const diff = a != null && was != null && a !== was ? ` (было ${fmtAvg(was)})` : '';
+        const details = [`🕓 ${fmtWhen(m)}`, esc(m.work)];
+        if (a != null) details.push(`средняя: <b>${fmtAvg(a)}</b>${diff}`);
+        return `<h3>${fmtMark(m)} ${esc(subjName(s.name))}</h3><p>${details.join(' · ')}</p>`;
+      }
       const sc = score(s);
       const was = prevScores[s.id];
       const diff = sc != null && was != null && sc !== was ? ` (${sc > was ? '+' : ''}${sc - was})` : '';
@@ -129,11 +145,11 @@ export const gradeMethods = {
     const subj = [...q.subjects].sort((a, b) => subjName(a.name).localeCompare(subjName(b.name), 'ru'));
     const rows = [];
     for (let i = 0; i < subj.length; i += 2) {
-      rows.push(subj.slice(i, i + 2).map((s) => btn(`${subjName(s.name)}${s.half ? '*' : ''} · ${score(s) ?? '—'}`, `gs:${s.id}:${n}`)));
+      rows.push(subj.slice(i, i + 2).map((s) => btn(`${subjName(s.name)}${s.half ? '*' : ''} · ${s.five ? fmtAvg(avg5(s)) : score(s) ?? '—'}`, `gs:${s.id}:${n}`)));
     }
     rows.push(this.quarterTabs('gl:', n, current));
     rows.push([btn('📅 Итог за год', 'gy')]);
-    return { html: `<h2>📝 Оценки · ${n + 1} четверть</h2><p>Выбери предмет. Число — баллы.</p>`, markup: kb(rows) };
+    return { html: `<h2>📝 Оценки · ${n + 1} четверть</h2><p>Выбери предмет. Число — ${q.five ? 'средняя оценка' : 'баллы'}.</p>`, markup: kb(rows) };
   },
 
   async subjectScreen(subjId, number) {
@@ -147,6 +163,21 @@ export const gradeMethods = {
       const list = [...s.marks].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
       h += '<ul>' + list.map((m) => `<li>${fmtMark(m)} ${esc(m.work)} · ${m.date ? ddmm(m.date) : '—'}</li>`).join('') + '</ul>';
     } else h += '<p>Оценок пока нет.</p>';
+
+    if (s.five) {
+      const rows5 = [['Средняя', s.avg != null ? `${fmtAvg(avg5(s))} (${s.simpleCount} оц.)` : '—']];
+      if (s.finalMark) rows5.push([`За ${n + 1} четверть`, finalChip(s)]);
+      h += `<table bordered>${rows5.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
+      if (s.marks.some((m) => m.parts.length > 1 || /[+-]/.test(m.label))) {
+        h += '<p><i>Плюс и минус на среднюю не влияют, «4/5» — это две оценки: 4 и 5 (так считает сайт).</i></p>';
+      }
+      if (s.absences?.length) {
+        const names = { Б: 'по болезни', П: 'по причине' };
+        h += `<details><summary>🏥 Пропуски (${s.absences.length})</summary><ul>`
+          + s.absences.map((x) => `<li>${chip(x.v)} ${names[x.v] || esc(x.v)} · ${x.date ? ddmm(x.date) : ''}</li>`).join('') + '</ul></details>';
+      }
+      return { html: h, markup: kb([this.quarterTabs(`gs:${subjId}:`, n, current), [btn('◀ Предметы', `gl:${n}`)]]) };
+    }
 
     const sc = score(s);
     const rows = [
@@ -189,6 +220,7 @@ export const gradeMethods = {
       const cells = qs.map((q) => {
         const s = q?.subjects.find((x) => x.id === id);
         if (!s) return '<td>—</td>';
+        if (s.five) return `<td>${s.finalMark ? finalChip(s) : fmtAvg(avg5(s))}</td>`;
         const sc = score(s);
         const fm = s.finalMark ? ` <b>(${s.finalMark})</b>` : '';
         return `<td>${sc ?? '—'}${fm}</td>`;
@@ -198,7 +230,8 @@ export const gradeMethods = {
     const ctx = await this.s.get('ctx');
     const h = `<h2>📅 Итог ${ctx ? `${ctx.studyYear}/${ctx.studyYear + 1}` : 'за год'}</h2>`
       + `<table bordered striped><tr><th>Предмет</th>${head}</tr>${rows}</table>`
-      + '<p><i>Число — баллы за четверть, в скобках — выставленная оценка.</i></p>';
+      + (qs.some((q) => q?.five) ? '<p><i>Оценка за четверть, а пока её нет — средняя.</i></p>'
+        : '<p><i>Число — баллы за четверть, в скобках — выставленная оценка.</i></p>');
     return { html: h, markup: kb([[btn('◀ Оценки', 'gl:')]]) };
   },
 

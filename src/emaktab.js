@@ -287,7 +287,18 @@ export function compactDiary(json) {
 }
 
 // Ответ /api/v2/marks/school/.../person/... → данные четверти для профиля и оценок.
-export function compactQuarter(json) {
+// Начальная школа (1–4 класс): пятибалльные оценки с плюсами и минусами и двойные «4/5+».
+// Как считает сайт (сверено по дневнику): плюс и минус на среднюю не влияют, двойная оценка — это две оценки.
+export const isPrimary = (className) => { const g = parseInt(String(className || ''), 10); return g >= 1 && g <= 4; };
+export function parseMark5(raw) {
+  const label = String(raw ?? '').replace(/\s+/g, '').replace(/[−–]/g, '-');
+  const parts = label.split('/').map((p) => p.match(/^([1-5])([+-]?)$/));
+  if (!label || parts.some((p) => !p)) return null;
+  return { label, parts: parts.map((p) => Number(p[1])) };
+}
+
+export function compactQuarter(json, { five = false } = {}) {
+  if (five) return compactQuarter5(json);
   const subjects = (json.subjects || []).map((s) => {
     const marks = [];
     for (const w of s.works || []) {
@@ -328,6 +339,43 @@ export function compactQuarter(json) {
     };
   });
   return {
+    periodId: String(json.periodId || ''),
+    start: json.dateStart ? isoFromUnix(+json.dateStart) : null,
+    finish: json.dateFinish ? isoFromUnix(+json.dateFinish) : null,
+    subjects,
+  };
+}
+
+function compactQuarter5(json) {
+  const subjects = (json.subjects || []).map((s) => {
+    const marks = [];
+    for (const w of s.works || []) {
+      for (const mk of w.marks || []) {
+        const p = parseMark5(mk.value ?? mk.score);
+        if (!p) continue;
+        marks.push({
+          id: String(mk.id || ''), v: p.parts.reduce((a, b) => a + b, 0) / p.parts.length, parts: p.parts, label: p.label,
+          five: true, test: false, max: 5, work: w.name || '', date: w.date ? isoFromUnix(+w.date) : null,
+        });
+      }
+    }
+    const all = marks.flatMap((m) => m.parts);
+    const avg = all.length ? all.reduce((a, b) => a + b, 0) / all.length : null;
+    const log = s.lessonLogEntries || [];
+    const fin = s.finalWorks?.[0]?.marks?.[0]?.value ?? s.recommendedMarks?.finalRecommendedMark ?? null;
+    return {
+      id: String(s.id), name: s.name, half: false, five: true,
+      mark5: null, finalMark: fin == null || fin === '' ? null : String(fin),
+      absences: log.map((e) => ({ v: e.value, date: e.date ? isoFromUnix(+e.date) : null })),
+      siteScore: null, marks, simpleCount: all.length, avg, testSum: 0, score: null,
+      ill: log.filter((e) => e.value === 'Б').length,
+      reason: log.filter((e) => e.value === 'П').length,
+      other: log.filter((e) => e.value !== 'Б' && e.value !== 'П').length,
+      late: s.countBeingLate || 0,
+    };
+  });
+  return {
+    five: true,
     periodId: String(json.periodId || ''),
     start: json.dateStart ? isoFromUnix(+json.dateStart) : null,
     finish: json.dateFinish ? isoFromUnix(+json.dateFinish) : null,

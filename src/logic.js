@@ -1,5 +1,5 @@
 // Логика бота: команды, кнопки, расписание, домашка, профиль, проверка изменений.
-import { Emaktab, NeedLogin, compactDiary, compactQuarter } from './emaktab.js';
+import { Emaktab, NeedLogin, compactDiary, compactQuarter, isPrimary } from './emaktab.js';
 import { Telegram } from './telegram.js';
 import { decorateMarkup } from './emoji.js';
 import { taskMethods } from './tasks.js';
@@ -279,7 +279,7 @@ export class BotLogic {
       `/api/v2/marks/school/${ctx.schoolId}/person/${ctx.personId}`,
       { groupId: ctx.groupId, periodId },
     ));
-    return compactQuarter(json);
+    return compactQuarter(json, { five: isPrimary(ctx.className) });
   }
 
   // Сырые ответы сайта (оценки за все четверти и дневник за 2 недели) — чтобы разобраться с форматом
