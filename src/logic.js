@@ -1100,7 +1100,7 @@ export class BotLogic {
     } catch (e) {
       digest = String(e.message || e);
     }
-    return { webhook: hook.ok, commands: cmds.ok, firstCheck: first, digest };
+    return { webhook: hook.ok, ...(hook.ok ? {} : { webhookError: hook.description || hook.error || 'нет ответа' }), commands: cmds.ok, firstCheck: first, digest };
   }
 }
 
