@@ -17,6 +17,7 @@ import time
 import urllib.parse
 import urllib.request
 from collections import Counter
+from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
@@ -117,6 +118,7 @@ def render(pdf):
     return sorted(glob.glob(f"{WORK}/p/p-*.jpg"), key=lambda p: int(re.search(r"-(\d+)\.jpg$", p).group(1)))
 
 
+@lru_cache(maxsize=None)  # распознанная страница нужна и для разбора, и для поиска — второй раз не распознаём
 def ocr(img):
     r = subprocess.run(["tesseract", img, "stdout", "-l", os.environ.get("OCR_LANGS", "rus+uzb+eng"), "--psm", "3", "tsv"],
                        capture_output=True, text=True)
@@ -592,28 +594,100 @@ def upload(pages):
 
 
 # ---------- поиск по словам ----------
-def build_search(lines):
+# Текст для поиска собираем в порядке чтения: блоками (колонки, врезки «Обдумайте» — отдельно),
+# а не строками сверху вниз по всей странице. Страницы с испорченным текстовым слоем
+# (буквы вида «Æ», «Ð» — шрифт без нормальной кодировки) распознаём заново.
+SOFT = "-\u2010\u2011\u00ad"
+BAD_CHARS = re.compile(r"[\u00c0-\u024f\ufffd\ue000-\uf8ff]")
+
+
+def join_lines(lines):
+    """Строки блока → текст: перенос «клет-»+«ка» склеиваем; без дефиса — оставляем как есть.
+    Возвращает (текст, склейки-кандидаты для указателя: «Зира»+«булакский» → «зирабулакский»)."""
+    out, glued = "", []
+    for ln in lines:
+        ln = ln.strip()
+        if not ln:
+            continue
+        if not out:
+            out = ln
+        elif out[-1] in SOFT and len(out) > 1 and out[-2].isalpha() and ln[0].isalpha():
+            out = out[:-1] + ln
+        else:
+            last = re.search(r"(\w+)$", out)
+            first = re.match(r"(\w+)", ln)
+            if last and first and ln[0].islower() and last.group(1)[-1].isalpha():
+                glued.append(last.group(1) + first.group(1))
+            out = out + " " + ln
+    return out, glued
+
+
+def layer_blocks(pdf):
+    """Текстовый слой по блокам в порядке чтения pdftotext: {страница: [[строки блока], …]}."""
+    out_html = os.path.join(WORK, "text.html")
+    if not os.path.exists(out_html):
+        subprocess.run(["pdftotext", "-bbox-layout", pdf, out_html], capture_output=True)
+    if not os.path.exists(out_html):
+        return {}
+    html = open(out_html, encoding="utf-8", errors="replace").read()
+    unesc = lambda w: w.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&apos;", "'")
+    pages = {}
+    for i, pm in enumerate(re.finditer(r"<page [^>]*>(.*?)</page>", html, re.S), start=1):
+        blocks = []
+        for bm in re.finditer(r"<block [^>]*>(.*?)</block>", pm.group(1), re.S):
+            lines = [" ".join(unesc(w) for w in re.findall(r"<word[^>]*>(.*?)</word>", lm, re.S))
+                     for lm in re.findall(r"<line [^>]*>(.*?)</line>", bm.group(1), re.S)]
+            if any(l.strip() for l in lines):
+                blocks.append(lines)
+        pages[i] = blocks
+    return pages
+
+
+def ocr_blocks(img):
+    """Распознанная страница блоками (абзацами) в порядке чтения tesseract."""
+    groups = {}
+    for w in ocr(img):
+        groups.setdefault((w["block"], w["par"]), {}).setdefault(w["line"], []).append(w)
+    return [[" ".join(x["t"] for x in sorted(ws, key=lambda x: x["x"])) for _, ws in sorted(par.items())] for par in groups.values()]
+
+
+def layer_ok(blocks):
+    text = " ".join(" ".join(b) for b in blocks)
+    letters = sum(ch.isalpha() for ch in text)
+    if letters < 40:
+        return False
+    return len(BAD_CHARS.findall(text)) <= max(2, letters * 0.003)
+
+
+def build_search(pdf, pages):
     """Текст каждой страницы и указатель «слово → страницы» (слова приведены к основе, как в src/stem.js)."""
     from stem import words, stem
-    pages, index = {}, {}
-    for i, ls in lines.items():
-        text = "\n".join(l[4].strip() for l in sorted(ls, key=lambda l: (round(l[1], 2), l[0])) if l[4].strip())
-        text = re.sub(r"(\w)[-‐‑]\n(\w)", r"\1\2", text)  # перенос «клет-\nка»
-        text = re.sub(r"[ \t]+", " ", text.replace("\n", " ")).strip()
+    layer = layer_blocks(pdf)
+    need = [i for i in range(1, len(pages) + 1) if not layer_ok(layer.get(i, []))]
+    log(f"поиск: текстовый слой годится на {len(pages) - len(need)} стр., распознаю {len(need)}")
+    with ThreadPoolExecutor(4) as ex:
+        ocred = dict(zip(need, ex.map(lambda i: ocr_blocks(pages[i - 1]), need)))
+    texts, index = {}, {}
+    for i in range(1, len(pages) + 1):
+        parts, glued = [], []
+        for b in ocred.get(i) or layer.get(i, []):
+            t, g = join_lines(b)
+            parts.append(t)
+            glued += g
+        text = re.sub(r"\s+", " ", "\n".join(parts)).strip()
         if not text:
             continue
-        pages[str(i)] = text[:6000]
-        for w in set(words(text)):
+        texts[str(i)] = text[:6000]
+        for w in set(words(text)) | set(words(" ".join(glued))):
             index.setdefault(stem(w), set()).add(i)
-    return {"pages": pages, "index": {k: sorted(v) for k, v in index.items()}}
+    return {"v": 2, "pages": texts, "index": {k: sorted(v) for k, v in index.items()}}
 
 
 def text_only():
     """Только текст для поиска (книга уже обработана): без загрузки страниц заново."""
     path, _ = download()
     pages = render(path)
-    _, _, lines, _ = analyse(path, pages)
-    search = build_search(lines)
+    search = build_search(path, pages)
     log("слов в указателе:", len(search["index"]))
     report({"id": BOOK_ID, "ok": True, "kind": "text", "search": search})
 
@@ -661,7 +735,7 @@ def main():
             icon_list.append({"fid": fid, "count": cnt, "names": []})
     report({"id": BOOK_ID, "ok": True, "name": name, "size": size, "asset": asset, "pages": ids,
             "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind,
-            "failedPages": failed_pages, "failedTasks": failed_tasks, "search": build_search(lines)})
+            "failedPages": failed_pages, "failedTasks": failed_tasks, "search": build_search(asset_path, pages)})
 
 
 if __name__ == "__main__":

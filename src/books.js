@@ -695,8 +695,8 @@ export const bookMethods = {
       + '\nПоиск по словам: <code>найди клетка</code>';
     const rows = books.map((b) => [btn(`${b.kind === 'collection' ? '📸' : '📚'} ${b.target?.name || b.name}${b.kind === 'collection' ? ` · ${b.name}` : ''}`.slice(0, 40), `bo:${b.id}`)]);
     rows.push([btn(`📖 Страницы при «Начать»: ${st.bookPages === false ? 'выкл' : 'вкл'}`, 'bt')]);
-    const noSearch = books.filter((b) => b.kind !== 'collection' && !b.search).length;
-    if (noSearch) rows.push([btn(`🔎 Включить поиск по словам (${noSearch})`, 'bsi')]);
+    const noSearch = books.filter((b) => b.kind !== 'collection' && (b.search?.v || 0) < 2).length;
+    if (noSearch) rows.push([btn(`🔎 ${books.some((b) => b.search) ? 'Обновить' : 'Включить'} поиск по словам (${noSearch})`, 'bsi')]);
     rows.push([btn('📸 Задачник из фото', 'bcn'), btn(ch ? '📦 Сменить канал' : '📦 Подключить канал', 'bch')]);
     rows.push([btn('◀ Настройки', 'sm:')]);
     return { text, markup: kb(rows) };

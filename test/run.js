@@ -979,6 +979,19 @@ check('Без сайта: можно записать своё задание', 
   check('Поиск: «клетка» находит «клетки», «клеткой», «клеток» — стр. с учётом сдвига', /3 стр\. в 1 книге/.test(sc.text) && /стр\. 3/.test(sc.text) && /<b>клетки<\/b>/.test(sc.text), sc.text);
   sc = await bot.bookSearchScreen('фотосинтез клеток');
   check('Поиск: несколько слов — страницы, где есть все', /1 стр\./.test(sc.text) && /стр\. 7/.test(sc.text));
+  // часть слов — не вываливаем мусор, а говорим, чего нет
+  const pages2 = { 3: 'Договор 1868 года между Бухарой и Россией.', 4: 'Версальский мирный договор подписан в 1919 году.', 6: 'Договор и версальский дворец: о Версальском договоре позже.' };
+  const index2 = {};
+  for (const [p, t] of Object.entries(pages2)) for (const w of new Set(words(t))) (index2[stem(w)] ||= []).push(Number(p));
+  await storage.put('book:bk2', { id: 'bk2', name: 'Всемирная.pdf', pages: Array.from({ length: 8 }, (_, i) => `W${i + 1}`), offset: 0, target: { type: 's', id: '2', name: 'Всемирная' } });
+  await bot.saveBookSearch('bk2', { v: 2, pages: pages2, index: index2 });
+  sc = await bot.bookSearchScreen('Нейский договор');
+  check('Поиск: части слов нет нигде — список не вываливает, говорит какого слова нет и предлагает показать', /не нашёл/.test(sc.text) && /«нейский»/.test(sc.text) && !/1\./.test(sc.text)
+    && kbOf({ payload: { reply_markup: sc.markup } }).some((b) => b.callback_data === 'bsq:0:p'), sc.text);
+  sc = await bot.bookSearchScreen('версальский договор');
+  check('Поиск: фраза целиком — первой', /^[^]*?1\.<\/b> 📗 Всемирная · стр\. 4 · <i>фраза целиком/.test(sc.text) && /стр\. 6/.test(sc.text), sc.text);
+  check('Поиск: старые книги — кнопка обновить поиск', kbOf({ payload: { reply_markup: sc.markup } }).some((b) => b.callback_data === 'bsi' && /Обновить/.test(b.text)));
+  await bot.onBookCallback('bx', 'bk2', '', '', null); take();
   await bot.onSearchCallback('bsp', 'bk1', '5'); c = take();
   check('Поиск: кнопка — присылает страницу', c.some((x) => x.method === 'sendPhoto' && x.payload.photo === 'FID5' && /стр\. 3/.test(x.payload.caption)));
   check('Поиск: «найди …» распознаётся', bot.parseFind('Найди «клетка»') === 'клетка' && bot.parseFind('рус стр 5') === null);

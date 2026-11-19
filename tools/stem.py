@@ -2,7 +2,7 @@
 import re
 
 RU = sorted("иями ями ами иях ого его ому ему ыми ими ией ешь ете ите ться тся ает яет ует ают яют уют ала яла ила ыла ели али или "
-            "ов ев ей ой ий ый ая яя ое ее ую юю ом ем ам ям ах ях ых их ию ия ие ии ью ет ит ут ют ат ят ть ла ло ли "
+            "ов ев ей ой ий ый им ым ою ею ая яя ое ее ую юю ом ем ам ям ах ях ых их ию ия ие ии ью ет ит ут ют ат ят ть ла ло ли "
             "а я о е ы и у ю ь й".split(), key=len, reverse=True)
 LAT = sorted("lardan larni larga larda lari lar ning dagi dan ni ga da ing ed es s".split(), key=len, reverse=True)
 WORD = re.compile(r"[a-zа-яўқғҳ0-9']+")
