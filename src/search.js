@@ -30,13 +30,17 @@ export function nameScore(q, aliases) {
 
 // слово из книги подходит к слову запроса: та же основа, начинается с неё или отличается последней буквой
 // («клеток» ↔ «клетк»: беглая гласная)
-export function stemMatch(w, st) {
-  if (w === st || w.startsWith(st)) return true;
-  if (st.length < 4) return false;
+// Насколько слово из книги подходит к слову запроса: 3 — та же основа, 2 — продолжение основы
+// («герман» → «германск»), 1 — беглая гласная («клетк» ↔ «клеток»), 0 — не подходит
+// («герман» и «гермафродит» — разные слова, хоть и начинаются одинаково).
+export function stemQuality(w, st) {
+  if (w === st) return 3;
+  if (w.startsWith(st) && (st.length >= 4 || w.length - st.length <= 2)) return 2;
   let cp = 0;
   while (cp < w.length && cp < st.length && w[cp] === st[cp]) cp++;
-  return cp >= Math.max(4, Math.min(w.length, st.length) - 1);
+  return cp >= 4 && cp >= Math.min(w.length, st.length) - 1 && Math.abs(w.length - st.length) <= 2 ? 1 : 0;
 }
+export const stemMatch = (w, st) => stemQuality(w, st) > 0;
 
 const ordinal = (n) => `${n}-й`;
 export const SEARCH_V = 2; // версия разбора текста книг: старее — предлагаем перечитать
@@ -165,22 +169,27 @@ export const searchMethods = {
     const books = (await this.books()).filter((b) => b.search && b.kind !== 'collection');
     const all = [];
     for (const b of books) {
-      const score = new Map();
+      const score = new Map(); // страница → сколько слов запроса есть
+      const qual = new Map();  // страница → насколько точно (сумма лучших совпадений по словам)
       for (const st of stems) {
         const chunk = (await this.s.get(`bix:${b.id}:${st[0]}`)) || {};
-        const pages = new Set();
-        for (const [w, ps] of Object.entries(chunk)) if (stemMatch(w, st)) for (const p of ps) pages.add(p);
-        if (pages.size) found.add(st);
-        for (const p of pages) score.set(p, (score.get(p) || 0) + 1);
+        const best = new Map();
+        for (const [w, ps] of Object.entries(chunk)) {
+          const q = stemQuality(w, st);
+          if (q) for (const p of ps) best.set(p, Math.max(best.get(p) || 0, q));
+        }
+        if (best.size) found.add(st);
+        for (const [p, q] of best) { score.set(p, (score.get(p) || 0) + 1); qual.set(p, (qual.get(p) || 0) + q); }
       }
-      for (const [p, sc] of score) all.push({ book: b, page: p, score: sc });
+      for (const [p, sc] of score) all.push({ book: b, page: p, score: sc, q: qual.get(p) });
     }
     const byName = (a, b) => String(a.book.target?.name || a.book.name).localeCompare(String(b.book.target?.name || b.book.name), 'ru') || a.page - b.page;
-    const full = all.filter((h) => h.score === stems.length).sort(byName).slice(0, 200);
+    // сначала точные совпадения (то самое слово), потом формы и родственные
+    const full = all.filter((h) => h.score === stems.length).sort((a, b) => b.q - a.q || byName(a, b)).slice(0, 200);
     // несколько слов: страницы, где они стоят рядом и по порядку (фраза), — первыми
     if (stems.length > 1) {
       for (const h of full) h.phrase = this.findPhrase((await this.s.get(`btx:${h.book.id}:${h.page}`)) || '', stems) >= 0;
-      full.sort((a, b) => (b.phrase ? 1 : 0) - (a.phrase ? 1 : 0));
+      full.sort((a, b) => (b.phrase ? 1 : 0) - (a.phrase ? 1 : 0) || b.q - a.q || byName(a, b));
     }
     const part = all.filter((h) => h.score < stems.length).sort((a, b) => b.score - a.score || byName(a, b)).slice(0, 200);
     return { stems, full, part, missing: words(query).filter((w) => !found.has(stem(w))) };
@@ -219,15 +228,26 @@ export const searchMethods = {
 
   findPhrase(text, stems) { return this.phraseSpan(text, stems) ? 0 : -1; },
 
-  // кусочек текста вокруг найденного (фраза — в приоритете), найденные слова — жирным
+  // Кусочек текста: с начала предложения (или хотя бы с целого слова) до конца предложения; найденное — жирным
   snippet(text, stems) {
     const t = this.tokens(text);
     const marks = t.filter((x) => stems.some((st) => stemMatch(x.s, st)));
-    if (!marks.length) return esc(text.slice(0, 120));
+    if (!marks.length) return esc(this.cutWords(text, 0, 160));
     const ph = stems.length > 1 ? this.phraseSpan(text, stems) : null;
-    const at = ph ? ph[0] : marks[0];
-    const from = Math.max(0, at.a - 70);
-    const to = Math.min(text.length, (ph ? ph[1].b : at.b) + 90);
+    const bestQ = (x) => Math.max(...stems.map((st) => stemQuality(x.s, st)));
+    const at = ph ? ph[0] : marks.reduce((a, x) => (bestQ(x) > bestQ(a) ? x : a), marks[0]);
+    const end0 = ph ? ph[1].b : at.b;
+    // начало: ближайшее начало предложения не дальше 160 знаков назад, иначе — начало слова
+    let from = 0;
+    const back = text.slice(Math.max(0, at.a - 160), at.a + 1); // +1: чтобы видеть заглавную букву самого слова
+    const sb = [...back.matchAll(/[.!?…]\s+(?=[«"(]?[A-ZА-ЯЁЎҚҒҲ0-9])/g)].pop();
+    if (sb) from = Math.max(0, at.a - 160) + sb.index + sb[0].length;
+    else if (at.a > 160) { from = at.a - 100; while (from < at.a && !/\s/.test(text[from - 1])) from++; }
+    // конец: ближайший конец предложения не дальше 220 знаков вперёд, иначе — конец слова
+    let to = text.length;
+    const fwd = text.slice(end0, end0 + 220).match(/[.!?…](?=\s|$)/);
+    if (fwd) to = end0 + fwd.index + 1;
+    else if (end0 + 220 < text.length) { to = end0 + 160; while (to < text.length && !/\s/.test(text[to])) to++; }
     let out = '';
     let pos = from;
     for (const x of marks.filter((x) => x.a >= from && x.b <= to)) {
@@ -235,7 +255,15 @@ export const searchMethods = {
       pos = x.b;
     }
     out += esc(text.slice(pos, to));
-    return `${from > 0 ? '…' : ''}${out.trim()}${to < text.length ? '…' : ''}`;
+    return `${from > 0 && !sb ? '…' : ''}${out.trim()}${to < text.length && !fwd ? '…' : ''}`;
+  },
+
+  // первые ~n знаков, не разрывая слово
+  cutWords(text, from, n) {
+    if (text.length <= from + n) return text.slice(from);
+    let to = from + n;
+    while (to < text.length && !/\s/.test(text[to])) to++;
+    return `${text.slice(from, to)}…`;
   },
 
   async bookSearchScreen(query, offset = 0, partOnly = false) {

@@ -991,6 +991,17 @@ check('Без сайта: можно записать своё задание', 
   sc = await bot.bookSearchScreen('версальский договор');
   check('Поиск: фраза целиком — первой', /^[^]*?1\.<\/b> 📗 Всемирная · стр\. 4 · <i>фраза целиком/.test(sc.text) && /стр\. 6/.test(sc.text), sc.text);
   check('Поиск: старые книги — кнопка обновить поиск', kbOf({ payload: { reply_markup: sc.markup } }).some((b) => b.callback_data === 'bsi' && /Обновить/.test(b.text)));
+  // «германия» — сначала Германия, а не «гермафродиты»; кусочек — целыми предложениями
+  const pages3 = { 1: 'Гермафродитами называются животные, у которых есть оба типа половых клеток.', 2: 'После войны Германия была разделена. В 1949 году появились две страны.', 3: 'Германские племена жили к северу от Рима.' };
+  const index3 = {};
+  for (const [p, t] of Object.entries(pages3)) for (const w of new Set(words(t))) (index3[stem(w)] ||= []).push(Number(p));
+  await bot.saveBookSearch('bk2', { v: 2, pages: pages3, index: index3 });
+  sc = await bot.bookSearchScreen('германия');
+  check('Поиск: «германия» — Германия первой, «гермафродиты» не находятся', /^[^]*?1\.<\/b> 📗 Всемирная · стр\. 2/.test(sc.text) && /стр\. 3/.test(sc.text) && !/Гермафродит/.test(sc.text), sc.text);
+  check('Поиск: кусочек — целое предложение, без обрывков', /\nПосле войны <b>Германия<\/b> была разделена\.\n/.test(sc.text), sc.text);
+  const long = 'Слово '.repeat(60) + 'Германия объединилась в 1871 году под руководством Пруссии и Бисмарка. ' + 'Потом '.repeat(60);
+  const sn = bot.snippet(long, [stem('германия')]);
+  check('Поиск: длинный текст — начало предложения и его конец', sn.startsWith('<b>Германия</b>') === false ? /^…?[А-Яа-я]+ /.test(sn) && /Бисмарка\.$/.test(sn) : /Бисмарка\.$/.test(sn), sn);
   await bot.onBookCallback('bx', 'bk2', '', '', null); take();
   await bot.onSearchCallback('bsp', 'bk1', '5'); c = take();
   check('Поиск: кнопка — присылает страницу', c.some((x) => x.method === 'sendPhoto' && x.payload.photo === 'FID5' && /стр\. 3/.test(x.payload.caption)));
