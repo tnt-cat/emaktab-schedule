@@ -8,12 +8,23 @@ import { marksRow, ic, tablesOk, chip5 } from './emoji.js';
 const SHORT_NAMES = { 'Информатика и ИКТ': 'Информатика' };
 export const subjName = (n) => SHORT_NAMES[n] || n;
 
+// Иконка предмета (обычный эмодзи; бот подменяет его своей иконкой из набора)
+const SUBJ_IC = [
+  [/^алгеб/i, '➗'], [/^геом/i, '📐'], [/^физика/i, '⚛️'], [/^хим/i, '🧪'], [/^биол/i, '🧬'], [/^информ/i, '💻'],
+  [/^анг/i, '🔤'], [/^рус/i, '🔠'], [/^ист.*узб/i, '🕌'], [/^узб|^ona tili/i, '🇺🇿'], [/^лит/i, '🪶'], [/^вс|всемирн/i, '🏛'],
+  [/^геог/i, '🌏'], [/^физ-?ра|^физк/i, '⚽'], [/^воспит/i, '🤲'], [/^ндп/i, '🪖'], [/^огп/i, '⚖️'], [/^уб$/i, '📈'],
+  [/^факульт/i, '💡'], [/^мат/i, '🟰'], [/^естеств/i, '🌱'], [/^изо/i, '🖌'], [/^музык/i, '🎵'], [/^технол/i, '✂️'], [/^читат/i, '👓'],
+];
+export const subjIc = (n) => SUBJ_IC.find(([re]) => re.test(String(n || '').trim()))?.[1] || '';
+// «🧪 Химия» — для показа (для поиска и сравнения названий — только subjName)
+export const subjLabel = (n) => { const e = subjIc(n); return e ? `${e} ${subjName(n)}` : subjName(n); };
+
 export const esc = (s) => String(s ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 function lessonsTable(lessons) {
   const rows = lessons.map((l) => {
-    const subj = l.canceled ? `<s>${esc(subjName(l.subj))}</s> ${ic('miss', { table: true })}` : esc(subjName(l.subj));
+    const subj = l.canceled ? `<s>${esc(subjLabel(l.subj))}</s> ${ic('miss', { table: true })}` : esc(subjLabel(l.subj));
     return `<tr><td>${l.n}</td><td>${subj}</td><td>${l.start} – ${l.end}</td></tr>`;
   });
   return `<table bordered>${rows.join('')}</table>`;
@@ -31,7 +42,7 @@ export function hwLine(it, { withDate = false, table = false } = {}) {
   const date = withDate ? ` <i>(${shortHuman(it.date)})</i>` : '';
   const text = it.done ? `<s>${esc(it.text)}</s> ${ic('done', { table })}` : `${esc(it.text)}${it.started ? ` ${ic('wait', { table })}` : ''}`;
   const tags = `${it.own ? '' : ` ${ic('site', { table })}`}${it.photos?.length ? ` ${ic('photo', { table })}` : ''}`;
-  return `${head} <b>${esc(subjName(it.subj))}</b>${date}: ${text}${tags}`;
+  return `${head} <b>${esc(subjLabel(it.subj))}</b>${date}: ${text}${tags}`;
 }
 
 function homeworkBlock(items) {
@@ -134,7 +145,7 @@ export function profileHtml(ctx, q, { periodName, today, lastCheck } = {}) {
   abs.push(['Опоздания', sum('late')]);
   h += `<h3>${ic('sick')} Пропуски</h3><table bordered>${abs.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
 
-  const name = (s) => esc(subjName(s.name)) + (s.half ? '*' : '');
+  const name = (s) => esc(subjLabel(s.name)) + (s.half ? '*' : '');
   const few = five ? [] : q.subjects.filter((s) => s.simpleCount > 0 && s.simpleCount < 4);
   if (few.length) {
     h += `<details><summary>${ic('warn')} Мало оценок (${few.length})</summary>`
@@ -167,7 +178,7 @@ export function hwListHtml(items, { title, empty }) {
     const text = it.done ? `<s>${esc(it.text)}</s> ${ic('done', t)}` : esc(it.text);
     const tags = `${it.own ? '' : ` ${ic('site', t)}`}${it.photos?.length ? ` ${ic('photo', t)}` : ''}`;
     return `<tr><td>${i + 1}</td><td>${diffIc(it.diff, t)}${impIc(it.imp, t)}</td>`
-      + `<td><b>${esc(subjName(it.subj))}</b> <i>${WD_SHORT_LOWER[weekday(it.date)]} ${ddmm(it.date)}</i></td><td>${text}${tags}</td></tr>`;
+      + `<td><b>${esc(subjLabel(it.subj))}</b> <i>${WD_SHORT_LOWER[weekday(it.date)]} ${ddmm(it.date)}</i></td><td>${text}${tags}</td></tr>`;
   });
   return h + `<table bordered>${rows.join('')}</table>`;
 }
@@ -183,7 +194,7 @@ export function hwItemHtml(it) {
   ];
   if (it.photos?.length) rows.push(['Фото', String(it.photos.length)]);
   const badges = `${diffIc(it.diff)}${impIc(it.imp)}${it.own ? '' : ic('site')}${it.done ? ic('done') : ''}${it.photos?.length ? ic('photo') : ''}`;
-  return `<h2>${ic('hw')} ${esc(subjName(it.subj))}</h2><p>${badges}</p><blockquote>${esc(it.text)}</blockquote>`
+  return `<h2>${subjIc(it.subj) || ic('hw')} ${esc(subjName(it.subj))}</h2><p>${badges}</p><blockquote>${esc(it.text)}</blockquote>`
     + `<table bordered>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
 }
 

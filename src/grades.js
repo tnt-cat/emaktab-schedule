@@ -1,5 +1,6 @@
 // Этап 4: оценки — уведомления о новых, экран предмета, четверти, итог за год, прогноз.
 import { markHtml, chip, chip5 } from './emoji.js';
+import { subjIc, subjLabel } from './render.js';
 import { esc, subjName } from './render.js';
 import { todayISO, addDays, ddmm, MONTHS_GEN } from './time.js';
 import { compactQuarter, isPrimary } from './emaktab.js';
@@ -117,14 +118,14 @@ export const gradeMethods = {
         const diff = a != null && was != null && a !== was ? ` (было ${fmtAvg(was)})` : '';
         const details = [`🕓 ${fmtWhen(m)}`, esc(m.work)];
         if (a != null) details.push(`средняя: <b>${fmtAvg(a)}</b>${diff}`);
-        return `<h3>${fmtMark(m)} ${esc(subjName(s.name))}</h3><p>${details.join(' · ')}</p>`;
+        return `<h3>${fmtMark(m)} ${esc(subjLabel(s.name))}</h3><p>${details.join(' · ')}</p>`;
       }
       const sc = score(s);
       const was = prevScores[s.id];
       const diff = sc != null && was != null && sc !== was ? ` (${sc > was ? '+' : ''}${sc - was})` : '';
       const details = [`🕓 ${fmtWhen(m)}`, esc(m.work)];
       if (sc) details.push(`баллы за ${s.half ? 'полугодие' : 'четверть'}: <b>${sc}</b>${diff}`);
-      return `<h3>${fmtMark(m)} ${esc(subjName(s.name))}</h3><p>${details.join(' · ')}</p>`;
+      return `<h3>${fmtMark(m)} ${esc(subjLabel(s.name))}</h3><p>${details.join(' · ')}</p>`;
     }).join('');
     const r = await this.tg.sendRich(this.owner, `<h2>📝 ${fresh.length === 1 ? 'Новая оценка' : `Новые оценки (${fresh.length})`}</h2>${blocks}`,
       { reply_markup: kb([[btn('📝 Все оценки', 'gl:')]]) });
@@ -147,7 +148,7 @@ export const gradeMethods = {
     const subj = [...q.subjects].sort((a, b) => subjName(a.name).localeCompare(subjName(b.name), 'ru'));
     const rows = [];
     for (let i = 0; i < subj.length; i += 2) {
-      rows.push(subj.slice(i, i + 2).map((s) => btn(`${subjName(s.name)}${s.half ? '*' : ''} · ${s.five ? fmtAvg(avg5(s)) : score(s) ?? '—'}`, `gs:${s.id}:${n}`)));
+      rows.push(subj.slice(i, i + 2).map((s) => btn(`${subjLabel(s.name)}${s.half ? '*' : ''} · ${s.five ? fmtAvg(avg5(s)) : score(s) ?? '—'}`, `gs:${s.id}:${n}`)));
     }
     rows.push(this.quarterTabs('gl:', n, current));
     rows.push([btn('📅 Итог за год', 'gy')]);
@@ -160,7 +161,7 @@ export const gradeMethods = {
     const q = await this.quarterByNumber(n);
     const s = q.subjects.find((x) => x.id === subjId);
     if (!s) return { html: '<p>Предмет не найден</p>', markup: kb([[btn('◀ Предметы', `gl:${n}`)]]) };
-    let h = `<h2>📝 ${esc(subjName(s.name))}${s.half ? ' <i>(полугодие)</i>' : ''}</h2>`;
+    let h = `<h2>${subjIc(s.name) || '📝'} ${esc(subjName(s.name))}${s.half ? ' <i>(полугодие)</i>' : ''}</h2>`;
     if (s.marks.length) {
       const list = [...s.marks].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
       h += '<ul>' + list.map((m) => `<li>${fmtMark(m)} ${esc(m.work)} · ${m.date ? ddmm(m.date) : '—'}</li>`).join('') + '</ul>';
@@ -227,7 +228,7 @@ export const gradeMethods = {
         const fm = s.finalMark ? ` <b>(${s.finalMark})</b>` : '';
         return `<td>${sc ?? '—'}${fm}</td>`;
       }).join('');
-      return `<tr><td>${esc(subjName(name))}</td>${cells}</tr>`;
+      return `<tr><td>${esc(subjLabel(name))}</td>${cells}</tr>`;
     }).join('');
     const ctx = await this.s.get('ctx');
     const h = `<h2>📅 Итог ${ctx ? `${ctx.studyYear}/${ctx.studyYear + 1}` : 'за год'}</h2>`

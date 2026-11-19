@@ -181,9 +181,9 @@ await bot.handleUpdate(msg('👤 Профиль')); c = take(); show(c);
 check('Профиль: имя и класс', /Elyorbek Choriyev/.test(text(c[0])) && /10-D/.test(text(c[0])));
 check('Профиль: лучший/слабый по полугодовым', /Истор\.Узб\.\* — 56|Истор\.Узб\. — 56/.test(text(c[0])) && /Слабее всего<\/td><td>Рус\.яз — 27/.test(text(c[0])) && /До конца четверти/.test(text(c[0])));
 check('Профиль: «По причине (П)» без переноса', text(c[0]).includes('По\u00a0причине\u00a0(П)</td><td>0'));
-check('Профиль: «Мало оценок» сворачивается', /<details><summary>⚠️ Мало оценок \(\d+\)<\/summary><p>Нужно минимум 4 оценки для четвертной/.test(text(c[0])) && text(c[0]).includes('<td>Анг.яз</td><td>ещё 3') && text(c[0]).includes('<td>Воспитание*</td><td>ещё 1'));
-check('Профиль: все 19 предметов списком, Информатика сокращена', ((text(c[0]).split('Оценки и баллы</summary><ul>')[1] || '').match(/<li>/g) || []).length === 19 && text(c[0]).includes('<li><b>Информатика</b> — 4 10</li>'));
-check('Профиль: полугодовые с баллами сайта', text(c[0]).includes('<li><b>Рус.яз*</b> · <b>27</b> б. — 7 6 6 27/50</li>'));
+check('Профиль: «Мало оценок» сворачивается', /<details><summary>⚠️ Мало оценок \(\d+\)<\/summary><p>Нужно минимум 4 оценки для четвертной/.test(text(c[0])) && text(c[0]).includes('<td>🔤 Анг.яз</td><td>ещё 3') && text(c[0]).includes('<td>🤲 Воспитание*</td><td>ещё 1'));
+check('Профиль: все 19 предметов списком, Информатика сокращена', ((text(c[0]).split('Оценки и баллы</summary><ul>')[1] || '').match(/<li>/g) || []).length === 19 && text(c[0]).includes('<li><b>💻 Информатика</b> — 4 10</li>'));
+check('Профиль: полугодовые с баллами сайта', text(c[0]).includes('<li><b>🔠 Рус.яз*</b> · <b>27</b> б. — 7 6 6 27/50</li>'));
 
 // ---------- домашка ----------
 const kbOf = (x) => x.payload.reply_markup?.inline_keyboard?.flat() || [];
@@ -191,7 +191,7 @@ await bot.handleUpdate(msg('📖 Домашка')); c = take(); show(c);
 check('Моя домашка: пока пусто, с сайта тут нет', /Своих заданий нет/.test(text(c[0])) && !/🏫/.test(text(c[0])));
 async function addOwn(subject, task, diff, imp) {
   await bot.handleUpdate(cb('hn:')); let r = take();
-  await bot.handleUpdate(cb(kbOf(r[0]).find((b) => b.text === subject).callback_data)); r = take();
+  await bot.handleUpdate(cb(kbOf(r[0]).find((b) => b.text === subject || b.text.endsWith(` ${subject}`)).callback_data)); r = take();
   await bot.handleUpdate(cb(kbOf(r[0]).find((b) => b.text.startsWith('⭐')).callback_data)); take();
   await bot.handleUpdate(msg(task)); r = take();
   await bot.handleUpdate(cb(kbOf(r[0]).find((b) => b.callback_data.endsWith(`:${diff}`)).callback_data)); r = take();
@@ -226,11 +226,11 @@ check('Настройки: предметы с переключателями', 
 await bot.handleUpdate(cb(alg.callback_data)); c = take();
 check('Настройки: алгебра выключена', kbOf(c[0]).some((b) => b.text === '❌ Алгебра'));
 await bot.handleUpdate(msg('18.11')); c = take();
-check('Домашка по алгебре с сайта скрыта в дне', !/<b>Алгебра<\/b>/.test(text(c[0])) && /<b>Геометрия<\/b>/.test(text(c[0])));
+check('Домашка по алгебре с сайта скрыта в дне', !/<b>(➗ )?Алгебра<\/b>/.test(text(c[0])) && /<b>📐 Геометрия<\/b>/.test(text(c[0])));
 
 // своя домашка: предмет → урок → текст → сложность → важность → фото
 await bot.handleUpdate(cb('hn:')); c = take();
-const algSubj = kbOf(c[0]).find((b) => b.text === 'Алгебра');
+const algSubj = kbOf(c[0]).find((b) => b.text === '➗ Алгебра');
 check('Запись: выбор предмета', !!algSubj);
 await bot.handleUpdate(cb(algSubj.callback_data)); c = take();
 const lesson = kbOf(c[0]).find((b) => b.text.startsWith('⭐'));
@@ -362,7 +362,7 @@ await bot.handleUpdate(photoMsg('A2', { media_group_id: 'G1' })); c = take();
 check('Второе фото альбома: без лишних сообщений', c.length === 0);
 await bot.handleUpdate(photoMsg('X0')); c = take();
 check('Ещё фото не из альбома: «Добавил (3 из 4)»', /Добавил \(3 из 4\)/.test(text(c[0])));
-await bot.handleUpdate(cb(geo.find((b) => b.text === 'География').callback_data)); c = take();
+await bot.handleUpdate(cb(geo.find((b) => b.text.endsWith('География')).callback_data)); c = take();
 await bot.handleUpdate(cb(kbOf(c[0]).find((b) => b.text.startsWith('⭐')).callback_data)); c = take();
 check('После урока: просит название или «Без текста»', /Без текста|что это за задание/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data === 'hb'));
 c = await (async () => { await bot.handleUpdate(msg('контурная карта стр. 12')); return take(); })();
@@ -416,7 +416,7 @@ await bot.handleUpdate(msg('📖 Домашка')); c = take();
 check('Иконки: после выбора способа 3 — в таблицах с неразрывным пробелом', /<table bordered>.*tg-emoji>\u00a0.*<\/table>/s.test(text(c[0])));
 await bot.handleUpdate(msg('👤 Профиль')); c = take();
 const pt = (text(c[0]).split('Оценки и баллы</summary>')[1] || '');
-check('Профиль: при рабочем способе оценки таблицей со значками', pt.startsWith('<table bordered><tr><th>Предмет</th><th>Б.</th><th>Оценки</th></tr>') && (pt.match(/<tr>/g) || []).length === 20 && /<td><b>Рус\.яз\*<\/b><\/td><td>27<\/td><td><tg-emoji/.test(pt) && pt.includes('</tg-emoji>\u00a0'));
+check('Профиль: при рабочем способе оценки таблицей со значками', pt.startsWith('<table bordered><tr><th>Предмет</th><th>Б.</th><th>Оценки</th></tr>') && (pt.match(/<tr>/g) || []).length === 20 && /<td><b>(?:[^<\s]+\s|<tg-emoji[^>]*>[^<]*<\/tg-emoji>\S*\s?)?Рус\.яз\*<\/b><\/td><td>27<\/td><td><tg-emoji/.test(pt) && pt.includes('</tg-emoji>\u00a0'));
 await bot.handleUpdate(cb('et:0')); take();
 await bot.handleUpdate(msg('⚙️ Настройки')); c = take();
 check('Настройки: переключатель значков', kbOf(c[0]).some((b) => b.callback_data === 'se' && /: вкл/.test(b.text)));
@@ -561,14 +561,14 @@ server.mutate = null;
 await bot.handleUpdate(msg('👤 Профиль')); c = take();
 check('Профиль: кнопки «Оценки» и «Итог»', kbOf(c[0]).some((b) => b.callback_data === 'gl:') && kbOf(c[0]).some((b) => b.callback_data === 'gy'));
 await bot.handleUpdate(cb('gl:')); c = take();
-const chemBtn = kbOf(c[0]).find((b) => b.text.startsWith('Химия'));
+const chemBtn = kbOf(c[0]).find((b) => /^(🧪 )?Химия/.test(b.text));
 check('Оценки: список предметов и вкладки четвертей', !!chemBtn && kbOf(c[0]).some((b) => b.callback_data === 'gl:0'));
 await bot.handleUpdate(cb(chemBtn.callback_data)); c = take(); show(c);
 check('Экран предмета: оценки с датами и прогноз', /21\/25/.test(text(c[0])) && /🔮/.test(text(c[0])));
 await bot.handleUpdate(cb(`gs:${chemBtn.callback_data.split(':')[1]}:0`)); c = take(); show(c);
 check('1 четверть: Химия 76 → «4»', /Баллы<\/td><td>76/.test(text(c[0])) && /«4»/.test(text(c[0])) && /До «5» \(86\) не хватает 10/.test(text(c[0])));
 await bot.handleUpdate(cb('gy')); c = take(); show(c);
-check('Итог за год: Алгебра 60 (3) в 1 четверти', /<td>Алгебра<\/td><td>60 <b>\(3\)<\/b><\/td>/.test(text(c[0])));
+check('Итог за год: Алгебра 60 (3) в 1 четверти', /<td>➗ Алгебра<\/td><td>60 <b>\(3\)<\/b><\/td>/.test(text(c[0])));
 
 // ===================== книги =====================
 await bot.handleUpdate(cb('bch')); take();
@@ -989,7 +989,7 @@ check('Без сайта: можно записать своё задание', 
   check('Поиск: части слов нет нигде — список не вываливает, говорит какого слова нет и предлагает показать', /не нашёл/.test(sc.text) && /«нейский»/.test(sc.text) && !/1\./.test(sc.text)
     && kbOf({ payload: { reply_markup: sc.markup } }).some((b) => b.callback_data === 'bsq:0:p'), sc.text);
   sc = await bot.bookSearchScreen('версальский договор');
-  check('Поиск: фраза целиком — первой', /^[^]*?1\.<\/b> 📗 Всемирная · стр\. 4 · <i>фраза целиком/.test(sc.text) && /стр\. 6/.test(sc.text), sc.text);
+  check('Поиск: фраза целиком — первой', /^[^]*?1\.<\/b> 🏛 Всемирная · стр\. 4 · <i>фраза целиком/.test(sc.text) && /стр\. 6/.test(sc.text), sc.text);
   check('Поиск: старые книги — кнопка обновить поиск', kbOf({ payload: { reply_markup: sc.markup } }).some((b) => b.callback_data === 'bsi' && /Обновить/.test(b.text)));
   // «германия» — сначала Германия, а не «гермафродиты»; кусочек — целыми предложениями
   const pages3 = { 1: 'Гермафродитами называются животные, у которых есть оба типа половых клеток.', 2: 'После войны Германия была разделена. В 1949 году появились две страны.', 3: 'Германские племена жили к северу от Рима.' };
@@ -997,7 +997,7 @@ check('Без сайта: можно записать своё задание', 
   for (const [p, t] of Object.entries(pages3)) for (const w of new Set(words(t))) (index3[stem(w)] ||= []).push(Number(p));
   await bot.saveBookSearch('bk2', { v: 2, pages: pages3, index: index3 });
   sc = await bot.bookSearchScreen('германия');
-  check('Поиск: «германия» — Германия первой, «гермафродиты» не находятся', /^[^]*?1\.<\/b> 📗 Всемирная · стр\. 2/.test(sc.text) && /стр\. 3/.test(sc.text) && !/Гермафродит/.test(sc.text), sc.text);
+  check('Поиск: «германия» — Германия первой, «гермафродиты» не находятся', /^[^]*?1\.<\/b> 🏛 Всемирная · стр\. 2/.test(sc.text) && /стр\. 3/.test(sc.text) && !/Гермафродит/.test(sc.text), sc.text);
   check('Поиск: кусочек — целое предложение, без обрывков', /\nПосле войны <b>Германия<\/b> была разделена\.\n/.test(sc.text), sc.text);
   const long = 'Слово '.repeat(60) + 'Германия объединилась в 1871 году под руководством Пруссии и Бисмарка. ' + 'Потом '.repeat(60);
   const sn = bot.snippet(long, [stem('германия')]);
@@ -1024,6 +1024,17 @@ check('Без сайта: можно записать своё задание', 
   check('Excel: в профиле выбор года', kbOf(c[0]).some((b) => /^xy:0$/.test(b.callback_data)));
   await bot.onGradeCallback('xq', '0', 'a', null); c = take();
   check('Excel: файл приходит документом', c.some((x) => x.method === 'sendDocument'));
+}
+
+// иконки предметов: у каждого предмета своя, и все есть в наборе
+{
+  const { subjIc } = await import('../src/render.js');
+  const { UI } = await import('../src/emoji.js');
+  const names = ['Алгебра', 'Анг.яз', 'Биолог', 'Воспитание', 'Вс.истор', 'География', 'Геометрия', 'Информатика', 'Истор.Узб.', 'Литер', 'НДП', 'ОГП', 'Рус.яз', 'УБ', 'Узб.яз',
+    'Факультатив', 'физ-ра', 'Физика', 'Химия', 'естествознание', 'ИЗО', 'Информатика и ИКТ', 'Матем', 'Музыка', 'Технолог', 'читательская грамота'];
+  const ics = names.map(subjIc);
+  const inSet = new Set(Object.entries(UI).filter(([k]) => k.startsWith('sub_')).map(([, e]) => e));
+  check('Иконки предметов: у всех 26 названий есть, история Узбекистана ≠ узбекский, физика ≠ физ-ра', ics.every((e) => inSet.has(e)) && subjIc('Истор.Узб.') !== subjIc('Узб.яз') && subjIc('Физика') !== subjIc('физ-ра'), ics.join(' '));
 }
 
 // начальная школа: оценки 1–5 с плюсами/минусами и двойные — средняя как на сайте

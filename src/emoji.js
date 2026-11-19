@@ -40,6 +40,10 @@ export const UI = {
   back: '◀️', next: '▶️', paint: '🎨', edit: '✏️', num: '🔢', star: '⭐', box: '⬜',
   house: '🏠', globe: '🌐', trophy: '🏆', okc: '✔️', plus: '➕', minus: '➖', eyeoff: '🙈', trash: '🗑', clip: '📎', doc: '📄', clock: '🕓', calclock: '🗓', alert: '❗', question: '❓', clap: '👏', confused: '😕', books: '📚', package: '📦', today: '📆', wave: '👋',
   shield: '🛡', users: '👥', door: '🚪', save: '💾', scroll: '📜', beach: '🏖', timer: '⏱', tag: '🏷', lock: '🔒', unlock: '🔓', noentry: '⛔', notebook: '📒', key: '🔑', broom: '🧹', siren: '🚨',
+  // предметы
+  sub_alg: '➗', sub_geom: '📐', sub_phys: '⚛️', sub_chem: '🧪', sub_bio: '🧬', sub_inf: '💻', sub_eng: '🔤', sub_rus: '🔠', sub_uzb: '🇺🇿', sub_lit: '🪶', sub_histuz: '🕌', sub_world: '🏛', sub_geo: '🌏', sub_pe: '⚽', sub_vosp: '🤲', sub_ndp: '🪖', sub_ogp: '⚖️', sub_ub: '📈', sub_fak: '💡', sub_math: '🟰', sub_nat: '🌱', sub_izo: '🖌', sub_music: '🎵', sub_tech: '✂️', sub_read: '👓',
+  // общие (дубли старых — books2, cap… — пока не подставляются)
+  calc: '🧮', earth: '🌍', books2: '📚', cap: '🎓', hourglass: '⏳', micro: '🔬', telescope: '🔭', microbe: '🦠', monitor: '🖥', map: '🗺', trophy2: '🏆', calendar2: '📅', docpen: '📝', bank: '🏦', clock2: '🕓', printer: '🖨', folder: '📁', upload: '📤', download: '📥', trash2: '🗑', gear2: '⚙️', wrench: '🔧', megaphone: '📢', bell2: '🔔', pin: '📌',
 };
 export const UI_KEYS = Object.keys(UI);
 
@@ -128,6 +132,10 @@ const REPLACE = [
   ['🛡️', 'shield'], ['🛡', 'shield'], ['👥', 'users'], ['🚪', 'door'], ['💾', 'save'], ['📜', 'scroll'], ['🏖️', 'beach'], ['🏖', 'beach'],
   ['⏱️', 'timer'], ['⏱', 'timer'], ['🏷️', 'tag'], ['🏷', 'tag'], ['🔒', 'lock'], ['🔐', 'lock'], ['🔓', 'unlock'], ['⛔', 'noentry'],
   ['📒', 'notebook'], ['🔑', 'key'], ['🧹', 'broom'], ['🚨', 'siren'],
+  // предметы (вариант с \uFE0F — раньше)
+  ['⚛️', 'sub_phys'], ['⚖️', 'sub_ogp'], ['✂️', 'sub_tech'],
+  ['➗', 'sub_alg'], ['📐', 'sub_geom'], ['🧪', 'sub_chem'], ['🧬', 'sub_bio'], ['💻', 'sub_inf'], ['🔤', 'sub_eng'], ['🔠', 'sub_rus'], ['🇺🇿', 'sub_uzb'], ['🪶', 'sub_lit'], ['🕌', 'sub_histuz'], ['🏛', 'sub_world'], ['🌏', 'sub_geo'], ['⚽', 'sub_pe'], ['🤲', 'sub_vosp'], ['🪖', 'sub_ndp'], ['📈', 'sub_ub'], ['💡', 'sub_fak'], ['🟰', 'sub_math'], ['🌱', 'sub_nat'], ['🖌', 'sub_izo'], ['🎵', 'sub_music'], ['👓', 'sub_read'], ['⚛', 'sub_phys'], ['⚖', 'sub_ogp'], ['🏛️', 'sub_world'], ['✂', 'sub_tech'], ['🖌️', 'sub_izo'],
+  ['🧮', 'calc'], ['🌍', 'earth'], ['🌎', 'earth'], ['🔬', 'micro'], ['🔭', 'telescope'], ['🦠', 'microbe'], ['🖥️', 'monitor'], ['🖥', 'monitor'], ['🗺️', 'map'], ['🗺', 'map'], ['🏦', 'bank'], ['🖨️', 'printer'], ['🖨', 'printer'], ['📁', 'folder'], ['📤', 'upload'], ['📥', 'download'], ['🔧', 'wrench'], ['📢', 'megaphone'], ['📌', 'pin'],
 ];
 
 function swap(text) {

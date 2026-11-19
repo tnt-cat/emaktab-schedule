@@ -1,5 +1,5 @@
 // Поиск: «когда русский» (уроки, допы, хобби) и «найди клетка» (слова в книгах).
-import { esc, subjName } from './render.js';
+import { esc, subjName, subjIc } from './render.js';
 import { todayISO, localHM, addDays, weekday, mondayOf, ddmm, WD_SHORT } from './time.js';
 import { SUBJECT_ALIASES, norm } from './books.js';
 import { words, stem, normText, WORD_RE } from './stem.js';
@@ -100,7 +100,7 @@ export const searchMethods = {
       }
     }
     const when = (iso) => (iso === today ? 'Сегодня' : iso === addDays(today, 1) ? 'Завтра' : WD_SHORT[weekday(iso)]);
-    let h = `📚 <b>${esc(f.name)}</b>`;
+    let h = `${subjIc(f.name) || '📚'} <b>${esc(f.name)}</b>`;
     if (next.length) {
       h += '\nБлижайшие:\n' + next.slice(0, 4).map(({ iso, l }) => {
         const live = iso === today && l.start <= now ? ' — <b>идёт сейчас</b>' : '';
@@ -295,7 +295,8 @@ export const searchMethods = {
     for (const [i, h] of page.entries()) {
       const text = (await this.s.get(`btx:${h.book.id}:${h.page}`)) || '';
       const printed = h.page - (h.book.offset || 0);
-      lines.push(`<b>${offset + i + 1}.</b> 📗 ${esc(h.book.target?.name || h.book.name)} · стр. ${printed > 0 ? printed : `${h.page} (в PDF)`}${h.phrase ? ' · <i>фраза целиком</i>' : ''}\n${this.snippet(text, stems)}`);
+      const bic = (h.book.target?.type === 's' && subjIc(h.book.target.name)) || '📗';
+      lines.push(`<b>${offset + i + 1}.</b> ${bic} ${esc(h.book.target?.name || h.book.name)} · стр. ${printed > 0 ? printed : `${h.page} (в PDF)`}${h.phrase ? ' · <i>фраза целиком</i>' : ''}\n${this.snippet(text, stems)}`);
     }
     const rows = [];
     for (let i = 0; i < page.length; i += 4) {

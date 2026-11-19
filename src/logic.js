@@ -9,6 +9,7 @@ import { searchMethods } from './search.js';
 import { adminMethods } from './admin.js';
 import {
   dayHtml, weekHtml, profileHtml, hwListHtml, hwItemHtml, esc, subjName, DIFF, DIFF_NAME, IMP,
+  subjIc, subjLabel,
 } from './render.js';
 import {
   todayISO, localHM, addDays, weekday, mondayOf, unixMidnight, parseDateQuery,
@@ -442,7 +443,7 @@ export class BotLogic {
       const { days } = await this.getWeek(mondayOf(date));
       const st = await this.dayStatus(date, days);
       if (st.status !== 'ok') return { text: `В ${shortHuman(date)} уроков нет.`, markup: null };
-      const rows = st.day.lessons.filter((l) => !l.canceled).map((l) => [btn(`${l.n}. ${subjName(l.subj)}`, `hw:${date}:${l.n}`)]);
+      const rows = st.day.lessons.filter((l) => !l.canceled).map((l) => [btn(`${subjIc(l.subj) ? `${subjIc(l.subj)} ` : ''}${l.n}. ${subjName(l.subj)}`, `hw:${date}:${l.n}`)]);
       for (const b of await this.dopButtons(date)) rows.push([b]);
       rows.push([btn('✖️ Отмена', 'hc')]);
       return { text: `✍️ На какой урок (${shortHuman(date)})?`, markup: kb(rows) };
@@ -455,7 +456,7 @@ export class BotLogic {
     }
     const list = [...subjects].sort((a, b) => a[1].localeCompare(b[1], 'ru'));
     const rows = [];
-    for (let i = 0; i < list.length; i += 2) rows.push(list.slice(i, i + 2).map(([id, name]) => btn(subjName(name), `hj:${id}`)));
+    for (let i = 0; i < list.length; i += 2) rows.push(list.slice(i, i + 2).map(([id, name]) => btn(subjLabel(name), `hj:${id}`)));
     const dops = await this.dopButtons();
     for (let i = 0; i < dops.length; i += 2) rows.push(dops.slice(i, i + 2));
     if (this.nosite || !list.length) rows.push([btn('📝 Своё задание (без предмета)', 'hfree')]);

@@ -1,5 +1,5 @@
 // Этап 3: проекты (большие задачи), допы, напоминания, ежедневная сводка и отчёт за день.
-import { esc, subjName, DIFF, IMP } from './render.js';
+import { esc, subjName, subjLabel, DIFF, IMP } from './render.js';
 import { emojiLabels, emojiLabels5, setEmojiMap, UI_KEYS, ic, chip, tableFix } from './emoji.js';
 import {
   todayISO, addDays, weekday, mondayOf, parseDateQuery, shortHuman, humanDate, ddmm, WEEKDAYS, WD_SHORT,
@@ -702,7 +702,7 @@ export const taskMethods = {
       h += '<h3>📖 Домашка</h3><table bordered>' + hw.map((x) => {
         num.set(++n, x);
         const when = x.left === 1 ? 'завтра' : WEEKDAYS[weekday(x.it.date)].toLowerCase();
-        return `<tr><td>${n}</td><td>${DIFF[x.it.diff]}${IMP[x.it.imp]}</td><td><b>${esc(subjName(x.it.subj))}</b> <i>${when}</i></td>`
+        return `<tr><td>${n}</td><td>${DIFF[x.it.diff]}${IMP[x.it.imp]}</td><td><b>${esc(subjLabel(x.it.subj))}</b> <i>${when}</i></td>`
           + `<td>${esc(x.it.text)}${x.it.own ? '' : ' 🏫'}</td></tr>`;
       }).join('') + '</table>';
     }
