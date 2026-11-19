@@ -182,6 +182,17 @@ def upload(prefix, bot, title, items, update=False):
         existing = call("getStickerSet", {"name": name})
         if isinstance(existing, dict) and existing.get("name") == name:
             have = len(existing["stickers"])
+            if have > len(items):
+                # иконки убрали из списка: лишние стикеры удаляем с конца, а картинки обновляем по порядку
+                print(f"{name}: лишние ({have} → {len(items)}) — удаляю и обновляю картинки")
+                for st in existing["stickers"][len(items):]:
+                    r = call("deleteStickerFromSet", {"sticker": st["file_id"]})
+                    if r is not True:
+                        print(f"  ошибка удаления: {r}")
+                        sys.exit(1)
+                    time.sleep(0.3)
+                existing = call("getStickerSet", {"name": name})
+                update = True
             if have < len(items) and have > 0:
                 print(f"{name}: дописываю новые ({have} → {len(items)})")
                 for kw, data, em in items[have:]:

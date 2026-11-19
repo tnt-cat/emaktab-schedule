@@ -124,13 +124,12 @@ export const searchMethods = {
         next.push({ iso, l });
       }
     }
-    let h = `<h3>${icon} ${esc(f.name)}</h3>`;
+    let h = `<p><b>${icon} ${esc(f.name)}</b></p>`;
     const rows = [];
     const first = next.find((x) => !x.l.canceled);
     if (first) {
       const { iso, l } = first;
-      h += `<blockquote>📆 <b>${shortHuman(iso)}</b> — ${this.untilText(iso, l.start, today, now)}\n`
-        + `${l.n}-й урок · ${l.start}–${l.end}</blockquote>`;
+      h += `<blockquote>📆 <b>${shortHuman(iso)}, ${l.n}-й урок</b> · ${l.start}–${l.end} · ${this.untilText(iso, l.start, today, now)}</blockquote>`;
       rows.push([btn(`📆 Расписание: ${WEEKDAYS[weekday(iso)].toLowerCase()}, ${ddmm(iso)}`, `d:${iso}`)]);
     } else h += '<p>В ближайшие две недели уроков нет.</p>';
     const rest = next.filter((x) => x !== first).slice(0, 4);
@@ -148,6 +147,17 @@ export const searchMethods = {
     const pattern = [...byWd].filter(([, n]) => n.length).sort((a, b) => a[0] - b[0])
       .map(([wd, n]) => `${WD_SHORT[wd]} — ${n.map(ordinal).join(' и ')}`);
     if (pattern.length) h += `<p>🗓 <b>Каждую неделю:</b> ${pattern.join(' · ')}</p>`;
+    // по неделе урок должен быть раньше ближайшего, а на сайте его нет — говорим прямо, что там
+    const usual = new Set([...byWd].filter(([, n]) => n.length).map(([wd]) => wd));
+    const gaps = [];
+    for (let d = today; first && d < first.iso; d = addDays(d, 1)) {
+      if (!usual.has(weekday(d))) continue;
+      const ls = days[d]?.lessons;
+      if (d === today && (ls || []).some((l) => (l.subjId || l.subj) === f.id)) continue; // сегодня уже прошёл
+      const why = !days[d] ? 'сайт не отдал расписание' : !ls?.length ? 'по сайту уроков нет' : (ls.find((l) => (l.subjId || l.subj) === f.id)?.canceled ? 'урок отменён' : 'по сайту этого урока нет');
+      gaps.push(`${WD_SHORT[weekday(d)]}, ${ddmm(d)} — ${why}`);
+    }
+    if (gaps.length) h += `<p><i>⚠️ ${gaps.join('; ')}.</i></p>`;
     return { html: h, rows };
   },
 
@@ -159,10 +169,10 @@ export const searchMethods = {
       const iso = addDays(today, i);
       if (x.days.includes(weekday(iso)) && !(i === 0 && x.end <= now)) next = iso;
     }
-    let h = `<h3>${icon} ${esc(x.name)}</h3>`;
+    let h = `<p><b>${icon} ${esc(x.name)}</b></p>`;
     const rows = [];
     if (next) {
-      h += `<blockquote>📆 <b>${shortHuman(next)}</b> — ${this.untilText(next, x.start, today, now)}\n${x.start}–${x.end}</blockquote>`;
+      h += `<blockquote>📆 <b>${shortHuman(next)}</b> · ${x.start}–${x.end} · ${this.untilText(next, x.start, today, now)}</blockquote>`;
       rows.push([btn(`📆 Расписание: ${WEEKDAYS[weekday(next)].toLowerCase()}, ${ddmm(next)}`, `d:${next}`)]);
     }
     h += `<p>🗓 <b>Каждую неделю:</b> ${x.days.map((d) => WD_SHORT[d]).join(', ')} · ${x.start}–${x.end}</p>`;

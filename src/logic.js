@@ -241,9 +241,15 @@ export class BotLogic {
       const week = {};
       for (let i = 0; i < 7; i++) {
         const iso = addDays(mon, i);
-        if (days[iso]) week[iso] = days[iso];
+        if (iso >= from && iso <= to && days[iso]) week[iso] = days[iso];
       }
-      await this.s.put(`week:${mon}`, { at: Date.now(), days: week });
+      // неделя целиком — сохраняем как есть; только кусок недели (проверка оценок берёт «2 недели до сегодня») —
+      // дописываем эти дни в сохранённую неделю, остальные дни не трогаем (раньше пропадало «завтра»)
+      if (from <= mon && addDays(mon, 6) <= to) await this.s.put(`week:${mon}`, { at: Date.now(), days: week });
+      else {
+        const old = await this.s.get(`week:${mon}`);
+        if (old) await this.s.put(`week:${mon}`, { at: old.at, days: { ...old.days, ...week } });
+      }
     }
     return days;
   }
@@ -1218,6 +1224,8 @@ export class BotLogic {
   // После обновления бота или набора иконок: свежие иконки, а если нижние кнопки изменились —
   // тихо присылаем их заново (сообщение сразу удаляется, клавиатура остаётся)
   async refreshUi() {
+    // после обновления бота сохранённые недели перечитываем с сайта (старая проверка оценок могла их обрезать)
+    for (const [k, v] of await this.s.list({ prefix: 'week:' })) if (v?.at) await this.s.put(k, { ...v, at: 0 });
     await this.s.delete('emojiMap');
     await this.loadEmoji();
     const sig = `v2:${JSON.stringify(decorateMarkup(MAIN_KEYBOARD))}`;

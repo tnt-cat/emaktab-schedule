@@ -950,8 +950,32 @@ check('Без сайта: можно записать своё задание', 
   const wt = async (q) => { const w = await bot.whenSearch(q); return Object.assign(w.html, { markup: w.markup }); };
   let r = await wt(bot.parseWhen('когда алгебра'));
   const wq = await bot.whenSearch(bot.parseWhen('когда алгебра'));
-  check('Когда: карточка — ближайший урок с «через…», дальше таблицей, каждую неделю, кнопка на день', /<h3>➗ Алгебра<\/h3><blockquote>📆 <b>/.test(wq.html) && /(через|завтра|идёт сейчас)/.test(wq.html)
+  check('Когда: карточка — ближайший урок с «через…», дальше таблицей, каждую неделю, кнопка на день', /<p><b>➗ Алгебра<\/b><\/p><blockquote>📆 <b>/.test(wq.html) && /(через|завтра|идёт сейчас)/.test(wq.html)
     && /<table bordered>/.test(wq.html) && /Каждую неделю:/.test(wq.html) && /^d:\d{4}-\d\d-\d\d$/.test(wq.markup.inline_keyboard[0][0].callback_data), wq.html.slice(0, 300));
+  check('Когда: без заголовков (свои иконки не мельчают), ближайший одной строкой', !/<h\d>/.test(wq.html) && /<p><b>➗ Алгебра<\/b><\/p><blockquote>📆 <b>[^<]+, \d-й урок<\/b> · /.test(wq.html), wq.html.slice(0, 200));
+  // проверка оценок (2 недели до сегодня) не обрезает текущую неделю — «завтра» не пропадает
+  {
+    const { mondayOf, todayISO, addDays } = await import('../src/time.js');
+    const t0 = todayISO();
+    const before = Object.keys((await storage.get(`week:${mondayOf(t0)}`)).days).sort();
+    await bot.fetchRange(addDays(t0, -14), t0);
+    const after = Object.keys((await storage.get(`week:${mondayOf(t0)}`)).days).sort();
+    check('Неделя: кусок «до сегодня» не стирает дни после сегодня', after.join() === before.join() && after.some((d) => d > t0), `${before} → ${after}`);
+  }
+  // день, где по неделе урок есть, а на сайте — нет: пишем это прямо
+  {
+    const iso0 = wq.markup.inline_keyboard[0][0].callback_data.slice(2);
+    const { mondayOf } = await import('../src/time.js');
+    const key = `week:${mondayOf(iso0)}`;
+    const wk = await storage.get(key);
+    const saved = structuredClone(wk);
+    wk.days[iso0].lessons = [];
+    await storage.put(key, wk);
+    const wg = await bot.whenSearch('алгебра');
+    const ok = /⚠️ [А-Я][а-я], \d\d\.\d\d — по сайту уроков нет/.test(wg.html);
+    check('Когда: на сайте в этот день уроков нет — пишет об этом', ok || !/Каждую неделю/.test(wg.html), wg.html.slice(0, 400));
+    await storage.put(key, saved);
+  }
   r = await wt(bot.parseWhen('когда у нас алгебро?'));
   check('Когда: опечатка и «у нас» не мешают', /Алгебра/.test(r) && /blockquote/.test(r));
   await storage.put('dop:fx', { id: 'fx', name: 'Футбол', days: [0, 2, 4], start: '16:00', end: '17:30', task: '', taskDone: false });

@@ -118,16 +118,16 @@ export const gradeMethods = {
         const diff = a != null && was != null && a !== was ? ` (было ${fmtAvg(was)})` : '';
         const details = [`🕓 ${fmtWhen(m)}`, esc(m.work)];
         if (a != null) details.push(`средняя: <b>${fmtAvg(a)}</b>${diff}`);
-        return `<h3>${fmtMark(m)} ${esc(subjLabel(s.name))}</h3><p>${details.join(' · ')}</p>`;
+        return `<p><b>${fmtMark(m)} ${esc(subjLabel(s.name))}</b></p><p>${details.join(' · ')}</p>`;
       }
       const sc = score(s);
       const was = prevScores[s.id];
       const diff = sc != null && was != null && sc !== was ? ` (${sc > was ? '+' : ''}${sc - was})` : '';
       const details = [`🕓 ${fmtWhen(m)}`, esc(m.work)];
       if (sc) details.push(`баллы за ${s.half ? 'полугодие' : 'четверть'}: <b>${sc}</b>${diff}`);
-      return `<h3>${fmtMark(m)} ${esc(subjLabel(s.name))}</h3><p>${details.join(' · ')}</p>`;
+      return `<p><b>${fmtMark(m)} ${esc(subjLabel(s.name))}</b></p><p>${details.join(' · ')}</p>`;
     }).join('');
-    const r = await this.tg.sendRich(this.owner, `<h2>📝 ${fresh.length === 1 ? 'Новая оценка' : `Новые оценки (${fresh.length})`}</h2>${blocks}`,
+    const r = await this.tg.sendRich(this.owner, `<p><b>📝 ${fresh.length === 1 ? 'Новая оценка' : `Новые оценки (${fresh.length})`}</b></p>${blocks}`,
       { reply_markup: kb([[btn('📝 Все оценки', 'gl:')]]) });
     // отмечаем оценки «увиденными» только если уведомление дошло — иначе пришлём при следующей проверке
     if (r?.ok) await saveSeen();

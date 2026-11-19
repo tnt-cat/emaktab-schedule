@@ -245,28 +245,18 @@ ICONS = [
     ("sub_read", "blue", None),
     ("calc", "blue", None),
     ("earth", "blue", None),
-    ("books2", "blue", None),
-    ("cap", "blue", None),
-    ("hourglass", "blue", None),
     ("micro", "blue", None),
     ("telescope", "blue", None),
     ("microbe", "blue", None),
     ("monitor", "blue", None),
     ("map", "blue", None),
-    ("trophy2", "blue", None),
-    ("calendar2", "blue", None),
-    ("docpen", "blue", None),
     ("bank", "blue", None),
-    ("clock2", "blue", None),
     ("printer", "blue", None),
     ("folder", "blue", None),
     ("upload", "blue", None),
     ("download", "blue", None),
-    ("trash2", "blue", None),
-    ("gear2", "blue", None),
     ("wrench", "blue", None),
     ("megaphone", "blue", None),
-    ("bell2", "blue", None),
     ("pin", "blue", None),
 ]
 
@@ -279,7 +269,7 @@ FALLBACK = {
     "house": "🏠", "globe": "🌐", "trophy": "🏆", "okc": "✔️", "plus": "➕", "minus": "➖", "eyeoff": "🙈", "trash": "🗑", "clip": "📎", "doc": "📄", "clock": "🕓", "calclock": "🗓", "alert": "❗", "question": "❓", "clap": "👏", "confused": "😕", "books": "📚", "package": "📦", "today": "📆", "wave": "👋",
     "shield": "🛡", "users": "👥", "door": "🚪", "save": "💾", "scroll": "📜", "beach": "🏖", "timer": "⏱", "tag": "🏷",
     "lock": "🔒", "unlock": "🔓", "noentry": "⛔", "notebook": "📒", "key": "🔑", "broom": "🧹", "siren": "🚨",
-    "sub_alg": "➗", "sub_geom": "📐", "sub_phys": "⚛️", "sub_chem": "🧪", "sub_bio": "🧬", "sub_inf": "💻", "sub_eng": "🔤", "sub_rus": "🔠", "sub_uzb": "🇺🇿", "sub_lit": "🪶", "sub_histuz": "🕌", "sub_world": "🏛", "sub_geo": "🌏", "sub_pe": "⚽", "sub_vosp": "🤲", "sub_ndp": "🪖", "sub_ogp": "⚖️", "sub_ub": "📈", "sub_fak": "💡", "sub_math": "🟰", "sub_nat": "🌱", "sub_izo": "🖌", "sub_music": "🎵", "sub_tech": "✂️", "sub_read": "👓", "calc": "🧮", "earth": "🌍", "books2": "📚", "cap": "🎓", "hourglass": "⏳", "micro": "🔬", "telescope": "🔭", "microbe": "🦠", "monitor": "🖥", "map": "🗺", "trophy2": "🏆", "calendar2": "📅", "docpen": "📝", "bank": "🏦", "clock2": "🕓", "printer": "🖨", "folder": "📁", "upload": "📤", "download": "📥", "trash2": "🗑", "gear2": "⚙️", "wrench": "🔧", "megaphone": "📢", "bell2": "🔔", "pin": "📌",
+    "sub_alg": "➗", "sub_geom": "📐", "sub_phys": "⚛️", "sub_chem": "🧪", "sub_bio": "🧬", "sub_inf": "💻", "sub_eng": "🔤", "sub_rus": "🔠", "sub_uzb": "🇺🇿", "sub_lit": "🪶", "sub_histuz": "🕌", "sub_world": "🏛", "sub_geo": "🌏", "sub_pe": "⚽", "sub_vosp": "🤲", "sub_ndp": "🪖", "sub_ogp": "⚖️", "sub_ub": "📈", "sub_fak": "💡", "sub_math": "🟰", "sub_nat": "🌱", "sub_izo": "🖌", "sub_music": "🎵", "sub_tech": "✂️", "sub_read": "👓", "calc": "🧮", "earth": "🌍", "micro": "🔬", "telescope": "🔭", "microbe": "🦠", "monitor": "🖥", "map": "🗺", "bank": "🏦", "printer": "🖨", "folder": "📁", "upload": "📤", "download": "📥", "wrench": "🔧", "megaphone": "📢", "pin": "📌",
 }
 
 
