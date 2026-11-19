@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       which:
-        description: "all — создать недостающие; grades, ui или marks5 (начальная школа) — обновить картинки; test — тестовый набор"
+        description: "all — создать недостающие; grades, ui или marks5 (начальная школа) — обновить картинки"
         default: "all"
 
 jobs:
@@ -31,5 +31,4 @@ jobs:
           cd tools && python make_emoji.py "${{ inputs.which || 'all' }}"
 
       - name: Новые иконки — сразу в бот (у всех пользователей)
-        if: ${{ inputs.which != 'test' }}
         run: curl -sS --max-time 120 "https://emaktab-bot.tnt-cat34.workers.dev/setup" || true

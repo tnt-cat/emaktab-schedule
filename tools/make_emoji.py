@@ -229,28 +229,22 @@ def upload(prefix, bot, title, items, update=False):
 
 
 def main(which):
-    from ui_icons import ICONS, FALLBACK, draw_icon
+    from ui_icons import ICONS, FALLBACK
     bot = call("getMe")["username"]
     # all — создать недостающее; grades / ui — создать или обновить картинки этого набора
     if which in ("all", "grades"):
         upload("grades", bot, "Оценки eMaktab", [(l, draw(l), fallback(l)) for l in labels()], which == "grades")
     if which in ("all", "marks5"):
         upload("marks5", bot, "Оценки начальной школы", [(l, draw5(l), fallback5(l)) for l in labels5()], which == "marks5")
-    from ui_outline import draw_outline  # запасной стиль, если своей картинки нет
-
     def ui_png(k):
         f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", f"{k}.png")
-        if os.path.exists(f):  # иконки, нарисованные пользователем
-            return png(Image.open(f).convert("RGBA").resize((100, 100)))
-        return png(draw_outline(k))
+        if not os.path.exists(f):
+            print(f"нет картинки tools/icons/{k}.png")
+            sys.exit(1)
+        return png(Image.open(f).convert("RGBA").resize((100, 100)))
 
     if which in ("all", "ui"):
-        upload("ui", bot, "Иконки бота", [(k, ui_png(k), FALLBACK[k]) for k, _, _ in ICONS], which == "ui")
-    if which == "test":
-        # тестовый набор «линии»: белый фон, синие контуры, цветные заливки. Бот его не использует.
-        from ui_outline import draw_outline
-        upload("uitest", bot, "Иконки — тест", [(k, png(draw_outline(k)), FALLBACK[k]) for k, _, _ in ICONS], True)
-
+        upload("ui", bot, "Иконки бота", [(k, ui_png(k), FALLBACK[k]) for k in ICONS], which == "ui")
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "preview":

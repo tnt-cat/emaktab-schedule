@@ -334,16 +334,21 @@ export const adminMethods = {
 
   async memoryData(dbSize) {
     const groups = [
-      ['Домашка', /^(myhw:|hwindex|hwstate|hw:)/], ['Книги и задачники', /^(book|bookjob|bookfail)/],
-      ['Кэш с сайта (расписание, оценки)', /^(week:|q:|ctx|quarter|seenMarks|lastScores)/],
-      ['Допы, хобби, проекты, напоминания', /^(dop:|hobby:|proj:|rem:)/], ['Вход в eMaktab', /^(jar|auth|captcha|creds)$/],
-      ['Статистика и журналы', /^(stats:|log:)/], ['Иконки', /^emojiMap/], ['Пользователи и пульт', /^(users|admins|strangers|blocked|pin|apwait|pinOk)/],
+      ['🔎 Поиск по книгам', /^(btx:|bix:|bookSearchQ)/],
+      ['📚 Книги и задачники', /^(book|bookjob|bookfail)/],
+      ['📅 Расписание и оценки с сайта', /^(week:|q\d*:|qx\d*:|ctx|quarter|seenMarks|lastScores|snap:|old:|marksParser|lastCheck|lastGradesCheck)/],
+      ['📖 Домашка', /^(myhw:|hwindex|hwstate|hw:)/],
+      ['🎓 Допы, хобби, проекты, напоминания', /^(dop:|hobby:|proj:|rem:)/],
+      ['🔑 Вход в eMaktab', /^(jar|auth|captcha|creds|keyHist|appNonce)$/],
+      ['📊 Статистика и журналы', /^(stats:|log:)/],
+      ['🎨 Иконки', /^(emojiMap|kbSig|kbMsg|uiRefreshAt)/],
+      ['👥 Пользователи и пульт', /^(users|admins|strangers|blocked|pin|apwait|pinOk|apMsgs|apOpen|apnonce|appRate)/],
     ];
-    const out = Object.fromEntries([...groups.map(([n]) => [n, 0]), ['Настройки и прочее', 0]]);
+    const out = Object.fromEntries([...groups.map(([n]) => [n, 0]), ['⚙️ Настройки и прочее', 0]]);
     for (const [k, v] of await this.s.list()) {
       const size = k.length + JSON.stringify(v ?? null).length;
       const g = groups.find(([, re]) => re.test(k));
-      out[g ? g[0] : 'Настройки и прочее'] += size;
+      out[g ? g[0] : '⚙️ Настройки и прочее'] += size;
     }
     return { groups: out, total: dbSize ?? Object.values(out).reduce((a, b) => a + b, 0) };
   },
@@ -565,7 +570,7 @@ export const adminMethods = {
         if (!owner) return deny();
         const json = await this.users(a, users[a]).userDump().catch((e) => null);
         if (!json) return void await this.tg.send(chatId, '⚠️ Не получилось взять данные с сайта (нет входа или сайт не ответил).');
-        await this.tg.sendFileBytes(chatId, new TextEncoder().encode(json), 'marks.json', `Оценки с сайта: ${users[a]?.name || a}. Перешли этот файл Claude.`, 'application/json');
+        await this.tg.sendFileBytes(chatId, new TextEncoder().encode(json), 'оценки.json', `📤 Сырые данные оценок с сайта — ${users[a]?.name || users[a]?.username || 'пользователь'}`, 'application/json');
         await this.audit(chatId, `выгрузил данные оценок ${users[a]?.name || a}`);
         return true;
       }
@@ -682,15 +687,21 @@ export const adminMethods = {
           + '<i>Лимит Cloudflare бесплатный — 100 000 запросов в день, сбрасывается каждый день.</i>', [back]);
       }
       case 'mem': {
+        const GB = 1024 ** 3;
+        const bar = (part, whole, n = 10) => { const f = Math.min(n, Math.round((part / whole) * n)); return '▰'.repeat(f) + '▱'.repeat(n - f); };
+        const pct = (part, whole) => { const p = (part / whole) * 100; return p < 1 ? '<1%' : `${Math.round(p)}%`; };
         const mine = await this.memoryData(this.dbSize?.());
-        const lines = Object.entries(mine.groups).filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1]).map(([k, v]) => `• ${k}: ${kbSize(v)}`);
-        let others = '';
+        const sum = Object.values(mine.groups).reduce((a, b) => a + b, 0) || 1;
+        const lines = Object.entries(mine.groups).filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1])
+          .map(([k, v]) => `${k}\n<code>${bar(v, sum)}</code> <b>${kbSize(v)}</b> · ${pct(v, sum)}`);
+        const others = [];
         for (const [id, r] of Object.entries(users)) {
           const m = await this.users(id, r).userMemory().catch(() => null);
-          if (m) others += `\n• ${nameOf(r)}: ${kbSize(m.total)}`;
+          if (m) others.push(`👤 ${nameOf(r)} — <b>${kbSize(m.total)}</b>`);
         }
-        return show(`💾 <b>Память бота</b> (лимит 1 ГБ на каждого)\n\n<b>Твой бот:</b> ${kbSize(mine.total)}\n${lines.join('\n')}`
-          + `${others ? `\n\n<b>Пользователи:</b>${others}` : ''}`, [back]);
+        return show(`💾 <b>Память бота</b>\n\n<b>Твой бот</b> — ${kbSize(mine.total)} из 1 ГБ\n<code>${bar(mine.total, GB)}</code> ${pct(mine.total, GB)}\n\n`
+          + `<b>Из чего состоит</b>\n${lines.join('\n\n')}`
+          + `${others.length ? `\n\n<b>Пользователи</b> (у каждого свой 1 ГБ)\n${others.join('\n')}` : ''}`, [back]);
       }
       case 'logs':
         return show('📜 <b>Журналы</b>', [[btn('⚠️ Ошибки', 'ap:lerr'), btn('📝 События', 'ap:lev')], ...(owner ? [[btn('🛡 Действия админов', 'ap:laud')]] : []), back]);
