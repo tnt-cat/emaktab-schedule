@@ -52,7 +52,8 @@ jobs:
           python tools/book.py
 
       - name: Сообщить боту об ошибке
-        if: failure()
+        # и когда обработка упала, и когда GitHub её остановил по времени
+        if: failure() || cancelled()
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           BOOK_ID: ${{ inputs.id }}
@@ -60,4 +61,4 @@ jobs:
         run: |
           SECRET=$(printf 'books:%s' "$BOT_TOKEN" | sha256sum | cut -c1-48)
           curl -sS -X POST "$BOOK_CALLBACK/books" -H "X-Books-Secret: $SECRET" -H 'Content-Type: application/json' \
-            -d "{\"id\":\"$BOOK_ID\",\"ok\":false,\"error\":\"обработка на GitHub упала — подробности в Actions\"}" || true
+            -d "{\"id\":\"$BOOK_ID\",\"ok\":false,\"error\":\"обработка на GitHub упала или не уложилась по времени — подробности в Actions\"}" || true

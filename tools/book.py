@@ -40,8 +40,31 @@ def log(*a):
 
 
 def report(data):
-    r = requests.post(f"{CALLBACK}/books", json=data, headers={"X-Books-Secret": SECRET}, timeout=180)
-    log("бот ответил:", r.status_code, r.text[:200])
+    """Отправить боту. Не принял — 3 попытки, потом ошибка (тогда GitHub сообщит боту, что обработка упала)."""
+    for attempt in range(3):
+        try:
+            r = requests.post(f"{CALLBACK}/books", json=data, headers={"X-Books-Secret": SECRET}, timeout=180)
+            log("бот ответил:", r.status_code, r.text[:200])
+            if r.ok and '"ok":false' not in r.text.replace(" ", ""):
+                return
+        except requests.RequestException as e:
+            log("бот не ответил:", e)
+        time.sleep(5 * (attempt + 1))
+    raise RuntimeError("бот не принял результат")
+
+
+def send_search(search):
+    """Текст и указатель — частями (по ~40 страниц и по группам букв), чтобы большая книга не упёрлась в лимиты бота."""
+    import math
+    pages = sorted(search["pages"].items(), key=lambda kv: int(kv[0]))
+    letters = sorted({k[0] for k in search["index"]})
+    n = max(1, math.ceil(len(pages) / 40), math.ceil(len(search["index"]) / 4000))
+    group = {ch: i % n for i, ch in enumerate(letters)}
+    for i in range(n):
+        report({"id": BOOK_ID, "kind": "searchpart", "first": i == 0,
+                "pages": dict(pages[i::n]), "index": {k: v for k, v in search["index"].items() if group[k[0]] == i}})
+    log(f"поиск: отправил частями: {n}")
+    return {"v": search["v"], "parts": n, "words": len(search["index"])}
 
 
 # ---------- 1. скачивание ----------
@@ -600,7 +623,7 @@ def upload(pages):
 SOFT = "-\u2010\u2011\u00ad"
 BAD_CHARS = re.compile(r"[\u00c0-\u024f\ufffd\ue000-\uf8ff]")
 # перенос, оставшийся посреди слова: «счита л - ся», «кор и - дором»
-SPLIT_HYPHEN = re.compile(r"[а-яёa-z]\s?[-\u2010\u2011\u00ad]\s[а-яёa-z]")
+SPLIT_HYPHEN = re.compile(r"(?<![а-яё])[а-яё]{1,3}\s?[-\u2010\u2011\u00ad]\s[а-яё]")  # короткий кусок до дефиса — не тире
 # ники, ссылки, хэштеги — из книги в бота не переносим
 JUNK_TOKEN = re.compile(r"(?:[@#]\w[\w.]*|https?://\S+|www\.\S+|\S+\.(?:uz|ru|com|org|net)\b\S*)", re.I)
 
@@ -662,8 +685,9 @@ def layer_ok(blocks):
     if len(SPLIT_HYPHEN.findall(text.lower())) > max(3, len(words) * 0.01):
         return False
     # одиночные буквы, которые не бывают отдельными словами («счита л ся»)
-    singles = sum(1 for w in words if len(w) == 1 and w.isalpha() and w not in "вксуоиаяб")
-    return singles <= max(4, len(words) * 0.03)
+    # (только кириллица: в узбекском и английском одиночные «u», «a», «I» — обычные слова; «т. д.» — терпимо)
+    singles = sum(1 for w in words if len(w) == 1 and "а" <= w <= "я" and w not in "вксуоиаяб")
+    return singles <= max(6, len(words) * 0.04)
 
 
 def norm_line(t):
@@ -710,7 +734,7 @@ def text_only():
     pages = render(path)
     search = build_search(path, pages)
     log("слов в указателе:", len(search["index"]))
-    report({"id": BOOK_ID, "ok": True, "kind": "text", "search": search})
+    report({"id": BOOK_ID, "ok": True, "kind": "text", "search": send_search(search)})
 
 
 def main():
@@ -756,7 +780,7 @@ def main():
             icon_list.append({"fid": fid, "count": cnt, "names": []})
     report({"id": BOOK_ID, "ok": True, "name": name, "size": size, "asset": asset, "pages": ids,
             "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind,
-            "failedPages": failed_pages, "failedTasks": failed_tasks, "search": build_search(asset_path, pages)})
+            "failedPages": failed_pages, "failedTasks": failed_tasks, "search": send_search(build_search(asset_path, pages))})
 
 
 if __name__ == "__main__":

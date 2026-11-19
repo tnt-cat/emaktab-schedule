@@ -1,6 +1,6 @@
 // Книги: загрузка PDF через бота (обработка на GitHub), страницы и параграфы по запросу,
 // страницы к домашке/проекту по кнопке «▶️ Начать».
-import { esc, subjName } from './render.js';
+import { esc, subjName, subjIc } from './render.js';
 import { todayISO, addDays } from './time.js';
 
 const kb = (rows) => ({ inline_keyboard: rows });
@@ -214,6 +214,10 @@ export const bookMethods = {
       if (Date.now() - (job.at || 0) < 45 * 60 * 1000) continue;
       if ((job.tries || 0) >= 2) {
         await this.s.delete(key);
+        if (job.textOnly) {
+          await this.reply(`⚠️ Текст «${esc(job.name || 'книги')}» для поиска так и не прочитался (GitHub не ответил).`, kb([[btn('🔄 Повторить', 'bsi')]]));
+          continue;
+        }
         await this.s.put(`bookfail:${job.id}`, job);
         await this.reply(`❌ Книга${job.name ? ` «${esc(job.name)}»` : ''} так и не обработалась.`, kb([[btn('🔄 Повторить', `bre:${job.id}`)]]));
         continue;
@@ -255,6 +259,10 @@ export const bookMethods = {
   async bookDone(data) {
     const job = await this.s.get(`bookjob:${data.id}`);
     if (!job) return { ok: false, error: 'unknown job' };
+    if (data.kind === 'searchpart') { // текст и указатель для поиска приходят частями
+      await this.saveSearchPart(data.id, data);
+      return { ok: true };
+    }
     await this.s.delete(`bookjob:${data.id}`);
     if (job.textOnly) { // только текст для поиска по словам
       const book = await this.s.get(`book:${data.id}`);
@@ -262,7 +270,10 @@ export const bookMethods = {
         await this.saveBookSearch(data.id, data.search);
         const left = (await this.listPrefix('bookjob:')).filter((j) => j.textOnly).length;
         await this.reply(`🔎 Поиск по словам готов: «${esc(book.target?.name || book.name)}».${left ? ` Ещё читаю: ${left}.` : '\nПиши, например: <code>найди клетка</code>'}`);
-      } else if (!data.ok) await this.reply(`⚠️ Не получилось прочитать текст «${esc(book?.name || job.name || 'книги')}» для поиска.`);
+      } else if (!data.ok) {
+        await this.reply(`⚠️ Не получилось прочитать текст «${esc(book?.target?.name || book?.name || job.name || 'книги')}» для поиска: ${esc(String(data.error || '').slice(0, 200))}`,
+          kb([[btn('🔄 Повторить', 'bsi')]]));
+      }
       return { ok: true };
     }
     if (!data.ok) {
@@ -693,7 +704,8 @@ export const bookMethods = {
       + (lines.length ? lines.join('\n') : 'Пока пусто. Пришли PDF прямо в чат (до 20 МБ) или ссылку на Google Диск.')
       + '\n\nСтраницы: <code>рус стр 51</code>, <code>рус стр 51-53</code>\nПараграф: <code>инфа п18</code>\nЗадание: <code>рус п18 №5</code>, <code>рус стр 51 №3</code>, <code>рус №245</code>'
       + '\nПоиск по словам: <code>найди клетка</code>';
-    const rows = books.map((b) => [btn(`${b.kind === 'collection' ? '📸' : '📚'} ${b.target?.name || b.name}${b.kind === 'collection' ? ` · ${b.name}` : ''}`.slice(0, 40), `bo:${b.id}`)]);
+    const bIc = (b) => (b.kind === 'collection' ? '📸' : (b.target?.type === 's' && subjIc(b.target.name)) || '📚');
+    const rows = books.map((b) => [btn(`${bIc(b)} ${b.target?.name || b.name}${b.kind === 'collection' ? ` · ${b.name}` : ''}`.slice(0, 40), `bo:${b.id}`)]);
     rows.push([btn(`📖 Страницы при «Начать»: ${st.bookPages === false ? 'выкл' : 'вкл'}`, 'bt')]);
     const noSearch = books.filter((b) => b.kind !== 'collection' && (b.search?.v || 0) < 3).length;
     if (noSearch) rows.push([btn(`🔎 ${books.some((b) => b.search) ? 'Обновить' : 'Включить'} поиск по словам (${noSearch})`, 'bsi')]);

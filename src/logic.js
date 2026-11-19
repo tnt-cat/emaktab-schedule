@@ -44,15 +44,10 @@ const HELP = [
   '📖 Домашка — список заданий по важности, фильтр по сложности, своя запись с фото.',
   '👤 Профиль — четверть, пропуски, все оценки и итог за год.',
   '⚙️ Настройки — домашка с сайта по предметам, проекты, допы, хобби, напоминания, книги.',
-  '📚 Книги — пришли PDF (или ссылку на Google Диск), потом пиши <code>рус стр 51</code> или <code>инфа п18</code>.',
   '🔎 <code>когда русский</code> — ближайшие уроки по предмету, допы и хобби.',
   '🔎 <code>найди клетка</code> — поиск слова в книгах.',
   '',
-  '🔔 Через час после уроков (без уроков — в 14:00) присылаю одну сводку напоминаний.',
-  '🔄 Расписание проверяю в 00:00, 06:00, 12:00 и 18:00, новые оценки — каждые 15 минут с 8:00 до 23:00.',
-  '',
-  '/check — проверить прямо сейчас',
-  '/retry — снова попробовать войти в eMaktab',
+  '🔔 Через час после уроков присылаю одну сводку напоминаний.',
 ].join('\n');
 
 const kb = (rows) => ({ inline_keyboard: rows });
@@ -945,7 +940,10 @@ export class BotLogic {
     }
     // «когда русский», «когда футбол»
     const when = this.parseWhen(text);
-    if (when) return void await this.reply(await this.whenSearch(when));
+    if (when) {
+      const w = await this.whenSearch(when);
+      return void await this.tg.sendRich(this.owner, w.html, w.markup ? { reply_markup: w.markup } : {});
+    }
     // «найди клетка» — слова в книгах
     const find = this.parseFind(text);
     if (find && !this.lite) {
@@ -1109,7 +1107,7 @@ export class BotLogic {
 
   commandList() {
     return [
-      { command: 'start', description: 'Запустить бота (вернуть кнопки)' },
+      { command: 'start', description: 'Запустить бота' },
       { command: 'today', description: 'Расписание на сегодня' },
       { command: 'tomorrow', description: 'Расписание на завтра' },
       { command: 'week', description: 'Расписание на неделю' },
@@ -1118,7 +1116,7 @@ export class BotLogic {
       { command: 'grades', description: 'Оценки' },
       { command: 'digest', description: 'Сводка напоминаний сейчас' },
       { command: 'settings', description: 'Настройки' },
-      { command: 'check', description: 'Проверить изменения сейчас' },
+      { command: 'check', description: 'Проверить изменения' },
       { command: 'retry', description: 'Снова войти в eMaktab' },
       { command: 'help', description: 'Что умеет бот' },
     ];

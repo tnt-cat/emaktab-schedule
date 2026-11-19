@@ -1,6 +1,6 @@
 // Поиск: «когда русский» (уроки, допы, хобби) и «найди клетка» (слова в книгах).
 import { esc, subjName, subjIc } from './render.js';
-import { todayISO, localHM, addDays, weekday, mondayOf, ddmm, WD_SHORT } from './time.js';
+import { todayISO, localHM, addDays, weekday, mondayOf, ddmm, WD_SHORT, WEEKDAYS, shortHuman } from './time.js';
 import { SUBJECT_ALIASES, norm } from './books.js';
 import { words, stem, normText, WORD_RE } from './stem.js';
 
@@ -61,6 +61,7 @@ export const searchMethods = {
     return m ? m[1].replace(/^(урок|предмет)\s+/, '').trim() : null;
   },
 
+  // «когда …»: карточка предмета (или допа/хобби) с ближайшими уроками и кнопкой на день
   async whenSearch(q) {
     const today = todayISO();
     const now = localHM();
@@ -71,14 +72,13 @@ export const searchMethods = {
         ({ days, stale } = await this.getDays(today, addDays(mondayOf(today), 13)));
       } catch { /* без сайта — только допы и хобби */ }
     }
-    // что вообще есть: предметы из расписания, допы, хобби
     const subjects = new Map();
     for (const iso of Object.keys(days).sort()) for (const l of days[iso].lessons || []) if (!subjects.has(l.subjId || l.subj)) subjects.set(l.subjId || l.subj, l.subj);
     const found = [];
     for (const [id, name] of subjects) {
       const al = SUBJECT_ALIASES.find(([re]) => re.test(name))?.[1] || [];
       const sc = nameScore(q, [...al, norm(subjName(name)), norm(name)]);
-      if (sc) found.push({ type: 's', id, name: subjName(name), sc });
+      if (sc) found.push({ type: 's', id, name: subjName(name), raw: name, sc });
     }
     for (const [prefix, type] of [['dop:', 'd'], ['hobby:', 'h']]) {
       for (const x of await this.listPrefix(prefix)) {
@@ -88,44 +88,67 @@ export const searchMethods = {
     }
     if (!found.length) {
       const names = [...subjects.values()].map(subjName);
-      return `🔎 Не нашёл «${esc(q)}» ни в расписании, ни в допах.${names.length ? `\n\nПредметы: ${names.map(esc).join(', ')}` : ''}`;
+      return { html: `<p>🔎 Не нашёл «${esc(q)}» ни в расписании, ни в допах.</p>${names.length ? `<p>Предметы: ${names.map(esc).join(', ')}</p>` : ''}`, markup: null };
     }
     const top = Math.max(...found.map((f) => f.sc));
-    const list = found.filter((f) => f.sc === top).slice(0, 4);
-    const blocks = list.map((f) => (f.type === 's' ? this.whenLesson(f, days, today, now) : this.whenExtra(f, today, now)));
-    return blocks.join('\n\n') + (stale ? '\n\n<i>⚠️ Сайт сейчас недоступен — расписание из сохранённого.</i>' : '');
+    const list = found.filter((f) => f.sc === top).slice(0, 3);
+    const cards = list.map((f) => (f.type === 's' ? this.whenLesson(f, days, today, now) : this.whenExtra(f, today, now)));
+    const rows = cards.flatMap((c) => c.rows || []);
+    return {
+      html: cards.map((c) => c.html).join('') + (stale ? '<p><i>⚠️ Сайт сейчас недоступен — расписание из сохранённого.</i></p>' : ''),
+      markup: rows.length ? kb(rows) : null,
+    };
+  },
+
+  // «через 2 дня», «завтра», «сегодня», «через 40 мин»
+  untilText(iso, start, today, now) {
+    const toMin = (hm) => { const [h, m] = hm.split(':').map(Number); return h * 60 + m; };
+    if (iso === today) {
+      const d = toMin(start) - toMin(now);
+      if (d <= 0) return 'идёт сейчас';
+      return d < 60 ? `через ${d} мин` : `через ${Math.floor(d / 60)} ч ${d % 60 ? `${d % 60} мин` : ''}`.trim();
+    }
+    const n = Math.round((Date.parse(iso) - Date.parse(today)) / 86400000);
+    if (n === 1) return 'завтра';
+    const w = n % 10 === 1 && n % 100 !== 11 ? 'день' : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? 'дня' : 'дней';
+    return `через ${n} ${w}`;
   },
 
   whenLesson(f, days, today, now) {
-    const isos = Object.keys(days).filter((d) => d >= today).sort();
+    const icon = subjIc(f.raw || f.name) || '📚';
     const next = [];
-    for (const iso of isos) {
+    for (const iso of Object.keys(days).filter((d) => d >= today).sort()) {
       for (const l of days[iso].lessons || []) {
         if ((l.subjId || l.subj) !== f.id) continue;
         if (iso === today && l.end <= now) continue;
         next.push({ iso, l });
       }
     }
-    const when = (iso) => (iso === today ? 'Сегодня' : iso === addDays(today, 1) ? 'Завтра' : WD_SHORT[weekday(iso)]);
-    let h = `${subjIc(f.name) || '📚'} <b>${esc(f.name)}</b>`;
-    if (next.length) {
-      h += '\nБлижайшие:\n' + next.slice(0, 4).map(({ iso, l }) => {
-        const live = iso === today && l.start <= now ? ' — <b>идёт сейчас</b>' : '';
-        return `• ${when(iso)}, ${ddmm(iso)} · ${ordinal(l.n)} урок · ${l.start}–${l.end}${l.canceled ? ' · <s>отменён</s>' : ''}${live}`;
-      }).join('\n');
-    } else h += '\nВ ближайшие две недели уроков нет.';
-    // по дням недели — по последней известной неделе с уроками в этот день
+    let h = `<h3>${icon} ${esc(f.name)}</h3>`;
+    const rows = [];
+    const first = next.find((x) => !x.l.canceled);
+    if (first) {
+      const { iso, l } = first;
+      h += `<blockquote>📆 <b>${shortHuman(iso)}</b> — ${this.untilText(iso, l.start, today, now)}\n`
+        + `${l.n}-й урок · ${l.start}–${l.end}</blockquote>`;
+      rows.push([btn(`📆 Расписание: ${WEEKDAYS[weekday(iso)].toLowerCase()}, ${ddmm(iso)}`, `d:${iso}`)]);
+    } else h += '<p>В ближайшие две недели уроков нет.</p>';
+    const rest = next.filter((x) => x !== first).slice(0, 4);
+    if (rest.length) {
+      h += '<p><b>Дальше</b></p><table bordered>' + rest.map(({ iso, l }) => `<tr><td>${WD_SHORT[weekday(iso)]}, ${ddmm(iso)}</td>`
+        + `<td>${l.n}-й урок</td><td>${l.canceled ? '<s>отменён</s>' : `${l.start}–${l.end}`}</td></tr>`).join('') + '</table>';
+    }
+    // каждую неделю — по последней известной неделе с уроками в этот день
     const byWd = new Map();
     for (const iso of Object.keys(days).sort()) {
       const ls = days[iso].lessons || [];
       if (!ls.length) continue;
-      const nums = ls.filter((l) => (l.subjId || l.subj) === f.id && !l.canceled).map((l) => l.n);
-      byWd.set(weekday(iso), nums);
+      byWd.set(weekday(iso), ls.filter((l) => (l.subjId || l.subj) === f.id && !l.canceled).map((l) => l.n));
     }
     const pattern = [...byWd].filter(([, n]) => n.length).sort((a, b) => a[0] - b[0])
-      .map(([wd, n]) => `${WD_SHORT[wd].toLowerCase()} — ${n.map(ordinal).join(' и ')}`);
-    if (pattern.length) h += `\nПо дням недели: ${pattern.join(', ')}`;
-    return h;
+      .map(([wd, n]) => `${WD_SHORT[wd]} — ${n.map(ordinal).join(' и ')}`);
+    if (pattern.length) h += `<p>🗓 <b>Каждую неделю:</b> ${pattern.join(' · ')}</p>`;
+    return { html: h, rows };
   },
 
   whenExtra(f, today, now) {
@@ -136,8 +159,14 @@ export const searchMethods = {
       const iso = addDays(today, i);
       if (x.days.includes(weekday(iso)) && !(i === 0 && x.end <= now)) next = iso;
     }
-    const when = !next ? '' : next === today ? (x.start <= now ? 'идёт сейчас' : 'сегодня') : next === addDays(today, 1) ? 'завтра' : `${WD_SHORT[weekday(next)].toLowerCase()} ${ddmm(next)}`;
-    return `${icon} <b>${esc(x.name)}</b>\n${x.days.map((d) => WD_SHORT[d].toLowerCase()).join(', ')} · ${x.start}–${x.end}${when ? `\nБлижайший: <b>${when}</b>` : ''}`;
+    let h = `<h3>${icon} ${esc(x.name)}</h3>`;
+    const rows = [];
+    if (next) {
+      h += `<blockquote>📆 <b>${shortHuman(next)}</b> — ${this.untilText(next, x.start, today, now)}\n${x.start}–${x.end}</blockquote>`;
+      rows.push([btn(`📆 Расписание: ${WEEKDAYS[weekday(next)].toLowerCase()}, ${ddmm(next)}`, `d:${next}`)]);
+    }
+    h += `<p>🗓 <b>Каждую неделю:</b> ${x.days.map((d) => WD_SHORT[d]).join(', ')} · ${x.start}–${x.end}</p>`;
+    return { html: h, rows };
   },
 
   // ---------------- поиск по словам в книгах ----------------
@@ -146,8 +175,25 @@ export const searchMethods = {
     return m ? m[1].replace(/^["«]|["»]$/g, '').trim() : null;
   },
 
-  // Сохраняет текст страниц и указатель слов (присылает GitHub после обработки книги)
+  // Часть текста и указателя (GitHub шлёт частями, чтобы большая книга не упёрлась в лимиты бота).
+  // Каждая буква указателя приходит ровно в одной части.
+  async saveSearchPart(id, part) {
+    if (part.first) await this.dropBookSearch(id);
+    const put = async (entries) => { for (let i = 0; i < entries.length; i += 128) await this.s.put(Object.fromEntries(entries.slice(i, i + 128))); };
+    await put(Object.entries(part.pages || {}).map(([p, t]) => [`btx:${id}:${p}`, t]));
+    const chunks = {};
+    for (const [w, pages] of Object.entries(part.index || {})) (chunks[w[0]] ||= {})[w] = pages;
+    await put(Object.entries(chunks).map(([ch, v]) => [`bix:${id}:${ch}`, v]));
+  },
+
+  // Сохраняет текст страниц и указатель слов (присылает GitHub после обработки книги).
+  // search.parts — всё уже пришло частями, осталось отметить книгу.
   async saveBookSearch(id, search) {
+    if (search.parts) {
+      const book = await this.s.get(`book:${id}`);
+      if (book) await this.s.put(`book:${id}`, { ...book, search: { at: Date.now(), v: search.v || 1, words: search.words || 0 } });
+      return;
+    }
     for (const prefix of [`btx:${id}:`, `bix:${id}:`]) {
       const keys = [...(await this.s.list({ prefix })).keys()];
       for (let i = 0; i < keys.length; i += 128) await this.s.delete(keys.slice(i, i + 128));

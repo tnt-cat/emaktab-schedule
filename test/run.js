@@ -947,14 +947,17 @@ check('Без сайта: можно записать своё задание', 
 {
   const lessons = Object.values((await bot.getWeek('2026-11-16')).days).flatMap((d) => d.lessons);
   const any = lessons.find((l) => /алгеб/i.test(l.subj)) || lessons[0];
-  let r = await bot.whenSearch(bot.parseWhen('когда алгебра'));
-  check('Когда: «когда алгебра» — ближайшие уроки и дни недели', /Ближайшие/.test(r) && /По дням недели/.test(r) && /\d-й урок · \d\d:\d\d–\d\d:\d\d/.test(r), r.slice(0, 200));
-  r = await bot.whenSearch(bot.parseWhen('когда у нас алгебро?'));
-  check('Когда: опечатка и «у нас» не мешают', /Ближайшие/.test(r));
+  const wt = async (q) => { const w = await bot.whenSearch(q); return Object.assign(w.html, { markup: w.markup }); };
+  let r = await wt(bot.parseWhen('когда алгебра'));
+  const wq = await bot.whenSearch(bot.parseWhen('когда алгебра'));
+  check('Когда: карточка — ближайший урок с «через…», дальше таблицей, каждую неделю, кнопка на день', /<h3>➗ Алгебра<\/h3><blockquote>📆 <b>/.test(wq.html) && /(через|завтра|идёт сейчас)/.test(wq.html)
+    && /<table bordered>/.test(wq.html) && /Каждую неделю:/.test(wq.html) && /^d:\d{4}-\d\d-\d\d$/.test(wq.markup.inline_keyboard[0][0].callback_data), wq.html.slice(0, 300));
+  r = await wt(bot.parseWhen('когда у нас алгебро?'));
+  check('Когда: опечатка и «у нас» не мешают', /Алгебра/.test(r) && /blockquote/.test(r));
   await storage.put('dop:fx', { id: 'fx', name: 'Футбол', days: [0, 2, 4], start: '16:00', end: '17:30', task: '', taskDone: false });
-  r = await bot.whenSearch(bot.parseWhen('Когда футбол'));
-  check('Когда: доп — дни, время и ближайший', /Футбол/.test(r) && /пн, ср, пт · 16:00–17:30/.test(r) && /Ближайший/.test(r));
-  r = await bot.whenSearch('бадминтон');
+  r = await wt(bot.parseWhen('Когда футбол'));
+  check('Когда: доп — дни, время и ближайший', /Футбол/.test(r) && /Пн, Ср, Пт · 16:00–17:30/.test(r) && /blockquote/.test(r), r);
+  r = await wt('бадминтон');
   check('Когда: не нашёл — пишет, какие предметы есть', /Не нашёл/.test(r) && /Предметы:/.test(r));
   await storage.delete('dop:fx');
   check('Когда: обычные сообщения не путает', bot.parseWhen('завтра') === null && !!any);
@@ -974,7 +977,13 @@ check('Без сайта: можно записать своё задание', 
   await storage.put('book:bk1', { id: 'bk1', name: 'Биология 10.pdf', pages: Array.from({ length: 12 }, (_, i) => `FID${i + 1}`), offset: 2, target: { type: 's', id: '1', name: 'Биология' } });
   let sc = await bot.bookSearchScreen('клетка');
   check('Поиск: без указателя — предлагает включить', /не включён/.test(sc.text) && kbOf({ payload: { reply_markup: sc.markup } }).some((b) => b.callback_data === 'bsi'));
-  await bot.saveBookSearch('bk1', { pages, index });
+  // текст приходит частями: первая часть стирает старое, потом книга отмечается
+  await storage.put('bookjob:bk1', { id: 'bk1', textOnly: true, name: 'Биология 10.pdf' });
+  const keys = Object.keys(index).sort();
+  await bot.bookDone({ id: 'bk1', kind: 'searchpart', first: true, pages: { 1: pages[1], 5: pages[5] }, index: Object.fromEntries(keys.filter((k) => k < 'п').map((k) => [k, index[k]])) });
+  await bot.bookDone({ id: 'bk1', kind: 'searchpart', first: false, pages: { 9: pages[9], 12: pages[12] }, index: Object.fromEntries(keys.filter((k) => k >= 'п').map((k) => [k, index[k]])) });
+  await bot.bookDone({ id: 'bk1', ok: true, kind: 'text', search: { v: 3, parts: 2, words: keys.length } }); c = take();
+  check('Поиск: текст частями — собран, книга отмечена, сообщение «готов»', (await storage.get('book:bk1')).search?.v === 3 && c.some((x) => /Поиск по словам готов/.test(text(x))) && !(await storage.get('bookjob:bk1')));
   sc = await bot.bookSearchScreen('клетка');
   check('Поиск: «клетка» находит «клетки», «клеткой», «клеток» — стр. с учётом сдвига', /3 стр\. в 1 книге/.test(sc.text) && /стр\. 3/.test(sc.text) && /<b>клетки<\/b>/.test(sc.text), sc.text);
   sc = await bot.bookSearchScreen('фотосинтез клеток');
