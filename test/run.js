@@ -100,8 +100,15 @@ http.createServer((req, res) => {
 class MemStorage {
   constructor() { this.m = new Map(); }
   async get(k) { return this.m.has(k) ? structuredClone(this.m.get(k)) : undefined; }
-  async put(k, v) { this.m.set(k, structuredClone(v)); }
-  async delete(k) { return this.m.delete(k); }
+  // как у Cloudflare: put({ключ: значение, …}) и delete([ключи]) — пачкой до 128
+  async put(k, v) {
+    if (typeof k === 'object') { if (Object.keys(k).length > 128) throw new Error('>128'); for (const [a, b] of Object.entries(k)) this.m.set(a, structuredClone(b)); return; }
+    this.m.set(k, structuredClone(v));
+  }
+  async delete(k) {
+    if (Array.isArray(k)) { if (k.length > 128) throw new Error('>128'); return k.filter((x) => this.m.delete(x)).length; }
+    return this.m.delete(k);
+  }
   async list({ prefix = '' } = {}) {
     return new Map([...this.m].filter(([k]) => k.startsWith(prefix)).sort());
   }
@@ -935,6 +942,49 @@ check('Без сайта: расписание не тянет с сайта', s
 await ns.handleUpdate({ message: { chat: { id: 77 }, text: '📖 Домашка' } }); take();
 const nsAdd = await ns.addHwStart();
 check('Без сайта: можно записать своё задание', JSON.stringify(nsAdd.markup).includes('hfree'));
+
+// поиск: «когда …»
+{
+  const lessons = Object.values((await bot.getWeek('2026-11-16')).days).flatMap((d) => d.lessons);
+  const any = lessons.find((l) => /алгеб/i.test(l.subj)) || lessons[0];
+  let r = await bot.whenSearch(bot.parseWhen('когда алгебра'));
+  check('Когда: «когда алгебра» — ближайшие уроки и дни недели', /Ближайшие/.test(r) && /По дням недели/.test(r) && /\d-й урок · \d\d:\d\d–\d\d:\d\d/.test(r), r.slice(0, 200));
+  r = await bot.whenSearch(bot.parseWhen('когда у нас алгебро?'));
+  check('Когда: опечатка и «у нас» не мешают', /Ближайшие/.test(r));
+  await storage.put('dop:fx', { id: 'fx', name: 'Футбол', days: [0, 2, 4], start: '16:00', end: '17:30', task: '', taskDone: false });
+  r = await bot.whenSearch(bot.parseWhen('Когда футбол'));
+  check('Когда: доп — дни, время и ближайший', /Футбол/.test(r) && /пн, ср, пт · 16:00–17:30/.test(r) && /Ближайший/.test(r));
+  r = await bot.whenSearch('бадминтон');
+  check('Когда: не нашёл — пишет, какие предметы есть', /Не нашёл/.test(r) && /Предметы:/.test(r));
+  await storage.delete('dop:fx');
+  check('Когда: обычные сообщения не путает', bot.parseWhen('завтра') === null && !!any);
+}
+
+// поиск по словам в книгах
+{
+  const { words, stem } = await import('../src/stem.js');
+  const { spawnSync } = await import('node:child_process');
+  const sample = ['клетка', 'клетки', 'клеткой', 'растений', 'растения', 'hujayralarning', 'o‘simlik', 'teachers', 'фотосинтез', 'фотосинтеза', 'ё-моё', '4.17', 'Ўзбекистон'];
+  const py = spawnSync('python3', ['-c', `import sys,json; sys.path.insert(0,'tools'); from stem import words, stem; print(json.dumps([stem(w) for t in json.loads(sys.argv[1]) for w in words(t)], ensure_ascii=False))`, JSON.stringify(sample)], { encoding: 'utf8' });
+  const js = sample.flatMap((t) => words(t).map(stem));
+  check('Поиск: основы слов в Python и в боте совпадают', py.status === 0 && JSON.stringify(JSON.parse(py.stdout)) === JSON.stringify(js), `${py.stdout} ${js}`);
+  const pages = { 1: 'Оглавление', 5: 'Строение клетки растений. Клетка — основа жизни.', 9: 'Фотосинтез идёт в клетках листа.', 12: 'Ткани растения состоят из клеток.' };
+  const index = {};
+  for (const [p, t] of Object.entries(pages)) for (const w of new Set(words(t))) (index[stem(w)] ||= []).push(Number(p));
+  await storage.put('book:bk1', { id: 'bk1', name: 'Биология 10.pdf', pages: Array.from({ length: 12 }, (_, i) => `FID${i + 1}`), offset: 2, target: { type: 's', id: '1', name: 'Биология' } });
+  let sc = await bot.bookSearchScreen('клетка');
+  check('Поиск: без указателя — предлагает включить', /не включён/.test(sc.text) && kbOf({ payload: { reply_markup: sc.markup } }).some((b) => b.callback_data === 'bsi'));
+  await bot.saveBookSearch('bk1', { pages, index });
+  sc = await bot.bookSearchScreen('клетка');
+  check('Поиск: «клетка» находит «клетки», «клеткой», «клеток» — стр. с учётом сдвига', /3 стр\. в 1 книге/.test(sc.text) && /стр\. 3/.test(sc.text) && /<b>клетки<\/b>/.test(sc.text), sc.text);
+  sc = await bot.bookSearchScreen('фотосинтез клеток');
+  check('Поиск: несколько слов — страницы, где есть все', /1 стр\./.test(sc.text) && /стр\. 7/.test(sc.text));
+  await bot.onSearchCallback('bsp', 'bk1', '5'); c = take();
+  check('Поиск: кнопка — присылает страницу', c.some((x) => x.method === 'sendPhoto' && x.payload.photo === 'FID5' && /стр\. 3/.test(x.payload.caption)));
+  check('Поиск: «найди …» распознаётся', bot.parseFind('Найди «клетка»') === 'клетка' && bot.parseFind('рус стр 5') === null);
+  await bot.onBookCallback('bx', 'bk1', '', '', null); take();
+  check('Поиск: удалил книгу — указатель удалён', !(await storage.list({ prefix: 'bix:bk1:' })).size && !(await storage.list({ prefix: 'btx:bk1:' })).size);
+}
 
 // выгрузка оценок в Excel
 {

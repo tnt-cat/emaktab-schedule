@@ -11,6 +11,7 @@ on:
       callback: { description: "адрес бота", required: true }
       chat: { description: "канал для страниц", required: false, default: "" }
       release: { description: "1 — взять PDF из релиза (повторная обработка)", required: false, default: "" }
+      text_only: { description: "1 — только текст для поиска по словам", required: false, default: "" }
 
 permissions:
   contents: write
@@ -45,6 +46,7 @@ jobs:
           BOOK_CALLBACK: ${{ inputs.callback }}
           BOOK_CHAT: ${{ inputs.chat }}
           BOOK_RELEASE: ${{ inputs.release }}
+          BOOK_TEXT_ONLY: ${{ inputs.text_only }}
         run: |
           export OWNER_ID=$(grep -oP 'OWNER_ID = "\K[0-9]+' wrangler.toml)
           python tools/book.py

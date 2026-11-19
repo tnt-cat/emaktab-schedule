@@ -5,6 +5,7 @@ import { decorateMarkup, withTableMode } from './emoji.js';
 import { taskMethods } from './tasks.js';
 import { gradeMethods } from './grades.js';
 import { bookMethods } from './books.js';
+import { searchMethods } from './search.js';
 import { adminMethods } from './admin.js';
 import {
   dayHtml, weekHtml, profileHtml, hwListHtml, hwItemHtml, esc, subjName, DIFF, DIFF_NAME, IMP,
@@ -43,6 +44,8 @@ const HELP = [
   '👤 Профиль — четверть, пропуски, все оценки и итог за год.',
   '⚙️ Настройки — домашка с сайта по предметам, проекты, допы, хобби, напоминания, книги.',
   '📚 Книги — пришли PDF (или ссылку на Google Диск), потом пиши <code>рус стр 51</code> или <code>инфа п18</code>.',
+  '🔎 <code>когда русский</code> — ближайшие уроки по предмету, допы и хобби.',
+  '🔎 <code>найди клетка</code> — поиск слова в книгах.',
   '',
   '🔔 Через час после уроков (без уроков — в 14:00) присылаю одну сводку напоминаний.',
   '🔄 Расписание проверяю в 00:00, 06:00, 12:00 и 18:00, новые оценки — каждые 15 минут с 8:00 до 23:00.',
@@ -939,6 +942,15 @@ export class BotLogic {
     if (link && (/drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com/.test(link[0]) || /\.pdf(\?|$)/i.test(link[0]))) {
       return this.startBook({ src: 'url', url: link[0], name: '', size: 0 });
     }
+    // «когда русский», «когда футбол»
+    const when = this.parseWhen(text);
+    if (when) return void await this.reply(await this.whenSearch(when));
+    // «найди клетка» — слова в книгах
+    const find = this.parseFind(text);
+    if (find && !this.lite) {
+      const sc = await this.bookSearchScreen(find);
+      return void await this.reply(sc.text, sc.markup || undefined);
+    }
     if (await this.onBookQuery(text)) return;
     const iso = parseDateQuery(text, today);
     if (iso) return this.showDay(iso);
@@ -1085,7 +1097,7 @@ export class BotLogic {
       }
       default: {
         const r = (await this.onTaskCallback(kind, a, b, msgId)) || (await this.onGradeCallback(kind, a, b, msgId))
-          || (await this.onBookCallback(kind, a, b, c, msgId));
+          || (await this.onSearchCallback(kind, a, b)) || (await this.onBookCallback(kind, a, b, c, msgId));
         if (typeof r === 'string') toast = r;
       }
     }
@@ -1112,7 +1124,7 @@ export class BotLogic {
   }
 
   help() {
-    return this.lite ? HELP.split('\n').filter((l) => !/Книги|книги/.test(l)).join('\n') : HELP;
+    return this.lite ? HELP.split('\n').filter((l) => !/Книги|книги|книгах/.test(l)).join('\n') : HELP;
   }
 
   // Бот пользователя с доступом: первое сообщение
@@ -1265,4 +1277,4 @@ export class BotLogic {
   }
 }
 
-Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, adminMethods);
+Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, adminMethods, searchMethods);

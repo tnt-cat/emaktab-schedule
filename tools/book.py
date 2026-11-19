@@ -39,7 +39,7 @@ def log(*a):
 
 
 def report(data):
-    r = requests.post(f"{CALLBACK}/books", json=data, headers={"X-Books-Secret": SECRET}, timeout=60)
+    r = requests.post(f"{CALLBACK}/books", json=data, headers={"X-Books-Secret": SECRET}, timeout=180)
     log("бот ответил:", r.status_code, r.text[:200])
 
 
@@ -591,7 +591,36 @@ def upload(pages):
     return ids
 
 
+# ---------- поиск по словам ----------
+def build_search(lines):
+    """Текст каждой страницы и указатель «слово → страницы» (слова приведены к основе, как в src/stem.js)."""
+    from stem import words, stem
+    pages, index = {}, {}
+    for i, ls in lines.items():
+        text = "\n".join(l[4].strip() for l in sorted(ls, key=lambda l: (round(l[1], 2), l[0])) if l[4].strip())
+        text = re.sub(r"(\w)[-‐‑]\n(\w)", r"\1\2", text)  # перенос «клет-\nка»
+        text = re.sub(r"[ \t]+", " ", text.replace("\n", " ")).strip()
+        if not text:
+            continue
+        pages[str(i)] = text[:6000]
+        for w in set(words(text)):
+            index.setdefault(stem(w), set()).add(i)
+    return {"pages": pages, "index": {k: sorted(v) for k, v in index.items()}}
+
+
+def text_only():
+    """Только текст для поиска (книга уже обработана): без загрузки страниц заново."""
+    path, _ = download()
+    pages = render(path)
+    _, _, lines, _ = analyse(path, pages)
+    search = build_search(lines)
+    log("слов в указателе:", len(search["index"]))
+    report({"id": BOOK_ID, "ok": True, "kind": "text", "search": search})
+
+
 def main():
+    if os.environ.get("BOOK_TEXT_ONLY"):
+        return text_only()
     path, name = download()
     size = os.path.getsize(path)
     log("книга:", name, size)
@@ -632,7 +661,7 @@ def main():
             icon_list.append({"fid": fid, "count": cnt, "names": []})
     report({"id": BOOK_ID, "ok": True, "name": name, "size": size, "asset": asset, "pages": ids,
             "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind,
-            "failedPages": failed_pages, "failedTasks": failed_tasks})
+            "failedPages": failed_pages, "failedTasks": failed_tasks, "search": build_search(lines)})
 
 
 if __name__ == "__main__":

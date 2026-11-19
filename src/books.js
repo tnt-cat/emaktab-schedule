@@ -17,7 +17,7 @@ const TG_LIMIT = 20 * 1024 * 1024;        // столько бот может с
 const MAX_PAGES = 40;                     // больше за раз не присылаем
 
 // Названия предметов: как предмет зовётся на сайте → как его можно писать
-const SUBJECT_ALIASES = [
+export const SUBJECT_ALIASES = [
   [/^алгеб/i, ['алгебра', 'алг', 'algebra']],
   [/^геом/i, ['геометрия', 'геом', 'geometriya']],
   [/^анг/i, ['английский', 'англ', 'english', 'ingliz']],
@@ -39,7 +39,7 @@ const SUBJECT_ALIASES = [
 ];
 
 // точку между цифрами оставляем: «4.17» — номер задания
-const norm = (s) => String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[ʻʼ‘’`]/g, "'")
+export const norm = (s) => String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[ʻʼ‘’`]/g, "'")
   .replace(/(\d)[.,](?=\d)/g, '$1\u0000').replace(/[_.,]+/g, ' ').replace(/\u0000/g, '.').replace(/\s+/g, ' ').trim();
 
 // Номера заданий: «245», «4.17». Диапазон «10-30», «4.17-4.20» (или «4.17-20»).
@@ -201,6 +201,7 @@ export const bookMethods = {
     return this.ghDispatch('books.yml', {
       id: job.id, file_id: job.fileId || '', url: job.url || '', name: job.name || '',
       callback: (await this.s.get('origin')) || '', chat: String(channel.id), release: job.src === 'release' ? '1' : '',
+      ...(job.textOnly ? { text_only: '1' } : {}),
     });
   },
 
@@ -255,6 +256,15 @@ export const bookMethods = {
     const job = await this.s.get(`bookjob:${data.id}`);
     if (!job) return { ok: false, error: 'unknown job' };
     await this.s.delete(`bookjob:${data.id}`);
+    if (job.textOnly) { // только текст для поиска по словам
+      const book = await this.s.get(`book:${data.id}`);
+      if (data.ok && data.search && book) {
+        await this.saveBookSearch(data.id, data.search);
+        const left = (await this.listPrefix('bookjob:')).filter((j) => j.textOnly).length;
+        await this.reply(`🔎 Поиск по словам готов: «${esc(book.target?.name || book.name)}».${left ? ` Ещё читаю: ${left}.` : '\nПиши, например: <code>найди клетка</code>'}`);
+      } else if (!data.ok) await this.reply(`⚠️ Не получилось прочитать текст «${esc(book?.name || job.name || 'книги')}» для поиска.`);
+      return { ok: true };
+    }
     if (!data.ok) {
       await this.s.put(`bookfail:${data.id}`, job);
       await this.reply(`❌ Не получилось обработать книгу${job.name ? ` «${esc(job.name)}»` : ''}: ${esc(String(data.error || '').slice(0, 300))}`,
@@ -270,6 +280,7 @@ export const bookMethods = {
           taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons, failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0,
         };
         await this.s.put(`book:${data.id}`, upd);
+        if (data.search) await this.saveBookSearch(data.id, data.search);
         await this.reply(`🔄 Обработал заново.\n\n${this.bookReadyText(upd)}`);
         if (icons.length && !icons.some((ic) => ic.names.length)) await this.askIconNames(data.id, 0);
         return { ok: true };
@@ -288,6 +299,9 @@ export const bookMethods = {
       taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons: data.icons || [],
       failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0,
     };
+    await this.s.put(`book:${book.id}`, book);
+    if (data.search) await this.saveBookSearch(book.id, data.search);
+    Object.assign(book, (await this.s.get(`book:${book.id}`)) || {});
     const targets = await this.bookTargets();
     const t = this.guessTarget(targets, book.name);
     const dup = t && this.bookFor(books, t.type, t.id);
@@ -677,9 +691,12 @@ export const bookMethods = {
       + `📦 Канал для страниц: ${ch ? `«${esc(ch.title)}»` : 'не подключён'}\n`
       + `${(await this.s.list({ prefix: 'bookjob:' })).size ? `⏳ В обработке: ${(await this.s.list({ prefix: 'bookjob:' })).size}\n` : ''}\n`
       + (lines.length ? lines.join('\n') : 'Пока пусто. Пришли PDF прямо в чат (до 20 МБ) или ссылку на Google Диск.')
-      + '\n\nСтраницы: <code>рус стр 51</code>, <code>рус стр 51-53</code>\nПараграф: <code>инфа п18</code>\nЗадание: <code>рус п18 №5</code>, <code>рус стр 51 №3</code>, <code>рус №245</code>';
+      + '\n\nСтраницы: <code>рус стр 51</code>, <code>рус стр 51-53</code>\nПараграф: <code>инфа п18</code>\nЗадание: <code>рус п18 №5</code>, <code>рус стр 51 №3</code>, <code>рус №245</code>'
+      + '\nПоиск по словам: <code>найди клетка</code>';
     const rows = books.map((b) => [btn(`${b.kind === 'collection' ? '📸' : '📚'} ${b.target?.name || b.name}${b.kind === 'collection' ? ` · ${b.name}` : ''}`.slice(0, 40), `bo:${b.id}`)]);
     rows.push([btn(`📖 Страницы при «Начать»: ${st.bookPages === false ? 'выкл' : 'вкл'}`, 'bt')]);
+    const noSearch = books.filter((b) => b.kind !== 'collection' && !b.search).length;
+    if (noSearch) rows.push([btn(`🔎 Включить поиск по словам (${noSearch})`, 'bsi')]);
     rows.push([btn('📸 Задачник из фото', 'bcn'), btn(ch ? '📦 Сменить канал' : '📦 Подключить канал', 'bch')]);
     rows.push([btn('◀ Настройки', 'sm:')]);
     return { text, markup: kb(rows) };
@@ -717,7 +734,7 @@ export const bookMethods = {
         const t = (await this.bookTargets()).find((x) => x.type === b && String(x.id) === c);
         if (!t) return 'Не нашёл, к чему привязать';
         const old = this.bookFor(await this.books(), t.type, t.id);
-        if (old && old.id !== book.id && book.kind !== 'collection' && old.kind !== 'collection') { await this.ghDeleteAsset(old.asset); await this.s.delete(`book:${old.id}`); }
+        if (old && old.id !== book.id && book.kind !== 'collection' && old.kind !== 'collection') { await this.ghDeleteAsset(old.asset); await this.s.delete(`book:${old.id}`); await this.dropBookSearch(old.id); }
         book.target = { type: t.type, id: t.id, name: t.name };
         await this.s.put(`book:${a}`, book);
         if (book.kind === 'collection') {
@@ -743,7 +760,7 @@ export const bookMethods = {
       }
       case 'bd': case 'bx': { // удалить
         const book = await this.s.get(`book:${a}`);
-        if (book) { await this.ghDeleteAsset(book.asset); await this.s.delete(`book:${a}`); }
+        if (book) { await this.ghDeleteAsset(book.asset); await this.s.delete(`book:${a}`); await this.dropBookSearch(a); }
         if (kind === 'bd') { await editText('🗑 Книгу удалил.'); return true; }
         const s = await this.booksMenu();
         await editText(s.text, s.markup);
