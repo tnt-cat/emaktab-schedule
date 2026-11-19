@@ -35,7 +35,10 @@ export function nameScore(q, aliases) {
 // («герман» и «гермафродит» — разные слова, хоть и начинаются одинаково).
 export function stemQuality(w, st) {
   if (w === st) return 3;
-  if (w.startsWith(st) && (st.length >= 4 || w.length - st.length <= 2)) return 2;
+  // короткие слова («гей», «кит») — только точно; длинные — продолжение не больше чем на 2 буквы
+  // («герман» → «германск» да, «путин» → «путинцев» нет)
+  if (st.length < 4) return 0;
+  if (w.startsWith(st) && w.length - st.length <= 2) return 2;
   let cp = 0;
   while (cp < w.length && cp < st.length && w[cp] === st[cp]) cp++;
   return cp >= 4 && cp >= Math.min(w.length, st.length) - 1 && Math.abs(w.length - st.length) <= 2 ? 1 : 0;
@@ -43,8 +46,12 @@ export function stemQuality(w, st) {
 export const stemMatch = (w, st) => stemQuality(w, st) > 0;
 
 const ordinal = (n) => `${n}-й`;
-export const SEARCH_V = 2; // версия разбора текста книг: старее — предлагаем перечитать
+export const SEARCH_V = 3; // версия разбора текста книг: старее — предлагаем перечитать
 const kb = (rows) => ({ inline_keyboard: rows });
+// Текст из книги — только как текст: ники, ссылки и хэштеги не должны становиться кликабельными
+const WJ = '\u2060';
+export const safeText = (html) => html.replace(/([@#])(?=\w)/g, `$1${WJ}`).replace(/:\/\//g, `:${WJ}//`).replace(/\bwww\./gi, (m) => `www${WJ}.`)
+  .replace(/\.(uz|ru|com|org|net)\b/gi, `${WJ}.$1`);
 const btn = (text, data) => ({ text, callback_data: data });
 
 export const searchMethods = {
@@ -232,7 +239,7 @@ export const searchMethods = {
   snippet(text, stems) {
     const t = this.tokens(text);
     const marks = t.filter((x) => stems.some((st) => stemMatch(x.s, st)));
-    if (!marks.length) return esc(this.cutWords(text, 0, 160));
+    if (!marks.length) return null; // слова в тексте нет — такую находку не показываем
     const ph = stems.length > 1 ? this.phraseSpan(text, stems) : null;
     const bestQ = (x) => Math.max(...stems.map((st) => stemQuality(x.s, st)));
     const at = ph ? ph[0] : marks.reduce((a, x) => (bestQ(x) > bestQ(a) ? x : a), marks[0]);
@@ -255,7 +262,7 @@ export const searchMethods = {
       pos = x.b;
     }
     out += esc(text.slice(pos, to));
-    return `${from > 0 && !sb ? '…' : ''}${out.trim()}${to < text.length && !fwd ? '…' : ''}`;
+    return safeText(`${from > 0 && !sb ? '…' : ''}${out.trim()}${to < text.length && !fwd ? '…' : ''}`);
   },
 
   // первые ~n знаков, не разрывая слово
@@ -289,23 +296,29 @@ export const searchMethods = {
       }
       return { text: text + notAll, markup: rows.length ? kb(rows) : null };
     }
-    const page = hits.slice(offset, offset + 8);
+    // показываем только находки, где слово правда видно в тексте страницы
+    const page = [];
+    let next = offset;
+    while (page.length < 8 && next < hits.length) {
+      const h = hits[next++];
+      const sn = this.snippet((await this.s.get(`btx:${h.book.id}:${h.page}`)) || '', stems);
+      if (sn) page.push({ ...h, sn });
+    }
+    if (!page.length) return { text: `🔎 «${esc(query)}» в книгах не нашёл.${notAll}`, markup: fix.length ? kb(fix) : null };
     const nBooks = new Set(hits.map((h) => h.book.id)).size;
-    const lines = [];
-    for (const [i, h] of page.entries()) {
-      const text = (await this.s.get(`btx:${h.book.id}:${h.page}`)) || '';
+    const lines = page.map((h, i) => {
       const printed = h.page - (h.book.offset || 0);
       const bic = (h.book.target?.type === 's' && subjIc(h.book.target.name)) || '📗';
-      lines.push(`<b>${offset + i + 1}.</b> ${bic} ${esc(h.book.target?.name || h.book.name)} · стр. ${printed > 0 ? printed : `${h.page} (в PDF)`}${h.phrase ? ' · <i>фраза целиком</i>' : ''}\n${this.snippet(text, stems)}`);
-    }
+      return `<b>${offset + i + 1}.</b> ${bic} ${esc(h.book.target?.name || h.book.name)} · стр. ${printed > 0 ? printed : `${h.page} (в PDF)`}${h.phrase ? ' · <i>фраза целиком</i>' : ''}\n${h.sn}`;
+    });
     const rows = [];
     for (let i = 0; i < page.length; i += 4) {
       rows.push(page.slice(i, i + 4).map((h, j) => btn(`📄 ${offset + i + j + 1}`, `bsp:${h.book.id}:${h.page}`)));
     }
     const p = partOnly ? ':p' : '';
     const nav = [];
-    if (offset > 0) nav.push(btn('◀ Назад', `bsq:${Math.max(0, offset - 8)}${p}`));
-    if (offset + 8 < hits.length) nav.push(btn('Ещё ▶', `bsq:${offset + 8}${p}`));
+    if (offset > 0) nav.push(btn('◀ В начало', `bsq:0${p}`));
+    if (next < hits.length) nav.push(btn('Ещё ▶', `bsq:${next}${p}`));
     if (nav.length) rows.push(nav);
     rows.push(...fix);
     const head = `🔎 «${esc(query)}» — ${hits.length}${hits.length >= 200 ? '+' : ''} стр. в ${nBooks} ${nBooks === 1 ? 'книге' : 'книгах'}`

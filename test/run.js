@@ -1002,6 +1002,17 @@ check('Без сайта: можно записать своё задание', 
   const long = 'Слово '.repeat(60) + 'Германия объединилась в 1871 году под руководством Пруссии и Бисмарка. ' + 'Потом '.repeat(60);
   const sn = bot.snippet(long, [stem('германия')]);
   check('Поиск: длинный текст — начало предложения и его конец', sn.startsWith('<b>Германия</b>') === false ? /^…?[А-Яа-я]+ /.test(sn) && /Бисмарка\.$/.test(sn) : /Бисмарка\.$/.test(sn), sn);
+  // короткое слово — только точно; «путин» ≠ «путинцеву»; находка без слова в тексте не показывается; ники и ссылки не кликабельны
+  const pages4 = { 1: 'Билл Гейтс основал Microsoft.', 2: 'Путинцеву написали письмо.', 3: 'Пишите @edurtm_uz или на www.edu.uz — «Путин» здесь.', 4: 'Шапка страницы.' };
+  const index4 = {};
+  for (const [p, t] of Object.entries(pages4)) for (const w of new Set(words(t))) (index4[stem(w)] ||= []).push(Number(p));
+  (index4[stem('путин')] ||= []).push(4); // слово есть в указателе, но не в тексте страницы
+  await bot.saveBookSearch('bk2', { v: 3, pages: pages4, index: index4 });
+  sc = await bot.bookSearchScreen('гей');
+  check('Поиск: «гей» не находит «Гейтс»', /не нашёл/.test(sc.text), sc.text);
+  sc = await bot.bookSearchScreen('Путин');
+  check('Поиск: «Путин» — только стр. 3, без «Путинцеву» и без страницы, где слова не видно', /1 стр\.|— [12] стр/.test(sc.text) && /стр\. 3/.test(sc.text) && !/Путинцеву/.test(sc.text) && !/стр\. 4/.test(sc.text), sc.text);
+  check('Поиск: ники и ссылки из книги не кликабельны', /@\u2060edurtm_uz/.test(sc.text) && !/@edurtm_uz/.test(sc.text) && /www\u2060\./.test(sc.text), sc.text);
   await bot.onBookCallback('bx', 'bk2', '', '', null); take();
   await bot.onSearchCallback('bsp', 'bk1', '5'); c = take();
   check('Поиск: кнопка — присылает страницу', c.some((x) => x.method === 'sendPhoto' && x.payload.photo === 'FID5' && /стр\. 3/.test(x.payload.caption)));

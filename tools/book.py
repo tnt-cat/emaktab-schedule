@@ -599,12 +599,15 @@ def upload(pages):
 # (буквы вида «Æ», «Ð» — шрифт без нормальной кодировки) распознаём заново.
 SOFT = "-\u2010\u2011\u00ad"
 BAD_CHARS = re.compile(r"[\u00c0-\u024f\ufffd\ue000-\uf8ff]")
+# перенос, оставшийся посреди слова: «счита л - ся», «кор и - дором»
+SPLIT_HYPHEN = re.compile(r"[а-яёa-z]\s?[-\u2010\u2011\u00ad]\s[а-яёa-z]")
+# ники, ссылки, хэштеги — из книги в бота не переносим
+JUNK_TOKEN = re.compile(r"(?:[@#]\w[\w.]*|https?://\S+|www\.\S+|\S+\.(?:uz|ru|com|org|net)\b\S*)", re.I)
 
 
 def join_lines(lines):
-    """Строки блока → текст: перенос «клет-»+«ка» склеиваем; без дефиса — оставляем как есть.
-    Возвращает (текст, склейки-кандидаты для указателя: «Зира»+«булакский» → «зирабулакский»)."""
-    out, glued = "", []
+    """Строки блока → текст: перенос «клет-»+«ка» склеиваем, остальное — через пробел."""
+    out = ""
     for ln in lines:
         ln = ln.strip()
         if not ln:
@@ -614,12 +617,8 @@ def join_lines(lines):
         elif out[-1] in SOFT and len(out) > 1 and out[-2].isalpha() and ln[0].isalpha():
             out = out[:-1] + ln
         else:
-            last = re.search(r"(\w+)$", out)
-            first = re.match(r"(\w+)", ln)
-            if last and first and ln[0].islower() and last.group(1)[-1].isalpha():
-                glued.append(last.group(1) + first.group(1))
             out = out + " " + ln
-    return out, glued
+    return out
 
 
 def layer_blocks(pdf):
@@ -652,35 +651,57 @@ def ocr_blocks(img):
 
 
 def layer_ok(blocks):
+    """Годится ли текстовый слой страницы: есть текст, нет «Æ»-мусора, слова не порваны переносами и пробелами."""
     text = " ".join(" ".join(b) for b in blocks)
     letters = sum(ch.isalpha() for ch in text)
     if letters < 40:
         return False
-    return len(BAD_CHARS.findall(text)) <= max(2, letters * 0.003)
+    if len(BAD_CHARS.findall(text)) > max(2, letters * 0.003):
+        return False
+    words = re.findall(r"\w+", text.lower())
+    if len(SPLIT_HYPHEN.findall(text.lower())) > max(3, len(words) * 0.01):
+        return False
+    # одиночные буквы, которые не бывают отдельными словами («счита л ся»)
+    singles = sum(1 for w in words if len(w) == 1 and w.isalpha() and w not in "вксуоиаяб")
+    return singles <= max(4, len(words) * 0.03)
+
+
+def norm_line(t):
+    return re.sub(r"\s+", " ", re.sub(r"\d+", "#", t.lower())).strip()
 
 
 def build_search(pdf, pages):
     """Текст каждой страницы и указатель «слово → страницы» (слова приведены к основе, как в src/stem.js)."""
     from stem import words, stem
     layer = layer_blocks(pdf)
-    need = [i for i in range(1, len(pages) + 1) if not layer_ok(layer.get(i, []))]
-    log(f"поиск: текстовый слой годится на {len(pages) - len(need)} стр., распознаю {len(need)}")
+    n = len(pages)
+    need = [i for i in range(1, n + 1) if not layer_ok(layer.get(i, []))]
+    log(f"поиск: текстовый слой годится на {n - len(need)} стр., распознаю {len(need)}")
     with ThreadPoolExecutor(4) as ex:
         ocred = dict(zip(need, ex.map(lambda i: ocr_blocks(pages[i - 1]), need)))
+    blocks = {i: (ocred.get(i) or layer.get(i, [])) for i in range(1, n + 1)}
+    # колонтитулы и водяные знаки: одна и та же строка на многих страницах («Respublika ta'lim markazi»)
+    seen = Counter()
+    for i, bs in blocks.items():
+        seen.update({norm_line(l) for b in bs for l in b if norm_line(l)})
+    limit = max(4, int(n * 0.15))
+    boiler = {k for k, c in seen.items() if c >= limit}
+    log(f"поиск: убрал повторяющиеся строки: {len(boiler)}")
     texts, index = {}, {}
-    for i in range(1, len(pages) + 1):
-        parts, glued = [], []
-        for b in ocred.get(i) or layer.get(i, []):
-            t, g = join_lines(b)
-            parts.append(t)
-            glued += g
+    for i in range(1, n + 1):
+        parts = []
+        for b in blocks[i]:
+            lines = [JUNK_TOKEN.sub(" ", l) for l in b if norm_line(l) not in boiler]
+            t = join_lines(lines)
+            if re.search(r"\w", t):
+                parts.append(t)
         text = re.sub(r"\s+", " ", "\n".join(parts)).strip()
         if not text:
             continue
-        texts[str(i)] = text[:6000]
-        for w in set(words(text)) | set(words(" ".join(glued))):
+        texts[str(i)] = text[:20000]
+        for w in set(words(text)):
             index.setdefault(stem(w), set()).add(i)
-    return {"v": 2, "pages": texts, "index": {k: sorted(v) for k, v in index.items()}}
+    return {"v": 3, "pages": texts, "index": {k: sorted(v) for k, v in index.items()}}
 
 
 def text_only():
