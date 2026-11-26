@@ -189,6 +189,9 @@ export const searchMethods = {
   // Каждая буква указателя приходит ровно в одной части.
   async saveSearchPart(id, part) {
     if (part.first) await this.dropBookSearch(id);
+    // сколько места занимает поиск этой книги (для «Памяти» в пульте)
+    const bytes = JSON.stringify(part.pages || {}).length + JSON.stringify(part.index || {}).length;
+    await this.s.put(`bsize:${id}`, (part.first ? 0 : (await this.s.get(`bsize:${id}`)) || 0) + bytes);
     const put = async (entries) => { for (let i = 0; i < entries.length; i += 128) await this.s.put(Object.fromEntries(entries.slice(i, i + 128))); };
     await put(Object.entries(part.pages || {}).map(([p, t]) => [`btx:${id}:${p}`, t]));
     const chunks = {};
@@ -201,7 +204,8 @@ export const searchMethods = {
   async saveBookSearch(id, search) {
     if (search.parts) {
       const book = await this.s.get(`book:${id}`);
-      if (book) await this.s.put(`book:${id}`, { ...book, search: { at: Date.now(), v: search.v || 1, words: search.words || 0 } });
+      const bytes = (await this.s.get(`bsize:${id}`)) || 0;
+      if (book) await this.s.put(`book:${id}`, { ...book, search: { at: Date.now(), v: search.v || 1, words: search.words || 0, bytes } });
       return;
     }
     for (const prefix of [`btx:${id}:`, `bix:${id}:`]) {
@@ -218,6 +222,7 @@ export const searchMethods = {
   },
 
   async dropBookSearch(id) {
+    await this.s.delete(`bsize:${id}`);
     for (const prefix of [`btx:${id}:`, `bix:${id}:`]) {
       const keys = [...(await this.s.list({ prefix })).keys()];
       for (let i = 0; i < keys.length; i += 128) await this.s.delete(keys.slice(i, i + 128));

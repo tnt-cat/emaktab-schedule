@@ -334,7 +334,7 @@ export const adminMethods = {
 
   async memoryData(dbSize) {
     const groups = [
-      ['🔎 Поиск по книгам', /^(btx:|bix:|bookSearchQ)/],
+      ['🔎 Поиск по книгам', /^(btx:|bix:|bookSearchQ|bsize:)/],
       ['📚 Книги и задачники', /^(book|bookjob|bookfail)/],
       ['📅 Расписание и оценки с сайта', /^(week:|q\d*:|qx\d*:|ctx|quarter|seenMarks|lastScores|snap:|old:|marksParser|lastCheck|lastGradesCheck)/],
       ['📖 Домашка', /^(myhw:|hwindex|hwstate|hw:)/],
@@ -345,10 +345,16 @@ export const adminMethods = {
       ['👥 Пользователи и пульт', /^(users|admins|strangers|blocked|pin|apwait|pinOk|apMsgs|apOpen|apnonce|appRate)/],
     ];
     const out = Object.fromEntries([...groups.map(([n]) => [n, 0]), ['⚙️ Настройки и прочее', 0]]);
-    for (const [k, v] of await this.s.list()) {
-      const size = k.length + JSON.stringify(v ?? null).length;
+    // поиск по книгам — тысячи записей: не читаем их (бот не успевал), берём размер, записанный при сохранении
+    const add = (k, v) => {
       const g = groups.find(([, re]) => re.test(k));
-      out[g ? g[0] : '⚙️ Настройки и прочее'] += size;
+      out[g ? g[0] : '⚙️ Настройки и прочее'] += k.length + JSON.stringify(v ?? null).length;
+    };
+    for (const [start, end] of [[undefined, 'bix:'], ['bix;', 'btx:'], ['btx;', undefined]]) {
+      for (const [k, v] of await this.s.list({ ...(start ? { start } : {}), ...(end ? { end } : {}) })) add(k, v);
+    }
+    for (const b of Object.values(Object.fromEntries(await this.s.list({ prefix: 'book:' })))) {
+      if (b?.search) out['🔎 Поиск по книгам'] += b.search.bytes || (b.search.words || 0) * 60;
     }
     return { groups: out, total: dbSize ?? Object.values(out).reduce((a, b) => a + b, 0) };
   },

@@ -26,7 +26,8 @@ function mergeHalf(cur, prev) {
   for (const s of cur.subjects) {
     const p = prev.subjects.find((x) => x.id === s.id);
     if (!s.half || !p) continue;
-    s.marks = [...p.marks, ...s.marks];
+    // оценки прошлой четверти помечаем: они не «новые», даже если бот их ещё не видел
+    s.marks = [...p.marks.map((m) => ({ ...m, prev: true })), ...s.marks];
     s.absences = [...(p.absences || []), ...(s.absences || [])];
     s.simpleCount += p.simpleCount;
     s.testSum += p.testSum;
@@ -83,6 +84,8 @@ export const gradeMethods = {
       for (const m of s.marks) {
         if (!m.id || seen.has(m.id)) continue;
         seen.add(m.id);
+        // оценки прошлой четверти (полугодовые предметы) и выставленные до начала четверти — не новые
+        if (m.prev || (q.start && m.date && m.date < q.start)) continue;
         fresh.push({ s, m });
       }
     }
@@ -151,7 +154,7 @@ export const gradeMethods = {
       rows.push(subj.slice(i, i + 2).map((s) => btn(`${subjLabel(s.name)}${s.half ? '*' : ''} · ${s.five ? fmtAvg(avg5(s)) : score(s) ?? '—'}`, `gs:${s.id}:${n}`)));
     }
     rows.push(this.quarterTabs('gl:', n, current));
-    rows.push([btn('📅 Итог за год', 'gy')]);
+    rows.push([btn('📅 Итог за год', 'gy'), btn('◀ Профиль', 'pf')]);
     return { html: `<h2>📝 Оценки · ${n + 1} четверть</h2><p>Выбери предмет. Число — ${q.five ? 'средняя оценка' : 'баллы'}.</p>`, markup: kb(rows) };
   },
 
@@ -235,7 +238,7 @@ export const gradeMethods = {
       + `<table bordered striped><tr><th>Предмет</th>${head}</tr>${rows}</table>`
       + (qs.some((q) => q?.five) ? '<p><i>Оценка за четверть, а пока её нет — средняя.</i></p>'
         : '<p><i>Число — баллы за четверть, в скобках — выставленная оценка.</i></p>');
-    return { html: h, markup: kb([[btn('◀ Оценки', 'gl:')]]) };
+    return { html: h, markup: kb([[btn('◀ Оценки', 'gl:0'), btn('◀ Профиль', 'pf')]]) };
   },
 
   // ---------- выгрузка оценок в Excel: по годам и четвертям ----------
@@ -364,7 +367,13 @@ export const gradeMethods = {
         ? this.tg.call('editMessageText', { chat_id: this.owner, message_id: msgId, text: sc.text, parse_mode: 'HTML', reply_markup: kb(sc.rows) })
         : this.tg.send(this.owner, sc.text, { reply_markup: kb(sc.rows) }));
       const years = await this.exportYears();
-      if (kind === 'xp') { await send(this.exportYearsScreen(years, 'x')); return true; }
+      if (kind === 'xp') {
+        const sc = this.exportYearsScreen(years, 'x');
+        if (msgId) await this.tg.call('editMessageText', { chat_id: this.owner, message_id: msgId, text: sc.text, parse_mode: 'HTML', reply_markup: kb([...sc.rows, [btn('◀ Профиль', 'pf')]]) })
+          .then((r) => (r?.ok === false ? this.tg.send(this.owner, sc.text, { reply_markup: kb([...sc.rows, [btn('◀ Профиль', 'pf')]]) }) : r));
+        else await send(sc);
+        return true;
+      }
       if (kind === 'xy') {
         const y = years[Number(a)];
         if (y) await send({ ...this.exportQuarterScreen(y, 'x'), rows: [...this.exportQuarterScreen(y, 'x').rows, [btn('◀ Годы', 'xp')]] });
@@ -375,18 +384,16 @@ export const gradeMethods = {
       return true;
     }
     const edit = (s) => this.tg.editRich(this.owner, msgId, s.html, { reply_markup: s.markup });
+    // переходы внутри профиля — в этом же сообщении, у каждого экрана есть «◀ Назад»
+    const show = async (s) => { if (msgId) await edit(s); else await this.tg.sendRich(this.owner, s.html, { reply_markup: s.markup }); };
+    if (kind === 'pf') { await show({ html: await this.profileScreen(), markup: this.profileMarkup() }); return true; }
     if (kind === 'gl') {
-      const s = await this.gradesList(a);
-      // «gl:» — вход (новое сообщение), «gl:N» — переключение четверти (правим это же сообщение)
-      if (a !== '' && msgId) await edit(s); else await this.tg.sendRich(this.owner, s.html, { reply_markup: s.markup });
+      const s = await this.gradesList(a === '' ? '' : a);
+      await show(s);
       return true;
     }
     if (kind === 'gs') { await edit(await this.subjectScreen(a, b)); return true; }
-    if (kind === 'gy') {
-      const s = await this.yearScreen();
-      await this.tg.sendRich(this.owner, s.html, { reply_markup: s.markup });
-      return true;
-    }
+    if (kind === 'gy') { await show(await this.yearScreen()); return true; }
     return false;
   },
 };

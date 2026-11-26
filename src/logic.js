@@ -567,6 +567,10 @@ export class BotLogic {
     return { html: weekHtml(monday, list, { note }), markup: this.weekKeyboard(monday) };
   }
 
+  profileMarkup() {
+    return kb([[btn('📝 Оценки', 'gl:'), btn('📅 Итог за год', 'gy')], [btn('📥 Скачать оценки (Excel)', 'xp')]]);
+  }
+
   async profileScreen({ tableMode = null } = {}) {
     if (this.nosite) return '<p>👤 Профиль берётся из дневника eMaktab — в режиме «без сайта» его нет.</p>';
     const ctx = await this.context();
@@ -891,8 +895,7 @@ export class BotLogic {
       return void await rich(s.html, s.markup);
     }
     if (cmd === '/profile' || text === BTN.profile) {
-      const prow = [[btn('📝 Оценки', 'gl:'), btn('📅 Итог за год', 'gy')], [btn('📥 Скачать оценки (Excel)', 'xp')]];
-      return void await rich(await this.profileScreen(), kb(prow));
+      return void await rich(await this.profileScreen(), this.profileMarkup());
     }
     if (cmd === '/grades') {
       const s = await this.gradesList('');
