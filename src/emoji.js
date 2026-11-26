@@ -175,7 +175,7 @@ function decorateButton(b) {
   const [, mark = '', emoji, rest] = m;
   const out = { ...b };
   const style = STYLE[emoji.replace('\uFE0F', '')] || STYLE[emoji];
-  if (style) out.style = style;
+  if (style && b.callback_data) out.style = style; // цвет только у кнопок в сообщениях, нижние — без цвета
   const key = (REPLACE.find(([e]) => e === emoji) || BUTTON_EXTRA.find(([e]) => e === emoji))?.[1];
   if (key && UIMAP?.[key]) {
     out.icon_custom_emoji_id = UIMAP[key];

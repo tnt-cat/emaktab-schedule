@@ -2,6 +2,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { BotLogic } from './logic.js';
 import { esc } from './render.js';
+import { FakeEmaktab } from './sandbox.js';
 import { APP_HTML, APP_JS, SEC_HEADERS, checkInitData } from './app.js';
 
 async function webhookSecret(env, kind = 'webhook') {
@@ -109,6 +110,13 @@ export class Bot extends DurableObject {
   build() {
     const p = this.profile;
     let env = this.e;
+    if (p?.sandbox) {
+      // демо-бот для /test: придуманный дневник, сообщения — владельцу
+      env = { ...this.e, LITE: '', MODE: 'full', NOSITE: '', SANDBOX: '1', EMAKTAB_LOGIN: 'demo', EMAKTAB_PASSWORD: 'demo' };
+      this.logic = new BotLogic({ storage: this.c.storage, env, scheduler: null, ai: (op, m) => mainStub(this.e).aiQuota(op, m) });
+      this.logic.em = new FakeEmaktab(this.c.storage);
+      return;
+    }
     if (p) {
       // старый бот сестры мог получать логин из секретов GitHub
       const legacy = p.legacy || p.mode === undefined; // старый бот сестры: логин из секретов GitHub
@@ -128,6 +136,7 @@ export class Bot extends DurableObject {
       claim: p ? (pid) => mainStub(this.e).claimDiary(String(p.ownerId), pid) : null,
       wipe: p ? () => this.userWipe() : null,
       ai: p ? (op, m) => mainStub(this.e).aiQuota(op, m) : null,
+      sandbox: p ? null : (op, arg) => this.e.BOT.get(this.e.BOT.idFromName('sandbox')).sandbox(op, arg),
       seal: { enc: (o) => encrypt(this.key, o), dec: (b) => decrypt(this.e, b) },
     });
     if (!p) {
@@ -183,6 +192,19 @@ export class Bot extends DurableObject {
   async bookDone(data) { await this.logic.countReq('books'); return this.logic.bookDone(data); }
   resetPin() { return this.logic.resetOwnerPin(); }
   aiQuota(op, m) { return this.logic.aiQuotaLocal(op, m); }
+  // демо-бот (/test)
+  async sandbox(op, arg) {
+    if (!this.profile?.sandbox || op === 'reset') {
+      if (op === 'reset') await this.c.storage.deleteAll();
+      this.profile = { sandbox: true };
+      await this.c.storage.put('profile', this.profile);
+      this.build();
+      if (op === 'reset') return true;
+    }
+    if (op === 'update') return this.logic.handleUpdate(arg);
+    if (op === 'enter') return this.logic.sandboxEnter();
+    return this.logic.sandboxAction(op);
+  }
   // один дневник eMaktab — один человек
   async claimDiary(uid, pid) {
     const ownerPid = String((await this.c.storage.get('ctx'))?.personId || '');

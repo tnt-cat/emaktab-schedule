@@ -11,6 +11,8 @@ import { adminMethods } from './admin.js';
 import { aiMethods } from './ai.js';
 import { wordMethods, parseWordLines } from './words.js';
 import { examMethods } from './exams.js';
+import { testMethods } from './checks.js';
+import { sandboxMethods, SANDBOX_EXIT } from './sandbox.js';
 import {
   dayHtml, weekHtml, profileHtml, hwListHtml, hwItemHtml, esc, subjName, DIFF, DIFF_NAME, IMP,
   subjIc, subjLabel,
@@ -52,7 +54,7 @@ const HELP = [
   '🔎 <code>найди клетка</code> — поиск слова в книгах.',
   '🔤 <code>слова: apple — яблоко</code> — тренажёр слов (карточки, тест, на слух).',
   '📝 <code>хим соч 20.12</code> — напомню о СОР/СОЧ (из дневника нахожу сам).',
-  '🤖 <code>вопрос: …</code>, <code>кратко п24 рус</code> — ИИ.',
+  '🤖 Спроси или дай задание: <code>почему небо голубое?</code>, <code>ответь на вопросы п24 рус</code>, <code>кратко п24 рус</code>.',
   '',
   '🔔 Через час после уроков присылаю одну сводку напоминаний.',
 ].join('\n');
@@ -63,7 +65,9 @@ const btn = (text, data) => ({ text, callback_data: data });
 export class AuthBlocked extends Error {}
 
 export class BotLogic {
-  constructor({ storage, env, fetchImpl, scheduler, sister, creds, seal, claim, wipe, ai }) {
+  constructor({ storage, env, fetchImpl, scheduler, sister, creds, seal, claim, wipe, ai, sandbox }) {
+    this.sandboxHook = sandbox || null; // демо-режим /test (только у основного бота)
+    this.sandbox = env.SANDBOX === '1'; // это сам демо-бот
     this.aiHook = ai || null;       // общий лимит ИИ (считает основной бот)
     this.claimHook = claim || null; // один дневник — один человек (проверяет основной бот)
     this.wipeHook = wipe || null;   // стереть свои данные
@@ -773,6 +777,12 @@ export class BotLogic {
       if (u.message) await this.tg.send(chatId, 'Это личный бот 🙂');
       return;
     }
+    // /test и демо-режим: всё, что про проверку, — основной бот; остальное в демо уходит демо-боту
+    if (this.users && this.sandboxHook) {
+      const t = u.message?.text?.trim() || '';
+      if (/^\/test(@\w+)?$/i.test(t) || u.callback_query?.data?.startsWith('tst:') || t === SANDBOX_EXIT) return this.onTestUpdate(u);
+      if (await this.s.get('sandboxOn')) return void await this.sandboxHook('update', u);
+    }
     // «чистый чат»: новая команда убирает прошлые ответы бота и само сообщение с командой.
     // Уведомления (оценки, сводка, изменения расписания), фото и страницы книг не трогаем.
     const clean = (await this.settings()).cleanChat !== false;
@@ -882,7 +892,9 @@ export class BotLogic {
 
   // Нижние кнопки: новые или старые (переключатель в настройках)
   async keyboard() {
-    return (await this.uiMode()) === 'old' ? MAIN_KEYBOARD : this.newKeyboard();
+    const k = (await this.uiMode()) === 'old' ? MAIN_KEYBOARD : this.newKeyboard();
+    if (!this.sandbox) return k;
+    return { ...k, keyboard: [...k.keyboard, [{ text: SANDBOX_EXIT }]], input_field_placeholder: '🧪 Демо: пиши и нажимай что угодно' };
   }
 
   // Прислать нижние кнопки (это сообщение остаётся в чате, прошлое такое — удаляется)
@@ -895,6 +907,7 @@ export class BotLogic {
     const plain = (t) => t.replace(/^\S+\s/u, '');
     const text = Object.values(BTN).find((b) => b === raw || plain(b) === raw || plain(b) === plain(raw)) || raw;
     const cmd = text.split(/[\s@]/)[0].toLowerCase();
+    if (cmd === '/test') return; // проверка — только у владельца (её ловит основной бот), остальным молчим
     const isMenu = text.startsWith('/') || this.isMenuText(raw);
     const state = await this.s.get('state');
     if (state && isMenu) await this.s.delete('state');
@@ -1018,6 +1031,7 @@ export class BotLogic {
     if (await this.onBookQuery(text)) return;
     const iso = parseDateQuery(text, today);
     if (iso) return this.showDay(iso);
+    if (this.env.AI && this.looksLikeQuestion(text)) return this.aiAnswer(text); // похоже на вопрос или задание — отвечает ИИ
     await this.reply(`Не понял 🤔\n\n${this.help()}`);
   }
 
@@ -1319,6 +1333,7 @@ export class BotLogic {
       drop_pending_updates: true,
     });
     const cmds = await this.tg.call('setMyCommands', { commands: this.commandList() });
+    await this.announceChecks().catch(() => {});
     // /pult — скрытая команда: ни в одном меню её нет (убираем старые личные меню с ней)
     await this.setAdminCommands(this.owner);
     for (const id of Object.keys(await this.getAdmins())) await this.setAdminCommands(id);
@@ -1349,4 +1364,4 @@ export class BotLogic {
   }
 }
 
-Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, adminMethods, searchMethods, uiMethods, aiMethods, wordMethods, examMethods);
+Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, adminMethods, searchMethods, uiMethods, aiMethods, wordMethods, examMethods, testMethods, sandboxMethods);

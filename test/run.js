@@ -142,7 +142,7 @@ await new Promise((r) => setTimeout(r, 200));
 let r = await bot.setup('https://example.workers.dev', 'sec');
 let c = take();
 check('setup: webhook + команды + первый снимок', r.webhook && r.commands && r.firstCheck === 'ok');
-check('setup: без лишних сообщений (разве что пропущенная сводка и тихое обновление кнопок)', c.filter((x) => x.method.startsWith('send')).every((x) => /Напоминания|Кнопки обновлены/.test(text(x))));
+check('setup: без лишних сообщений (разве что пропущенная сводка и тихое обновление кнопок)', c.filter((x) => x.method.startsWith('send')).every((x) => /Напоминания|Кнопки обновлены|Бот обновился/.test(text(x))));
 const kbMsg = c.find((x) => /Кнопки обновлены/.test(text(x)));
 check('setup: новые нижние кнопки присланы тихо и сообщение с ними остаётся', kbMsg?.payload.disable_notification && !!(await storage.get('kbMsg')));
 check('/start первым в списке команд', c.find((x) => x.method === 'setMyCommands')?.payload.commands[0].command === 'start');
@@ -836,7 +836,7 @@ check('Владелец разблокировал', !(await bot.getAdmins())['8
 await bot.handleUpdate(cb('ap:stats')); c = take();
 check('Статистика: запросы и кто потратил', /Запросы к боту/.test(text(scr(c))) && /Ты:/.test(text(scr(c))) && /100 000/.test(text(scr(c))));
 await bot.handleUpdate(cb('ap:mem')); c = take();
-check('Память: разбивка (домашка, книги…)', /Память бота/.test(text(scr(c))) && /Домашка/.test(text(scr(c))));
+check('Память: разбивка (домашка, книги…), без «<» в тексте', /Память бота/.test(text(scr(c))) && /Домашка/.test(text(scr(c))) && !/<1%/.test(text(scr(c))));
 await bot.handleUpdate(cb('ap:export')); c = take();
 check('Экспорт: файл', c.some((x) => x.method === 'sendDocument'));
 await bot.handleUpdate(cb('ap:vacset:me:7')); take();
@@ -853,7 +853,7 @@ check('Каникулы выключены', !(await bot.vacation()));
   check('Срок: в карточке выбор «1 час … 1 год, бессрочно, своё»', kbOf(scr(c)).some((b) => b.callback_data === 'ap:tset:77:1ч') && kbOf(scr(c)).some((b) => b.callback_data === 'ap:tcustom:77'));
   await bot.handleUpdate(cb('ap:tset:77:1д')); c = take();
   const u77 = (await storage.get('users'))['77'];
-  check('Срок 1 день: записан, человеку пришло уведомление', Math.abs(u77.until - Date.now() - 24 * H) < 5000 && c.some((x) => String(x.payload.chat_id) === '77' && /Доступ к боту теперь до/.test(text(x))));
+  check('Срок 1 день: записан, человеку пришло уведомление', Math.abs(u77.until - Date.now() - 24 * H) < 5000 && c.some((x) => String(x.payload.chat_id) === '77' && /Доступ к боту открыт до/.test(text(x))));
   await bot.handleUpdate(cb('ap:tcustom:77')); take();
   await bot.handleUpdate(msg('3д')); take();
   check('Срок «своё»: 3д', Math.abs((await storage.get('users'))['77'].until - Date.now() - 72 * H) < 5000);
@@ -1160,13 +1160,14 @@ check('Без сайта: можно записать своё задание', 
   await bot.handleUpdate(msg('/start')); c = take();
   const kbd = c.find((x) => x.payload.reply_markup?.keyboard)?.payload.reply_markup;
   check('Новые кнопки: Сегодня · Учёба · Дела · Школа · Ещё и подсказка в поле ввода', kbd && kbd.keyboard.flat().length === 5 && /найди клетка/.test(kbd.input_field_placeholder || ''));
+  await bot.handleUpdate(msg('📆 Сегодня')); c = take();
+  const day = c.find((x) => /sendRich|sendMessage/.test(x.method));
+  check('Новые кнопки: «Сегодня» — прежний экран дня (◀ вчера · Сегодня · завтра ▶), без вкладок', kbOf(day).some((b) => b.callback_data?.startsWith('d:')) && !kbOf(day).some((b) => b.callback_data?.startsWith('lv:')));
   await bot.handleUpdate(msg('📚 Учёба')); c = take();
-  const lv = c.find((x) => x.method === 'sendRichMessage' || x.method === 'sendMessage');
-  check('Новые кнопки: «Учёба» — живой экран с вкладками', /Учёба/.test(text(lv)) && kbOf(lv).some((b) => b.callback_data === 'lv:school'));
-  await bot.handleUpdate(cb('lv:school')); c = take();
-  check('Живой экран: вкладка меняет это же сообщение', c.some((x) => /^edit/.test(x.method) && x.payload.message_id === 7));
-  await bot.handleUpdate(cb('lv:today')); c = take();
-  check('Живой экран: «Сегодня» — расписание и быстрые кнопки', c.some((x) => /^edit/.test(x.method) && kbOf(x).some((b) => /Домашка/.test(b.text))));
+  check('Новые кнопки: «Учёба» — короткое меню (слова, СОР, книги)', /Учёба/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data === 'wd:') && kbOf(c[0]).some((b) => b.callback_data === 'sm:bk'));
+  await bot.handleUpdate(msg('✅ Дела')); c = take();
+  check('Новые кнопки: «Дела» — прежний список домашки со своими кнопками', /домашка/i.test(text(c[0])) && kbOf(c[0]).length > 0);
+  check('Нижние кнопки без цвета (зелёный «Дела» убран)', !JSON.stringify(kbd).includes('"style"'));
   await bot.handleUpdate(cb('uim')); c = take();
   check('Откат: «Кнопки: старые» — вернулись старые кнопки', (await bot.settings()).ui === 'old' && c.some((x) => x.payload.reply_markup?.keyboard?.flat().some((b) => /Профиль/.test(b.text))));
   await storage.put('settings', { ...(await bot.settings()), ui: 'old' });
@@ -1203,10 +1204,16 @@ check('Без сайта: можно записать своё задание', 
   check('ИИ: выбор модели «Умная»', (await bot.settings()).aiModel === 'smart' && c.some((x) => /✅ Умная · 20/.test(JSON.stringify(x.payload.reply_markup || {}))));
   await bot.handleUpdate(msg('ии объясни дроби')); c = take();
   check('ИИ: «Умная» — списки точками, свой лимит', /• пункт один/.test(text(ans(c))) && /Умная · осталось сегодня: 19/.test(text(ans(c))) && calls.at(-1).model.includes('llama-3.3'));
+  await bot.handleUpdate(msg('почему небо голубое?')); c = take();
+  check('ИИ: вопрос без «вопрос:» тоже уходит ИИ', !!ans(c) && /осталось сегодня/.test(text(ans(c))));
+  const nCalls = calls.length;
+  await bot.handleUpdate(msg('реши 2x+3=11')); c = take();
+  check('ИИ: задание («реши …») — тоже ИИ', calls.length === nCalls + 1 && /реши 2x\+3=11/.test(calls.at(-1).input.messages[1].content));
   const q0 = await storage.get('aiq');
   await storage.put('aiq', { ...q0, smart: 20 });
+  const nc = calls.length;
   await bot.handleUpdate(msg('вопрос: ещё')); c = take();
-  check('ИИ: лимит кончился — говорит и предлагает другую модель', /закончились/.test(text(ans(c))) && /Быстрая/.test(text(ans(c))) && calls.length === 2);
+  check('ИИ: лимит кончился — говорит и предлагает другую модель', /закончились/.test(text(ans(c))) && /Быстрая/.test(text(ans(c))) && calls.length === nc);
   bot.env.AI.run = async () => { throw new Error('сбой'); };
   await storage.put('settings', { ...(await bot.settings()), aiModel: 'fast' });
   const before = (await storage.get('aiq')).fast;
@@ -1273,6 +1280,40 @@ check('Без сайта: можно записать своё задание', 
   const found = await bot.examScan(); c = take();
   check('СОР/СОЧ: нашёл в теме урока и сообщил', found.some((e) => e.kind === 'СОР' && e.date === day) && /Нашёл в дневнике/.test(text(c[0])));
   check('СОР/СОЧ: второй раз не дублирует', (await bot.examScan()).length === 0);
+}
+
+// /test: демо-режим с ненастоящим дневником, список «что проверить», чужим — тишина
+{
+  const { FakeEmaktab } = await import('../src/sandbox.js');
+  const sb = new BotLogic({ storage: new MemStorage(), scheduler: () => {}, env: { ...bot.env, SANDBOX: '1', LITE: '', NOSITE: '', MODE: 'full' }, fetchImpl: bot.http });
+  sb.em = new FakeEmaktab(sb.s);
+  bot.sandboxHook = async (op, arg) => (op === 'update' ? sb.handleUpdate(arg) : op === 'enter' ? sb.sandboxEnter() : op === 'reset' ? null : sb.sandboxAction(op));
+  await bot.handleUpdate({ message: { message_id: 600, chat: { id: 555 }, from: { id: 555, first_name: 'Чужой' }, text: '/test' } }); c = take();
+  check('/test от чужого — бот молчит', !c.some((x) => String(x.payload.chat_id) === '555'));
+  await bot.handleUpdate(msg('/test')); c = take();
+  const tm = c.find((x) => /Проверка/.test(text(x)));
+  check('/test: меню — войти в демо, что проверить, окна PIN и входа', tm && kbOf(tm).some((b) => b.callback_data === 'tst:on') && kbOf(tm).some((b) => b.web_app?.url.includes('d=1')));
+  await bot.handleUpdate(cb('tst:on')); c = take();
+  const kbx = c.find((x) => x.payload.reply_markup?.keyboard)?.payload.reply_markup;
+  check('Демо: свои кнопки с «Выйти из демо» и день из придуманного дневника', kbx?.keyboard.flat().some((b) => /Выйти из демо/.test(b.text)) && c.some((x) => /Алгебра|Рус/.test(text(x)) && /Понедельник/.test(text(x))));
+  const mainWords = (await bot.allWords()).length;
+  await bot.handleUpdate(msg('слова: sun — солнце')); c = take();
+  check('Демо: сообщения идут в демо-бота, твои данные не трогаются', (await bot.allWords()).length === mainWords && (await sb.allWords()).length === 1);
+  await bot.handleUpdate(cb('tst:mark')); c = take();
+  check('Демо: «Новая оценка» → уведомление', c.some((x) => /Новая оценка/.test(text(x))));
+  await bot.handleUpdate(cb('tst:sched')); c = take();
+  check('Демо: «Поменять расписание» → сообщение об изменении', c.some((x) => /Расписание обновилось/.test(text(x))));
+  await bot.handleUpdate(cb('tst:list')); c = take();
+  const cl = c.find((x) => /Что проверить/.test(text(x)));
+  await bot.handleUpdate(cb(kbOf(cl)[0].callback_data)); c = take();
+  check('Что проверить: список и отметка пункта', /✅ <b>1\.<\/b>/.test(text(c.find((x) => /Что проверить/.test(text(x))))));
+  await bot.handleUpdate(msg('⏹ Выйти из демо')); c = take();
+  check('Выход из демо: снова свой бот и свои кнопки', !(await storage.get('sandboxOn')) && c.some((x) => x.payload.reply_markup?.keyboard && !x.payload.reply_markup.keyboard.flat().some((b) => /демо/.test(b.text))));
+  await storage.delete('checksAnnounced');
+  await bot.announceChecks(); c = take();
+  await bot.announceChecks(); const c2 = take();
+  check('После обновления — один раз присылает «что проверить»', c.some((x) => /Бот обновился/.test(text(x))) && !c2.length);
+  bot.sandboxHook = null;
 }
 
 // один дневник — один человек: чужой дневник не подключится, логин забудется

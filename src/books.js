@@ -248,6 +248,7 @@ export const bookMethods = {
 
   // ---------- загрузка ----------
   async onDocument(m) {
+    if (this.sandbox) return void await this.reply('🧪 В демо книги не загружаются — пришли PDF после выхода из демо.');
     if (this.lite) return void await this.reply('📚 Книги в этом боте не подключены.');
     const d = m.document;
     const name = d.file_name || 'книга.pdf';
@@ -873,7 +874,7 @@ export const bookMethods = {
     const st = await this.settings();
     const lines = books.map((b) => (b.kind === 'collection'
       ? `• <b>${esc(b.target?.name || '—')}</b> — 📸 ${esc(b.name)}: ${(b.items || []).length} заданий`
-      : `• <b>${esc(b.target?.name || '—')}</b> — ${b.pages.length} стр., ${sizeMB(b.size || 0)}`));
+      : `• <b>${esc(b.target?.name || '—')}</b> — ${b.pages.length} стр., ${sizeMB(b.size || 0)}${b.paraCrops ? '' : ' · <i>старая обработка</i>'}`));
     const ch = await this.s.get('bookChannel');
     const text = `📚 <b>Книги на GitHub:</b> ${books.length} шт · ${sizeMB(used)} из 2 ГБ\n`
       + `📦 Канал для страниц: ${ch ? `«${esc(ch.title)}»` : 'не подключён'}\n`
@@ -884,6 +885,8 @@ export const bookMethods = {
       + '\nПоиск по словам: <code>найди клетка</code>';
     const bIc = (b) => (b.kind === 'collection' ? '📸' : (b.target?.type === 's' && subjIc(b.target.name)) || '📚');
     const rows = books.map((b) => [btn(`${bIc(b)} ${b.target?.name || b.name}${b.kind === 'collection' ? ` · ${b.name}` : ''}`.slice(0, 40), `bo:${b.id}`)]);
+    const plain = books.filter((b) => b.kind !== 'collection');
+    if (plain.length) rows.push([btn(`🔄 Обновить все книги (${plain.length})`, 'brpa')]);
     rows.push([btn(`📖 Страницы при «Начать»: ${st.bookPages === false ? 'выкл' : 'вкл'}`, 'bt')]);
     const noSearch = books.filter((b) => b.kind !== 'collection' && (b.search?.v || 0) < 3).length;
     if (noSearch) rows.push([btn(`🔎 ${books.some((b) => b.search) ? 'Обновить' : 'Включить'} поиск по словам (${noSearch})`, 'bsi')]);
@@ -976,6 +979,19 @@ export const bookMethods = {
         const r = await this.dispatchBook(job, channel);
         await editText(r.ok ? `🔄 Обрабатываю «${esc(book.name)}» заново — 2–5 минут. Старая версия работает, пока не будет готова новая.`
           : `⚠️ Не смог запустить: ${esc(r.error)}`);
+        return true;
+      }
+      case 'brpa': { // обновить все книги разом (после новой версии обработки)
+        const channel = await this.s.get('bookChannel');
+        if (!channel) { await this.reply(`📦 Сначала подключи канал.\n\n${CHANNEL_HELP}`); return true; }
+        const list = (await this.books()).filter((b) => b.kind !== 'collection' && b.asset);
+        let ok = 0;
+        for (const book of list) {
+          const job = { id: book.id, src: 'release', name: book.name, size: book.size, reprocess: true, at: Date.now(), tries: 0 };
+          await this.s.put(`bookjob:${book.id}`, job);
+          if ((await this.dispatchBook(job, channel)).ok) ok++;
+        }
+        await editText(`🔄 Обновляю книги: ${ok} из ${list.length} — 3–10 минут. Пока идёт обработка, старые версии работают. Про каждую книгу напишу, когда будет готова.`);
         return true;
       }
       case 'bre': {

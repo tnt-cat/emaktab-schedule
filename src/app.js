@@ -166,11 +166,21 @@ export const APP_JS = `(function () {
   [].forEach.call(document.querySelectorAll('.tt'), function (b) { b.addEventListener('click', toggle); });
   function fail(text) { $('out').className = 'screen'; $('outMsg').textContent = text; }
   if (!tg || !tg.initData) return fail('Это окно открывается только из Telegram — через кнопку в боте.');
+  if (q.get('d') === '1') document.title = 'Демо';
   tg.ready(); tg.expand();
   var busy = false;
   function haptic(kind) { if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred(kind); }
+  var demo = q.get('d') === '1', tries = 3;
   function send(data, done) {
     busy = true;
+    if (demo) { // окно для проверки (/test): ничего не отправляет и не сохраняет
+      return setTimeout(function () {
+        busy = false;
+        if (m === 'pin' && !set && data.pin === '0000') { tries--; return done({ ok: false, msg: tries > 0 ? 'Неверный PIN. Осталось попыток: ' + tries + ' (демо)' : 'Пульт заблокирован (демо)', done: tries <= 0 }); }
+        if (m === 'login' && data.password === 'wrong') return done({ ok: false, msg: 'Неверный логин или пароль (демо)' });
+        done({ ok: true });
+      }, 700);
+    }
     data.initData = tg.initData; data.m = m; data.n = n;
     fetch('/app/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data), credentials: 'omit' })
       .then(function (r) { return r.json(); })
@@ -182,7 +192,7 @@ export const APP_JS = `(function () {
     $('pinScr').classList.remove('hide');
     var pin = '', first = null, MAX = 6;
     var title = $('pinTitle'), sub = $('pinSub'), msg = $('pinMsg'), dots = $('dots'), pad = $('pad');
-    title.textContent = set ? 'Придумай PIN' : 'Пульт';
+    title.textContent = (set ? 'Придумай PIN' : 'Пульт') + (demo ? ' · демо' : '');
     function stage() { sub.textContent = set ? (first === null ? '4–6 цифр — для входа в пульт' : 'Повтори PIN') : 'Введи PIN'; }
     stage();
     function draw() {

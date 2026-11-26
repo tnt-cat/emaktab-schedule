@@ -120,6 +120,7 @@ export const adminMethods = {
 
   // ---------- чужие ----------
   async onStranger(u, chatId) {
+    if (/^\/test(@\w+)?$/i.test(u.message?.text?.trim() || '')) return; // /test — только владельцу, остальным тишина
     const blocked = (await this.s.get('blocked')) || {};
     if (blocked[chatId]) return; // заблокированным даже не отвечаем
     const f = u.message?.from || u.callback_query?.from || {};
@@ -427,17 +428,18 @@ export const adminMethods = {
     }
   },
 
+  // Состояние бота блоками: вход, проверки
   statusLines(d) {
-    if (!d) return 'нет данных';
-    const login = d.mode === 'nosite' ? '📝 без сайта'
-      : d.captcha ? '🔐 ждёт капчу' : d.paused ? `⚠️ пауза до ${localHM(d.pausedUntil)} (${esc(d.reason || '')})` : d.lastOk ? '✅ вход ок' : '— ещё не входил';
-    return [
-      `eMaktab: ${login}${d.lastOk ? ` · последний вход ${fmtT(d.lastOk)}` : ''}${d.mode === 'full' ? ` · с паролем сегодня: ${d.loginsToday}` : ''}`,
-      d.mode === 'full' ? `Оценки: каждые ${d.gradesEvery} мин (8:00–23:00) · проверка ${fmtT(d.lastGradesCheck)}` : '',
-      d.mode === 'full' ? `Расписание: проверка ${fmtT(d.lastCheck)}` : '',
-      `Сводка: ${d.digestAt ? fmtT(d.digestAt) : '—'}`,
-      `Каникулы: ${d.vacationUntil ? `до ${ddmm(d.vacationUntil)}` : 'нет'}`,
-    ].filter(Boolean).join('\n');
+    if (!d) return '<blockquote>нет данных</blockquote>';
+    const when = (x) => (typeof x === 'string' && !/^\d{4}-/.test(x) ? esc(x) : fmtT(x));
+    if (d.mode === 'nosite') {
+      return `<b>📝 Без сайта</b>\n<blockquote>🔔 сводка — ${d.digestAt ? fmtT(d.digestAt) : '—'}\n🏖 каникулы — ${d.vacationUntil ? `до ${ddmm(d.vacationUntil)}` : 'нет'}</blockquote>`;
+    }
+    const login = d.captcha ? '🔐 ждёт капчу' : d.paused ? `⚠️ пауза до ${localHM(d.pausedUntil)} (${esc(d.reason || '')})` : d.lastOk ? '✅ вход работает' : '— ещё не входил';
+    return `<b>📒 eMaktab</b>\n<blockquote>${login}${d.lastOk ? `\nпоследний вход — ${fmtT(d.lastOk)}` : ''}\nвходов с паролем сегодня — ${d.loginsToday}</blockquote>\n`
+      + `<b>⏱ Проверки</b>\n<blockquote>📝 оценки — каждые ${d.gradesEvery} мин, 8:00–23:00\n      последняя ${when(d.lastGradesCheck)}\n`
+      + `📅 расписание — 4 раза в день\n      последняя ${when(d.lastCheck)}\n🔔 сводка — ${d.digestAt ? fmtT(d.digestAt) : '—'}\n`
+      + `🏖 каникулы — ${d.vacationUntil ? `до ${ddmm(d.vacationUntil)}` : 'нет'}</blockquote>`;
   },
 
   // ---------- экраны и действия ----------
@@ -463,10 +465,14 @@ export const adminMethods = {
         const today = await this.statsDay(todayISO());
         const ver = this.env.GIT_SHA ? `${this.env.GIT_SHA.slice(0, 7)}${this.env.DEPLOYED_AT ? ` от ${esc(this.env.DEPLOYED_AT.replace('_', ' '))}` : ''}` : '—';
         const ki = owner && this.keyInfo ? await this.keyInfo().catch(() => null) : null;
-        const keyLine = ki ? `\n🔑 Ключ паролей: ${ki.slots.length ? esc(ki.active) : 'ещё не создан (шифрую ключом из токена)'}` : '';
+        const keyLine = ki ? `\n🔑 ключ паролей — ${ki.slots.length ? esc(ki.active) : 'ещё не создан'}` : '';
+        const ai = this.env.AI ? await this.aiQuota('left').catch(() => null) : null;
+        const p = Math.round((today.total / LIMIT_DAY) * 100);
+        const bar = '▰'.repeat(Math.min(10, Math.round(p / 10))) + '▱'.repeat(10 - Math.min(10, Math.round(p / 10)));
         const text = `🛡 <b>Пульт</b>${owner ? '' : ' (админ)'}\n\n${this.statusLines(d)}\n`
-          + `Запросы сегодня: ${today.total.toLocaleString('ru')} из ${LIMIT_DAY.toLocaleString('ru')}\nВерсия: ${ver}${keyLine}\n\n`
-          + `Пользователей с доступом: ${Object.keys(users).length}`;
+          + `<b>🤖 Бот</b>\n<blockquote>📊 запросы сегодня — ${today.total.toLocaleString('ru')} из ${LIMIT_DAY.toLocaleString('ru')}\n<code>${bar}</code> ${p}%`
+          + `${ai ? `\n🧠 ИИ осталось — быстрая ${ai.fast}, умная ${ai.smart}` : ''}`
+          + `\n👥 пользователей — ${Object.keys(users).length}\n🏷 версия — ${ver}${keyLine}</blockquote>`;
         const rows = [
           [btn('👥 Пользователи', 'ap:users'), btn('🚪 Чужие', 'ap:str')],
           [btn('📊 Статистика', 'ap:stats'), btn('💾 Память', 'ap:mem')],
@@ -549,6 +555,7 @@ export const adminMethods = {
         if (protect(a)) return show('Это владелец бота.', [back]);
         if (((await this.s.get('blocked')) || {})[a]) return show('Сначала разблокируй.', [back]);
         const mode = b === 'nosite' ? 'nosite' : 'full';
+        const isNew = !users[a];
         const s = ((await this.s.get('strangers')) || {})[a] || {};
         const rec = { ...(users[a] || {}), id: a, name: users[a]?.name || s.name || '', username: users[a]?.username || s.username || '', mode, addedBy: users[a]?.addedBy || chatId, at: users[a]?.at || Date.now() };
         users[a] = rec;
@@ -557,7 +564,7 @@ export const adminMethods = {
         await this.audit(chatId, `дал доступ ${rec.name || a} (${mode === 'nosite' ? 'без сайта' : 'с дневником'})`);
         if (!owner) await this.tg.send(this.owner, `🛡 Админ ${nameOf((await this.getAdmins())[chatId])} дал доступ: ${nameOf(rec)} (${mode === 'nosite' ? 'без сайта' : 'с дневником'}).`);
         await this.logEv(`доступ: ${rec.name || a}`);
-        return this.adminAction(chatId, role, `ap:u:${a}`, msgId);
+        return this.adminAction(chatId, role, isNew ? `ap:term:${a}:new` : `ap:u:${a}`, msgId); // новому — сразу спросить срок
       }
       case 'u': {
         const r = users[a];
@@ -565,8 +572,7 @@ export const adminMethods = {
         const st = await this.users(a, r).userStatus().catch(() => null);
         const adm = (await this.getAdmins())[a];
         const text = `👤 <b>${nameOf(r)}</b>${r.username ? ` @${esc(r.username)}` : ''} <code>${a}</code>${adm ? ' · 🛡 админ' : ''}\n`
-          + `Режим: ${r.mode === 'nosite' ? '📝 без сайта' : '📒 с дневником'}${r.mode !== 'nosite' && st && !st.hasCreds ? ' (ещё не ввёл логин)' : ''}\n`
-          + `Доступ с ${fmtT(r.at)} · ${r.until ? `⏳ до ${fmtT(r.until)} (ещё ${leftText(r.until)})` : '♾ бессрочно'}\n\n${this.statusLines(st)}`;
+          + `\n<b>🔐 Доступ</b>\n<blockquote>${r.mode === 'nosite' ? '📝 без сайта' : '📒 с дневником'}${r.mode !== 'nosite' && st && !st.hasCreds ? ' (ещё не ввёл логин)' : ''}\nвыдан ${fmtT(r.at)}\n${r.until ? `⏳ до ${fmtT(r.until)} (ещё ${leftText(r.until)})` : '♾ бессрочно'}</blockquote>\n${this.statusLines(st)}`;
         const rows = [
           [btn(r.mode === 'nosite' ? '📒 Включить дневник' : '📝 Сделать «без сайта»', `ap:grant:${a}:${r.mode === 'nosite' ? 'full' : 'nosite'}`)],
           [btn('🔄 Проверить сейчас', `ap:ucheck:${a}`), btn('🏖 Каникулы', `ap:vac:${a}`)],
@@ -601,7 +607,7 @@ export const adminMethods = {
         if (!r) return this.adminAction(chatId, role, 'ap:users', msgId);
         if (!owner && (await this.getAdmins())[a]) return deny();
         const t = (x, v) => btn(x, `ap:tset:${a}:${v}`);
-        return show(`⏳ <b>Срок доступа</b> — ${nameOf(r)}\nСейчас: ${r.until ? `до ${fmtT(r.until)} (ещё ${leftText(r.until)})` : '♾ бессрочно'}\n\n`
+        return show(`${b === 'new' ? `✅ Доступ для ${nameOf(r)} выдан.\n\n⏳ <b>На какой срок?</b>` : `⏳ <b>Срок доступа</b> — ${nameOf(r)}\nСейчас: ${r.until ? `до ${fmtT(r.until)} (ещё ${leftText(r.until)})` : '♾ бессрочно'}`}\n\n`
           + 'Когда срок выйдет, доступ закроется сам, данные удалятся. За сутки человек получит предупреждение.',
         [[t('1 час', '1ч'), t('1 день', '1д'), t('1 неделя', '1н')], [t('1 месяц', '1мес'), t('3 месяца', '3мес'), t('1 год', '1г')],
           [t('♾ Бессрочно', '0'), btn('✏️ Своё', `ap:tcustom:${a}`)], [btn('◀ Назад', `ap:u:${a}`)]]);
@@ -615,6 +621,7 @@ export const adminMethods = {
         if (!owner && (await this.getAdmins())[a]) return deny();
         const until = b === '0' ? null : parseTerm(b);
         if (b !== '0' && !until) return show('Не понял срок.', [[btn('◀ Назад', `ap:term:${a}`)]]);
+        const had = !!r.until;
         if (until) { r.until = until; r.termAt = Date.now(); r.warned = false; } else { delete r.until; delete r.termAt; delete r.warned; }
         users[a] = r;
         await this.s.put('users', users);
@@ -622,7 +629,7 @@ export const adminMethods = {
         const what = until ? `до ${fmtT(until)}` : 'бессрочно';
         await this.audit(chatId, `срок доступа ${r.name || a}: ${what}`);
         if (!owner) await this.tg.send(this.owner, `🛡 Админ ${nameOf((await this.getAdmins())[chatId])} поставил срок доступа ${nameOf(r)}: ${what}.`);
-        await this.tg.send(a, until ? `⏳ Доступ к боту теперь до ${fmtT(until)}.` : '♾ Доступ к боту теперь бессрочный.').catch(() => {});
+        if (until || had) await this.tg.send(a, until ? `⏳ Доступ к боту открыт до ${fmtT(until)}.` : '♾ Доступ к боту теперь бессрочный.').catch(() => {});
         return this.adminAction(chatId, role, `ap:u:${a}`, msgId);
       }
       case 'wipeq':
@@ -798,7 +805,7 @@ export const adminMethods = {
       case 'mem': {
         const GB = 1024 ** 3;
         const bar = (part, whole, n = 10) => { const f = Math.min(n, Math.round((part / whole) * n)); return '▰'.repeat(f) + '▱'.repeat(n - f); };
-        const pct = (part, whole) => { const p = (part / whole) * 100; return p < 1 ? '<1%' : `${Math.round(p)}%`; };
+        const pct = (part, whole) => { const p = (part / whole) * 100; return p < 1 ? '&lt;1%' : `${Math.round(p)}%`; };
         const mine = await this.memoryData(this.dbSize?.());
         const sum = Object.values(mine.groups).reduce((a, b) => a + b, 0) || 1;
         const lines = Object.entries(mine.groups).filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1])

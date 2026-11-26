@@ -10,6 +10,7 @@ export const AI_MODELS = {
   fast: { id: '@cf/qwen/qwen3-30b-a3b-fp8', name: 'Быстрая', limit: 100, think: '/no_think' },
   smart: { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', name: 'Умная', limit: 20 },
 };
+const TASK = /^(?:ответь|ответить|ответы|реши|решить|решение|объясни|объяснить|выполни|сделай|напиши|составь|переведи|перевод|помоги|придумай|посчитай|вычисли|докажи|сравни|опиши|расскажи|что такое|что значит|кто так(?:ой|ая|ие)|почему|зачем|сколько|чем отличается|в чём|в чем)(?![а-яё])/i;
 const utcDay = () => new Date().toISOString().slice(0, 10);
 const SYSTEM = 'Ты — помощник школьника из Узбекистана. Отвечай по-русски, просто и по делу, без воды. '
   + 'Не выдумывай факты: если чего-то не знаешь или этого нет в тексте — так и скажи.';
@@ -76,14 +77,25 @@ export const aiMethods = {
       + `${r.left?.[other] ? ` У «${AI_MODELS[other].name}» осталось ${r.left[other]} — переключи в 🤖 ИИ.` : ' Новые будут после 05:00.'}`;
   },
 
-  // «вопрос: …», «кратко п24 рус», «перескажи стр 51-53 биология»
+  // «вопрос: …», «кратко п24 рус», «ответь на вопросы п24 рус», «реши №5 стр 51 алг», «объясни дроби», «почему …?»
   parseAi(text) {
     const t = String(text || '').trim();
-    let m = t.match(/^(?:вопрос|спроси|ии|ai|объясни)\s*[:,—-]?\s+([\s\S]{3,})$/i);
-    if (m) return { kind: 'ask', q: (/^объясни/i.test(t) ? `Объясни: ${m[1]}` : m[1]).slice(0, 1500) };
+    let m = t.match(/^(?:вопрос|спроси|ии|ai)\s*[:,—-]?\s+([\s\S]{3,})$/i);
+    if (m) return { kind: 'ask', q: m[1].slice(0, 1500) };
     m = t.match(/^(?:кратко|перескажи|пересказ|конспект|summary)\s*[:,—-]?\s+(.+)$/i);
     if (m && parseBookText(m[1])) return { kind: 'sum', ref: m[1] };
+    if (TASK.test(t)) {
+      // задание по учебнику: в тексте есть страница/параграф/номер
+      if (!this.lite && parseBookText(t)?.qs.some((q) => q.para || q.from || q.chapter)) return { kind: 'book', ref: t, q: t.slice(0, 600) };
+      return { kind: 'ask', q: t.slice(0, 1500) };
+    }
     return null;
+  },
+
+  // Не команда и не запрос к книге — похоже на вопрос или задание → ИИ
+  looksLikeQuestion(text) {
+    const t = String(text || '').trim();
+    return t.length >= 8 && t.length <= 1500 && (/\?\s*$/.test(t) || t.split(/\s+/).length >= 3);
   },
 
   async onAiText(text) {
@@ -99,11 +111,40 @@ export const aiMethods = {
       return true;
     }
     if (this.lite) return void await this.reply('📚 Пересказ работает по книгам, а книги есть только у владельца бота.') || true;
+    if (p.kind === 'book') {
+      await this.s.put('aitask', { q: p.q, at: Date.now() });
+      const got = await this.aiBookRef(p.ref, 'aib');
+      if (!got) return false;
+      if (!got.asked) await this.aiBookTask(got.book, got.q, p.q);
+      return true;
+    }
     const got = await this.aiBookRef(p.ref, 'ais');
     if (!got) return false;
     if (got.asked) return true;
     await this.aiSummary(got.book, got.q);
     return true;
+  },
+
+  async aiAnswer(q) {
+    await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
+    const r = await this.aiAsk(q, { max: 700 }).catch((e) => ({ error: e }));
+    if (r.error) return void await this.reply(`⚠️ ИИ не ответил: ${esc(String(r.error.message || r.error).slice(0, 150))}`);
+    if (r.limit) return void await this.reply(await this.aiLimitText(r));
+    await this.reply(aiHtml(r.text) + this.aiFoot(r));
+  },
+
+  // Задание по теме учебника: «ответь на вопросы п24 рус», «реши №3 стр 51 алг»
+  async aiBookTask(book, q, task) {
+    const bt = await this.bookText(book, q, 8000);
+    if (bt.error) return void await this.reply(bt.error);
+    const name = book.target?.name || book.name;
+    await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
+    const r = await this.aiAsk(`Задание ученика: «${task}».\nНиже — текст учебника «${name}» (${bt.title}). Выполни задание по этому тексту. `
+      + 'Если просят ответить на вопросы — найди блок «Вопросы и задания» (обычно в конце темы) и ответь на каждый по порядку, коротко и своими словами. '
+      + 'Если это задача — реши по шагам и дай ответ.\n\nТЕКСТ:\n' + bt.text, { max: 900 }).catch((e) => ({ error: e }));
+    if (r.error) return void await this.reply(`⚠️ ИИ не ответил: ${esc(String(r.error.message || r.error).slice(0, 150))}`);
+    if (r.limit) return void await this.reply(await this.aiLimitText(r));
+    await this.reply(`🤖 <b>${esc(name)} · ${esc(bt.title)}</b>\n\n${aiHtml(r.text)}${this.aiFoot(r)}`);
   },
 
   // Книга и место по тексту «п24 рус» (как обычный запрос к книге). Несколько книг — спросит кнопками.
@@ -171,6 +212,14 @@ export const aiMethods = {
         if (r?.ok !== false) return a === 'm' ? `Модель: ${AI_MODELS[b]?.name}` : true;
       }
       await this.reply(sc.text, sc.markup);
+      return true;
+    }
+    if (kind === 'aib') { // выбрали книгу для задания
+      const book = await this.s.get(`book:${a}`);
+      const q = qDecode(b);
+      const t = await this.s.get('aitask');
+      if (!book || !q || !t) return 'Запрос устарел — напиши ещё раз';
+      await this.aiBookTask(book, q, t.q);
       return true;
     }
     if (kind === 'ais') { // выбрали книгу для пересказа
