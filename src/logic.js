@@ -8,6 +8,9 @@ import { bookMethods } from './books.js';
 import { searchMethods } from './search.js';
 import { uiMethods, NEW_BTN } from './ui.js';
 import { adminMethods } from './admin.js';
+import { aiMethods } from './ai.js';
+import { wordMethods, parseWordLines } from './words.js';
+import { examMethods } from './exams.js';
 import {
   dayHtml, weekHtml, profileHtml, hwListHtml, hwItemHtml, esc, subjName, DIFF, DIFF_NAME, IMP,
   subjIc, subjLabel,
@@ -47,6 +50,9 @@ const HELP = [
   '⚙️ Настройки — домашка с сайта по предметам, проекты, допы, хобби, напоминания, книги.',
   '🔎 <code>когда русский</code> — ближайшие уроки по предмету, допы и хобби.',
   '🔎 <code>найди клетка</code> — поиск слова в книгах.',
+  '🔤 <code>слова: apple — яблоко</code> — тренажёр слов (карточки, тест, на слух).',
+  '📝 <code>хим соч 20.12</code> — напомню о СОР/СОЧ (из дневника нахожу сам).',
+  '🤖 <code>вопрос: …</code>, <code>кратко п24 рус</code> — ИИ.',
   '',
   '🔔 Через час после уроков присылаю одну сводку напоминаний.',
 ].join('\n');
@@ -57,7 +63,8 @@ const btn = (text, data) => ({ text, callback_data: data });
 export class AuthBlocked extends Error {}
 
 export class BotLogic {
-  constructor({ storage, env, fetchImpl, scheduler, sister, creds, seal, claim, wipe }) {
+  constructor({ storage, env, fetchImpl, scheduler, sister, creds, seal, claim, wipe, ai }) {
+    this.aiHook = ai || null;       // общий лимит ИИ (считает основной бот)
     this.claimHook = claim || null; // один дневник — один человек (проверяет основной бот)
     this.wipeHook = wipe || null;   // стереть свои данные
     this.credsHook = creds || null; // сохранить логин/пароль eMaktab пользователя (шифрует объект бота)
@@ -916,6 +923,15 @@ export class BotLogic {
       return void await this.reply('Записал текст. Теперь выбери предмет выше 👆');
     }
     if (state && !isMenu && /^(pj|dp|rm)_/.test(state.step) && await this.onTaskText(state, text)) return;
+    if (state?.step === 'wd_type' && !isMenu && await this.onWordsAnswer(text)) return;
+    if (state?.step === 'wd_add' && !isMenu) {
+      const list = parseWordLines(text);
+      if (!list.length) return void await this.reply('Не понял. Пришли так: <code>apple — яблоко</code>, каждое слово с новой строки.');
+      await this.s.delete('state');
+      const n = await this.addWords(list);
+      return void await this.reply(`🔤 Добавил слов: ${n}.`, kb([[btn('▶️ Учить', 'wd:go'), btn('🔤 Слова', 'wd:')]]));
+    }
+    if (state?.step === 'sr_add' && !isMenu) return void await this.onExamText(text, { fromState: true });
 
     const today = todayISO();
     const rich = (html, markup) => this.tg.sendRich(this.owner, html, markup ? { reply_markup: markup } : {});
@@ -996,6 +1012,9 @@ export class BotLogic {
       const sc = await this.bookSearchScreen(find);
       return void await this.reply(sc.text, sc.markup || undefined);
     }
+    if (await this.onAiText(text)) return;
+    if (await this.onWordsText(text)) return;
+    if (await this.onExamText(text)) return;
     if (await this.onBookQuery(text)) return;
     const iso = parseDateQuery(text, today);
     if (iso) return this.showDay(iso);
@@ -1143,6 +1162,7 @@ export class BotLogic {
       default: {
         const r = (await this.onTaskCallback(kind, a, b, msgId)) || (await this.onGradeCallback(kind, a, b, msgId))
           || (await this.onSearchCallback(kind, a, b)) || (await this.onUiCallback(kind, a, b, msgId))
+          || (await this.onWordsCallback(kind, a, b, msgId)) || (await this.onAiCallback(kind, a, b, msgId)) || (await this.onExamCallback(kind, a, b, msgId))
           || (await this.onBookCallback(kind, a, b, c, msgId));
         if (typeof r === 'string') toast = r;
       }
@@ -1329,4 +1349,4 @@ export class BotLogic {
   }
 }
 
-Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, adminMethods, searchMethods, uiMethods);
+Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, adminMethods, searchMethods, uiMethods, aiMethods, wordMethods, examMethods);

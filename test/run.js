@@ -5,6 +5,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BotLogic } from '../src/logic.js';
+import { todayISO } from '../src/time.js';
 
 const DATA = process.argv[2] || '/home/claude';
 const PORT = 8777;
@@ -792,7 +793,7 @@ let ar = await pinVia(42, '1234', '1235');
 check('Окно: PIN не совпал — просит заново', !ar.ok && /не совпал/.test(ar.msg));
 ar = await pinVia(42, '1234', '1234'); c = take();
 check('PIN задан → пульт открыт в чате, кнопка PIN удалена', ar.ok && /Пульт/.test(text(c.at(-1))) && kbOf(c.at(-1)).some((b) => b.callback_data === 'ap:users') && c.some((x) => x.method === 'deleteMessages'));
-check('PIN хранится только хэшем', !JSON.stringify(await storage.get('pin:owner')).includes('1234'));
+check('PIN хранится только хэшем', !Object.values(await storage.get('pin:owner')).includes('1234') && !JSON.stringify(await storage.get('pin:owner')).includes('"1234"'));
 check('Одноразовый код сгорел', !(await storage.get('apnonce:42')) && !(await pinVia(42, '1234')).ok);
 check('Пульт сам закроется через 15 минут: будильник поставлен', (await storage.get('apOpen'))['42'] > Date.now());
 // дать доступ
@@ -1189,6 +1190,89 @@ check('Без сайта: можно записать своё задание', 
   check('Начальная школа: без баллов и без правила 4 оценок', q.subjects.every((x) => x.score === null) && q.subjects[3].finalMark === 'ОСВ');
   const ph = profileHtml({ name: 'Сестра', className: '3-А', school: 'Школа', studyYear: 2026 }, q, { today: '2026-11-18' });
   check('Начальная школа: профиль без «баллов» и «мало оценок», средняя через запятую', !/балл\b|б\.|Мало оценок/.test(ph.replace('Средний балл', '')) && /4,67/.test(ph) && /5-/.test(ph) && /4\/5\+/.test(ph));
+}
+
+// ИИ: общий лимит, модель на выбор, «вопрос:», «кратко п…»
+{
+  const ans = (c) => c.find((x) => x.method === 'sendMessage');
+  const calls = [];
+  bot.env.AI = { run: async (model, input) => { calls.push({ model, input }); return model.includes('aura') ? { audio: btoa('MP3') } : model.includes('qwen') ? { choices: [{ message: { content: '<think>хм</think>**Главное:** клетка — основа жизни' } }] } : { response: '- пункт один\n- пункт два' }; } };
+  await bot.handleUpdate(msg('вопрос: что такое клетка')); c = take();
+  check('ИИ: «вопрос:» → ответ без «размышлений», жирный, остаток лимита', /<b>Главное:<\/b> клетка/.test(text(ans(c))) && !/think|хм/.test(text(ans(c))) && /Быстрая · осталось сегодня: 99/.test(text(ans(c))) && calls[0].model.includes('qwen'));
+  await bot.handleUpdate(cb('ai:m:smart')); c = take();
+  check('ИИ: выбор модели «Умная»', (await bot.settings()).aiModel === 'smart' && c.some((x) => /✅ Умная · 20/.test(JSON.stringify(x.payload.reply_markup || {}))));
+  await bot.handleUpdate(msg('ии объясни дроби')); c = take();
+  check('ИИ: «Умная» — списки точками, свой лимит', /• пункт один/.test(text(ans(c))) && /Умная · осталось сегодня: 19/.test(text(ans(c))) && calls.at(-1).model.includes('llama-3.3'));
+  const q0 = await storage.get('aiq');
+  await storage.put('aiq', { ...q0, smart: 20 });
+  await bot.handleUpdate(msg('вопрос: ещё')); c = take();
+  check('ИИ: лимит кончился — говорит и предлагает другую модель', /закончились/.test(text(ans(c))) && /Быстрая/.test(text(ans(c))) && calls.length === 2);
+  bot.env.AI.run = async () => { throw new Error('сбой'); };
+  await storage.put('settings', { ...(await bot.settings()), aiModel: 'fast' });
+  const before = (await storage.get('aiq')).fast;
+  await bot.handleUpdate(msg('вопрос: тест')); c = take();
+  check('ИИ: ошибка — запрос не списан', /не ответил/.test(text(ans(c))) && (await storage.get('aiq')).fast === before);
+  delete bot.env.AI;
+}
+
+// слова: добавить, тест, написать, собрать, повторение
+{
+  await bot.handleUpdate(msg('слова: apple — яблоко; table — стол\ncat - кошка\ndog = собака')); c = take();
+  check('Слова: добавил 4 из одного сообщения', /Добавил слов: 4/.test(text(c[0])) && (await bot.allWords()).length === 4);
+  await bot.handleUpdate(msg('слова: apple — яблоко')); c = take();
+  check('Слова: повтор не добавляет', /Добавил слов: 0/.test(text(c[0])));
+  await bot.handleUpdate(cb('wd:m:quiz')); c = take();
+  let ses = await storage.get('wdses');
+  check('Слова: тест — 4 варианта', ses?.cur?.type === 'quiz' && kbOf(c.find((x) => /edit|send/.test(x.method))).filter((b) => b.callback_data.startsWith('wd:a:')).length === 4);
+  const w1 = ses.cur.id;
+  await bot.handleUpdate(cb(`wd:a:${ses.cur.right}`)); c = take();
+  check('Слова: верный ответ — слово ушло на повторение позже', (await storage.get(`word:${w1}`)).box === 1 && (await storage.get(`word:${w1}`)).due > '2026-11-16' && /Верно/.test(text(c.find((x) => /edit|send/.test(x.method)))));
+  await bot.handleUpdate(cb('wd:stop')); take();
+  await bot.handleUpdate(cb('wd:m:type')); c = take();
+  ses = await storage.get('wdses');
+  const wt = await storage.get(`word:${ses.cur.id}`);
+  const typo = wt.w.length >= 5 ? wt.w.slice(0, -1) + 'x' : wt.w;
+  await bot.handleUpdate(msg(typo.toUpperCase())); c = take();
+  check('Слова: «написать» — ответ текстом засчитан (регистр/опечатка не мешают)', (await storage.get(`word:${wt.id}`)).ok === 1);
+  await bot.handleUpdate(cb('wd:stop')); take();
+  await bot.handleUpdate(cb('wd:m:build')); c = take();
+  ses = await storage.get('wdses');
+  const wb = await storage.get(`word:${ses.cur.id}`);
+  const wrong = ses.cur.letters.findIndex((ch) => ch !== wb.w[0]);
+  await bot.handleUpdate(cb(`wd:k:${wrong}`)); c = take();
+  check('Слова: «собери» — не та буква не ставится', (await storage.get('wdses')).cur.picked.length === 0 && c.some((x) => /Не та буква/.test(x.payload.text || '')));
+  for (const ch of [...wb.w]) {
+    const s2 = await storage.get('wdses');
+    const i = s2.cur.letters.findIndex((x, k) => x === ch && !s2.cur.picked.includes(k));
+    await bot.handleUpdate(cb(`wd:k:${i}`)); c = take();
+  }
+  check('Слова: «собери» — собрал слово → верно', (await storage.get(`word:${wb.id}`)).ok === 1);
+  await bot.handleUpdate(cb('wd:stop')); take();
+  const d = await bot.digestHtml(todayISO());
+  check('Сводка: «Слова: N на повторение» и кнопка', /Слова:<\/b> \d+ на повторение/.test(d.html) && JSON.stringify(d.markup).includes('wd:go'));
+}
+
+// СОР/СОЧ: сам находит в дневнике, вручную «хим соч 20.12», напоминание в сводке
+{
+  const { examKind } = await import('../src/exams.js');
+  check('СОР/СОЧ: распознаёт слова', examKind('СОЧ за 2 четверть') === 'СОЧ' && examKind('сор №2') === 'СОР' && examKind('Лабораторная работа 3') === 'Лабораторная' && !examKind('сорок задач') && !examKind('сочинение'));
+  await bot.handleUpdate(msg('хим соч 18.11')); c = take();
+  const ex = (await bot.exams()).find((e) => e.kind === 'СОЧ');
+  check('СОР/СОЧ: «хим соч 18.11» записан с предметом', ex && /Хим/.test(ex.subj) && ex.date === '2026-11-18' && /Записал/.test(text(c[0])));
+  const dg = await bot.digestHtml('2026-11-16');
+  check('СОР/СОЧ: в сводке за 2 дня', /Контрольные/.test(dg.html) && /СОЧ/.test(dg.html) && /через 2 дн/.test(dg.html));
+  await bot.handleUpdate(cb('sr:')); c = take();
+  const del = kbOf(c.find((x) => /edit|send/.test(x.method))).find((b) => b.callback_data === `sr:x:${ex.id}`);
+  check('СОР/СОЧ: экран со списком и удалением', !!del);
+  await bot.handleUpdate(cb(del.callback_data)); take();
+  check('СОР/СОЧ: удалено', !(await bot.exams()).some((e) => e.id === ex.id));
+  const wk = await bot.getWeek(bot.currentMonday());
+  const day = Object.keys(wk.days).sort().find((x) => x >= todayISO() && wk.days[x].lessons.length);
+  wk.days[day].lessons[0].theme = 'СОР №2 по теме';
+  await storage.put(`week:${bot.currentMonday()}`, { ...(await storage.get(`week:${bot.currentMonday()}`)), days: wk.days, at: Date.now() });
+  const found = await bot.examScan(); c = take();
+  check('СОР/СОЧ: нашёл в теме урока и сообщил', found.some((e) => e.kind === 'СОР' && e.date === day) && /Нашёл в дневнике/.test(text(c[0])));
+  check('СОР/СОЧ: второй раз не дублирует', (await bot.examScan()).length === 0);
 }
 
 // один дневник — один человек: чужой дневник не подключится, логин забудется

@@ -65,6 +65,7 @@ export const taskMethods = {
         [btn(`🧹 Чистый чат: ${st.cleanChat === false ? 'выкл' : 'вкл'}`, 'scc'), btn(`🎛 Кнопки: ${st.ui === 'old' ? 'старые' : 'новые'}`, 'uim')],
         this.lite ? [btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se'), ...(this.env.MODE === 'full' ? [btn('🔑 Вход в eMaktab', 'cred')] : [])]
           : [btn('📚 Книги', 'sm:bk'), btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se')],
+        [btn('🔤 Слова', 'wd:'), btn('📝 СОР/СОЧ', 'sr:'), ...(this.env.AI ? [btn('🤖 ИИ', 'ai:')] : [])],
         ...(this.wipeHook ? [[btn('🗑 Удалить мои данные', 'wq')]] : []),
       ]),
     };
@@ -752,13 +753,18 @@ export const taskMethods = {
         return `<tr><td>${n}</td><td>${esc(x.r.text)}</td></tr>`;
       }).join('') + '</table>';
     }
+    const ex = await this.examsSoon(today).catch(() => []);
+    h += this.examsHtml(ex, today);
+    const wd = await this.wordsDue().catch(() => 0);
+    if (wd) h += `<p>🔤 <b>Слова:</b> ${wd} на повторение</p>`;
     if (missed.length) h += `<h3>❌ Пропустил</h3><ul>${missed.map((m) => `<li>${m}</li>`).join('')}</ul>`;
-    if (!n && !missed.length) h += '<p>🎉 На сегодня ничего не нужно</p>';
+    if (!n && !missed.length && !ex.length && !wd) h += '<p>🎉 На сегодня ничего не нужно</p>';
     // кнопки: ✅ N — отметить сделанным (для проекта — открыть)
     const buttons = [...num].map(([i, x]) => btn(`${x.kind === 'pj' ? '📂' : '✅'} ${i}`,
       x.kind === 'pj' ? `pc:${x.key}` : x.kind === 'dp' ? `dc:${x.key}` : `dg:${x.kind}|${x.key}`));
     const rows = [];
     for (let i = 0; i < buttons.length; i += 6) rows.push(buttons.slice(i, i + 6));
+    if (wd || ex.length) rows.push([...(wd ? [btn(`🔤 Повторить слова (${wd})`, 'wd:go')] : []), ...(ex.length ? [btn('📝 Контрольные', 'sr:')] : [])]);
     return { html: h, markup: rows.length ? kb(rows) : undefined, count: n };
   },
 
@@ -767,6 +773,7 @@ export const taskMethods = {
     const today = todayISO();
     await this.logEv(auto ? 'сводка отправлена' : 'сводка по запросу');
     if (auto) await this.s.put('digestAutoSent', today);
+    if (auto) await this.examScan().catch((e) => console.log('exams', e));
     const d = await this.digestHtml(today);
     await this.tg.sendRich(this.owner, d.html, d.markup ? { reply_markup: d.markup } : {});
   },

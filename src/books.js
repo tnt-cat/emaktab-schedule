@@ -172,9 +172,9 @@ export function parseRefs(text) {
   return (r?.qs || []).map(({ iw, questions, ...q }) => q).slice(0, 6);
 }
 
-const qCode = (q) => `${q.para ? `p${q.para}${q.paraTo ? `~${q.paraTo}` : ''}` : q.from ? `s${q.from}-${q.to}` : q.chapter ? `g${q.chapter}` : ''}`
+export const qCode = (q) => `${q.para ? `p${q.para}${q.paraTo ? `~${q.paraTo}` : ''}` : q.from ? `s${q.from}-${q.to}` : q.chapter ? `g${q.chapter}` : ''}`
   + `${q.task ? `t${q.task}${q.taskTo && q.taskTo !== q.task ? `_${q.taskTo}` : ''}` : ''}${q.questions ? 'q' : ''}${q.icon ? `i${q.icon.replace(/[^a-zа-я]/g, '').slice(0, 16)}` : ''}`;
-function qDecode(code) {
+export function qDecode(code) {
   const m = code.match(/^(?:p([\d.]+)(?:~([\d.]+))?|s(\d+)-(\d+)|g(\d+))?(?:t([\d.]+)(?:_([\d.]+))?)?(q)?(?:i([a-zа-я]+))?$/);
   if (!m) return null;
   return { ...(m[1] ? { para: m[1] } : {}), ...(m[2] ? { paraTo: m[2] } : {}), ...(m[3] ? { from: +m[3], to: +m[4] } : {}), ...(m[5] ? { chapter: m[5] } : {}),

@@ -127,6 +127,7 @@ export class Bot extends DurableObject {
       creds: p ? (login, password, remember) => this.saveCreds(login, password, remember) : null,
       claim: p ? (pid) => mainStub(this.e).claimDiary(String(p.ownerId), pid) : null,
       wipe: p ? () => this.userWipe() : null,
+      ai: p ? (op, m) => mainStub(this.e).aiQuota(op, m) : null,
       seal: { enc: (o) => encrypt(this.key, o), dec: (b) => decrypt(this.e, b) },
     });
     if (!p) {
@@ -181,6 +182,7 @@ export class Bot extends DurableObject {
   async setup(origin, secret) { await this.logic.countReq('deploy'); return this.logic.setup(origin, secret); }
   async bookDone(data) { await this.logic.countReq('books'); return this.logic.bookDone(data); }
   resetPin() { return this.logic.resetOwnerPin(); }
+  aiQuota(op, m) { return this.logic.aiQuotaLocal(op, m); }
   // один дневник eMaktab — один человек
   async claimDiary(uid, pid) {
     const ownerPid = String((await this.c.storage.get('ctx'))?.personId || '');
