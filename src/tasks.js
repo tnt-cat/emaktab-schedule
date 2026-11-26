@@ -44,6 +44,8 @@ function projectState(p, today) {
   return { done: p.done, total: p.total, finished: p.done >= p.total };
 }
 
+const DAY_MS = 24 * 3600 * 1000;
+
 export const taskMethods = {
   async listPrefix(prefix) {
     return [...(await this.s.list({ prefix })).values()];
@@ -63,6 +65,7 @@ export const taskMethods = {
         [btn(`🧹 Чистый чат: ${st.cleanChat === false ? 'выкл' : 'вкл'}`, 'scc'), btn(`🎛 Кнопки: ${st.ui === 'old' ? 'старые' : 'новые'}`, 'uim')],
         this.lite ? [btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se'), ...(this.env.MODE === 'full' ? [btn('🔑 Вход в eMaktab', 'cred')] : [])]
           : [btn('📚 Книги', 'sm:bk'), btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se')],
+        ...(this.wipeHook ? [[btn('🗑 Удалить мои данные', 'wq')]] : []),
       ]),
     };
   },
@@ -630,13 +633,17 @@ export const taskMethods = {
     if (!this.scheduler) return;
     const at = digestAt ?? (await this.s.get('digestAt'));
     const panels = Object.values((await this.s.get('apOpen')) || {});
-    const t = Math.min(...[at, ...panels].filter((x) => Number.isFinite(x)));
+    // сроки доступа пользователей: момент окончания и предупреждение за сутки
+    const terms = this.users ? Object.values((await this.s.get('users')) || {}).filter((r) => r.until)
+      .map((r) => (!r.warned && r.until - Date.now() > DAY_MS ? r.until - DAY_MS : r.until)) : [];
+    const t = Math.min(...[at, ...panels, ...terms].filter((x) => Number.isFinite(x)));
     if (Number.isFinite(t)) await this.scheduler(t);
   },
 
   async onAlarm() {
     try {
       await this.closeIdlePanels().catch((e) => console.log('panels', e));
+      if (this.users) await this.checkTerms().catch((e) => console.log('terms', e));
       await this.scheduleDigest();
     } catch (e) {
       console.log('alarm error', e.stack || e);

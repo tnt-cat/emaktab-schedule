@@ -735,6 +735,7 @@ bot.users = (id, rec) => ({
   userStatus: async () => ({ mode: 'full', lastOk: Date.now(), loginsToday: 1, gradesEvery: 60, hasCreds: true }),
   userMemory: async () => ({ groups: {}, total: 5000 }),
   userRevoke: async () => { uCalls.push(['revoke', id]); return true; },
+  userWipe: async () => { uCalls.push(['wipe', id]); return true; },
   userCron: async () => {}, userGradesCron: async () => {},
 });
 const from = (id, name) => ({ id, first_name: name });
@@ -806,6 +807,28 @@ await bot.handleUpdate(cb('ap:vacset:me:7')); take();
 check('Каникулы включены', !!(await bot.settings()).vacationUntil && await bot.vacation());
 await bot.handleUpdate(cb('ap:vacset:me:off')); take();
 check('Каникулы выключены', !(await bot.vacation()));
+// срок доступа
+{
+  const { parseTerm } = await import('../src/admin.js');
+  const H = 3600 * 1000, now = Date.now();
+  check('Срок: «45м», «6ч», «3д», «2нед» понимает', parseTerm('45м', now) === now + 45 * 60000 && parseTerm('6 часов', now) === now + 6 * H
+    && parseTerm('3д', now) === now + 72 * H && parseTerm('2нед', now) === now + 14 * 24 * H && parseTerm('1мес', now) > now + 27 * 24 * H && parseTerm('1 год', now) > now + 364 * 24 * H && !parseTerm('завтра'));
+  await bot.handleUpdate(cb('ap:term:77')); c = take();
+  check('Срок: в карточке выбор «1 час … 1 год, бессрочно, своё»', kbOf(scr(c)).some((b) => b.callback_data === 'ap:tset:77:1ч') && kbOf(scr(c)).some((b) => b.callback_data === 'ap:tcustom:77'));
+  await bot.handleUpdate(cb('ap:tset:77:1д')); c = take();
+  const u77 = (await storage.get('users'))['77'];
+  check('Срок 1 день: записан, человеку пришло уведомление', Math.abs(u77.until - Date.now() - 24 * H) < 5000 && c.some((x) => String(x.payload.chat_id) === '77' && /Доступ к боту теперь до/.test(text(x))));
+  await bot.handleUpdate(cb('ap:tcustom:77')); take();
+  await bot.handleUpdate(msg('3д')); take();
+  check('Срок «своё»: 3д', Math.abs((await storage.get('users'))['77'].until - Date.now() - 72 * H) < 5000);
+  await bot.handleUpdate(cb('ap:tset:77:0')); take();
+  check('Бессрочно: срок убран', !(await storage.get('users'))['77'].until);
+  const us = await storage.get('users'); us['66'].until = Date.now() - 1000; await storage.put('users', us);
+  await bot.checkTerms(); c = take();
+  check('Срок вышел: доступ закрыт сам, тебе уведомление', !(await storage.get('users'))['66'] && uCalls.some(([k, i]) => k === 'revoke' && i === '66') && c.some((x) => String(x.payload.chat_id) === '42' && /Закончился срок/.test(text(x))));
+  await bot.handleUpdate(cb('ap:wipe:77')); c = take();
+  check('Стереть данные пользователя: доступ остаётся', uCalls.some(([k, i]) => k === 'wipe' && i === '77') && (await storage.get('users'))['77']);
+}
 // забрать доступ
 await bot.handleUpdate(cb('ap:rev:77')); take();
 check('Доступ забран', !(await storage.get('users'))['77'] && uCalls.some(([k, i]) => k === 'revoke' && i === '77'));
@@ -1131,6 +1154,19 @@ check('Без сайта: можно записать своё задание', 
   check('Начальная школа: без баллов и без правила 4 оценок', q.subjects.every((x) => x.score === null) && q.subjects[3].finalMark === 'ОСВ');
   const ph = profileHtml({ name: 'Сестра', className: '3-А', school: 'Школа', studyYear: 2026 }, q, { today: '2026-11-18' });
   check('Начальная школа: профиль без «баллов» и «мало оценок», средняя через запятую', !/балл\b|б\.|Мало оценок/.test(ph.replace('Средний балл', '')) && /4,67/.test(ph) && /5-/.test(ph) && /4\/5\+/.test(ph));
+}
+
+// один дневник — один человек: чужой дневник не подключится, логин забудется
+{
+  const st = new MemStorage();
+  let forgot = false;
+  const ub = new BotLogic({ storage: st, scheduler: () => {}, env: { ...bot.env, OWNER_ID: '58', LITE: '1' }, fetchImpl: bot.http, claim: async () => ({ ok: false }), creds: async (l) => { forgot = l === null; return true; } });
+  ub.em.context = async () => ({ personId: '999', name: 'X' });
+  ub.withSession = async (f) => f();
+  let blocked = false;
+  try { await ub.context({ force: true }); } catch (e) { blocked = e.constructor.name === 'AuthBlocked'; }
+  c = take();
+  check('Чужой дневник: не подключился, логин забыт, человеку объяснили', blocked && forgot && !(await st.get('ctx')) && c.some((x) => /уже подключён/.test(text(x))));
 }
 
 console.log(fails ? `\n❌ Ошибок: ${fails}` : '\n✅ Все проверки прошли');

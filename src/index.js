@@ -1,6 +1,7 @@
 // Точка входа Cloudflare Worker.
 import { DurableObject } from 'cloudflare:workers';
 import { BotLogic } from './logic.js';
+import { esc } from './render.js';
 import { APP_HTML, APP_JS, SEC_HEADERS, checkInitData } from './app.js';
 
 async function webhookSecret(env, kind = 'webhook') {
@@ -124,6 +125,8 @@ export class Bot extends DurableObject {
       storage: this.c.storage, env, scheduler: (t) => this.c.storage.setAlarm(t),
       sister: p ? null : (id, rec) => userStub(this.e, id, rec),
       creds: p ? (login, password, remember) => this.saveCreds(login, password, remember) : null,
+      claim: p ? (pid) => mainStub(this.e).claimDiary(String(p.ownerId), pid) : null,
+      wipe: p ? () => this.userWipe() : null,
       seal: { enc: (o) => encrypt(this.key, o), dec: (b) => decrypt(this.e, b) },
     });
     if (!p) {
@@ -141,6 +144,14 @@ export class Bot extends DurableObject {
   // remember = false: пароль не сохраняем вообще — бот входит один раз и живёт на cookies сайта,
   // а когда сайт завершит сессию, попросит войти снова
   async saveCreds(login, password, remember = true) {
+    if (login === null) { // забыть логин и пароль (дневник занят другим человеком)
+      this.creds = null;
+      await this.c.storage.delete('creds');
+      this.profile = { ...this.profile, cookiesOnly: false };
+      await this.c.storage.put('profile', this.profile);
+      this.build();
+      return true;
+    }
     this.creds = { login, password };
     if (remember) {
       await this.c.storage.put('creds', await encrypt(this.key, this.creds));
@@ -170,6 +181,30 @@ export class Bot extends DurableObject {
   async setup(origin, secret) { await this.logic.countReq('deploy'); return this.logic.setup(origin, secret); }
   async bookDone(data) { await this.logic.countReq('books'); return this.logic.bookDone(data); }
   resetPin() { return this.logic.resetOwnerPin(); }
+  // один дневник eMaktab — один человек
+  async claimDiary(uid, pid) {
+    const ownerPid = String((await this.c.storage.get('ctx'))?.personId || '');
+    const map = (await this.c.storage.get('diaries')) || {};
+    const users = await this.logic.getUsers();
+    const holder = pid === ownerPid ? this.logic.owner : map[pid] && map[pid] !== uid && users[map[pid]] ? map[pid] : null;
+    if (holder) {
+      const who = users[uid];
+      await this.logic.tg.sendRich(this.logic.owner, `🚨 ${esc(who?.name || who?.username || uid)} (<code>${uid}</code>) пытался подключить `
+        + `${holder === this.logic.owner ? '<b>твой</b> дневник eMaktab' : `дневник, который уже подключён у ${esc(users[holder]?.name || holder)}`}. Не пустил.`);
+      await this.logic.audit(uid, 'пытался подключить чужой дневник');
+      return { ok: false };
+    }
+    for (const [k, v] of Object.entries(map)) if (v === uid && k !== pid) delete map[k];
+    map[pid] = uid;
+    await this.c.storage.put('diaries', map);
+    return { ok: true };
+  }
+  async diaryRelease(uid) {
+    const map = (await this.c.storage.get('diaries')) || {};
+    for (const [k, v] of Object.entries(map)) if (v === uid) delete map[k];
+    await this.c.storage.put('diaries', map);
+  }
+  userWipeById(id) { return this.logic.getUsers().then((u) => (u[id] ? userStub(this.e, id, u[id]).userWipe() : false)); }
   // окно входа: подпись Telegram уже проверена, uid — настоящий
   async app(uid, body) {
     await this.logic.countReq('app');
@@ -250,6 +285,20 @@ export class Bot extends DurableObject {
   }
   async userLogout() { await this.c.storage.delete('jar'); await this.c.storage.delete('auth'); return true; }
   userCheck() { return this.profile ? this.logic.check().then(() => true, (e) => String(e.message || e)) : false; }
+  // Стереть свои данные в боте, доступ остаётся (как будто только что дали доступ)
+  async userWipe() {
+    if (!this.profile) return false;
+    const p = { ownerId: this.profile.ownerId, mode: this.profile.mode, name: this.profile.name, legacy: this.profile.legacy };
+    await this.c.storage.deleteAlarm();
+    await this.c.storage.deleteAll();
+    this.profile = p;
+    this.creds = null;
+    await this.c.storage.put('profile', p);
+    this.build();
+    await mainStub(this.e).diaryRelease(String(p.ownerId)).catch(() => {});
+    return true;
+  }
+
   async userRevoke() {
     if (this.profile) await this.logic.tg.send(this.profile.ownerId, '🔒 Доступ к боту закрыт.', { reply_markup: { remove_keyboard: true } }).catch(() => {});
     await this.c.storage.deleteAlarm();

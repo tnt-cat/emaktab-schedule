@@ -24,7 +24,63 @@ async function pinHash(pin, salt, pepper) {
   return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// Срок доступа: «45м», «3 часа», «2д», «1 нед», «6 мес», «1 год» → момент окончания
+export function parseTerm(text, now = Date.now()) {
+  const m = String(text).toLowerCase().replace(',', '.').match(/^(\d+(?:\.\d+)?)\s*(м(?:ин[а-яё]*)?|ч(?:ас[а-яё]*)?|д(?:ень|ня|ней|н[а-яё]*)?|н(?:ед[а-яё]*)?|мес[а-яё]*|г(?:од[а-яё]*)?|лет)\.?$/);
+  if (!m) return null;
+  const n = Number(m[1]); const u = m[2];
+  if (!(n > 0)) return null;
+  const H = 3600 * 1000;
+  if (u.startsWith('мес') || u.startsWith('г') || u === 'лет') {
+    const d = new Date(now); d.setMonth(d.getMonth() + Math.round(n * (u.startsWith('мес') ? 1 : 12)));
+    return d.getTime();
+  }
+  const ms = u.startsWith('м') ? 60 * 1000 : u.startsWith('ч') ? H : u.startsWith('н') ? 7 * 24 * H : 24 * H;
+  return now + Math.round(n * ms);
+}
+
+// «через 3 дня», «через 5 ч»
+export function leftText(until, now = Date.now()) {
+  const ms = until - now;
+  if (ms <= 0) return 'истёк';
+  const min = Math.round(ms / 60000), h = Math.round(ms / 3600000), d = Math.round(ms / 86400000);
+  if (min < 60) return `${min} мин`;
+  if (h < 48) return `${h} ч`;
+  if (d < 60) return `${d} дн`;
+  return `${Math.round(d / 30)} мес`;
+}
+
 export const adminMethods = {
+  // Сроки доступа: предупредить за сутки, по окончании — закрыть доступ
+  async checkTerms() {
+    const users = await this.getUsers();
+    let changed = false;
+    for (const r of Object.values(users)) {
+      if (!r.until) continue;
+      if (Date.now() >= r.until) {
+        await this.users(r.id, r).userRevoke().catch(() => {});
+        delete users[r.id];
+        await this.releaseDiary(r.id);
+        changed = true;
+        await this.audit('срок', `закончился доступ у ${r.name || r.id}`);
+        await this.tg.send(this.owner, `⏳ Закончился срок доступа у ${nameOf(r)} — доступ закрыт, данные удалены.`);
+      } else if (!r.warned && r.until - Date.now() <= 24 * 3600 * 1000) {
+        r.warned = true; changed = true;
+        if (r.until - (r.termAt || r.at || 0) > 2 * 24 * 3600 * 1000) {
+          await this.tg.send(r.id, `⏳ Доступ к боту закончится ${fmtT(r.until)} (через ${leftText(r.until)}). Если нужно дольше — напиши тому, кто дал доступ.`).catch(() => {});
+        }
+      }
+    }
+    if (changed) { await this.s.put('users', users); await this.arm(); }
+  },
+
+  async releaseDiary(uid) {
+    const map = (await this.s.get('diaries')) || {};
+    let ch = false;
+    for (const [k, v] of Object.entries(map)) if (v === String(uid)) { delete map[k]; ch = true; }
+    if (ch) await this.s.put('diaries', map);
+  },
+
   // ---------- кто есть кто ----------
   async getUsers() {
     const users = (await this.s.get('users')) || {};
@@ -270,6 +326,11 @@ export const adminMethods = {
       if (wait.kind === 'addadmin') return this.adminAction(chatId, role, `ap:mkadm:${id}`, null);
       return this.adminAction(chatId, role, `ap:card:${id}`, null);
     }
+    if (wait.kind === 'term') {
+      const until = parseTerm(text);
+      if (!until) return void await this.s.put(`apwait:${chatId}`, wait).then(() => this.tg.send(chatId, 'Не понял. Пример: 45м, 6ч, 3д, 2нед, 4мес, 1г'));
+      return this.adminAction(chatId, role, `ap:tset:${wait.target}:${text.replace(/\s+/g, '')}`, null);
+    }
     if (wait.kind === 'vacdate') {
       const m2 = text.match(/^(\d{1,2})\.(\d{1,2})$/);
       if (!m2) return void await this.tg.send(chatId, 'Напиши дату так: 25.12');
@@ -464,7 +525,7 @@ export const adminMethods = {
       case 'users': {
         const list = Object.values(users);
         const text = `👥 <b>Пользователи с доступом</b>: ${list.length}\n\n`
-          + (list.map((r) => `• ${nameOf(r)}${r.username ? ` @${esc(r.username)}` : ''} — ${r.mode === 'nosite' ? '📝 без сайта' : '📒 с дневником'}`).join('\n') || 'Пока никого.');
+          + (list.map((r) => `• ${nameOf(r)}${r.username ? ` @${esc(r.username)}` : ''} — ${r.mode === 'nosite' ? '📝 без сайта' : '📒 с дневником'}${r.until ? ` · ⏳ ${leftText(r.until)}` : ''}`).join('\n') || 'Пока никого.');
         const rows = list.map((r) => [btn(`${r.mode === 'nosite' ? '📝' : '📒'} ${r.name || r.id}`.slice(0, 40), `ap:u:${r.id}`)]);
         rows.push([btn('➕ Добавить по ID', 'ap:addid')], back);
         return show(text, rows);
@@ -505,16 +566,16 @@ export const adminMethods = {
         const adm = (await this.getAdmins())[a];
         const text = `👤 <b>${nameOf(r)}</b>${r.username ? ` @${esc(r.username)}` : ''} <code>${a}</code>${adm ? ' · 🛡 админ' : ''}\n`
           + `Режим: ${r.mode === 'nosite' ? '📝 без сайта' : '📒 с дневником'}${r.mode !== 'nosite' && st && !st.hasCreds ? ' (ещё не ввёл логин)' : ''}\n`
-          + `Доступ с ${fmtT(r.at)}\n\n${this.statusLines(st)}`;
+          + `Доступ с ${fmtT(r.at)} · ${r.until ? `⏳ до ${fmtT(r.until)} (ещё ${leftText(r.until)})` : '♾ бессрочно'}\n\n${this.statusLines(st)}`;
         const rows = [
           [btn(r.mode === 'nosite' ? '📒 Включить дневник' : '📝 Сделать «без сайта»', `ap:grant:${a}:${r.mode === 'nosite' ? 'full' : 'nosite'}`)],
           [btn('🔄 Проверить сейчас', `ap:ucheck:${a}`), btn('🏖 Каникулы', `ap:vac:${a}`)],
-          [btn('⏱ Частота', `ap:freq:${a}`)],
+          [btn('⏱ Частота', `ap:freq:${a}`), btn('⏳ Срок доступа', `ap:term:${a}`)],
         ];
         if (owner) {
           rows.push([btn('📊 Её/его оценки', `ap:ugrades:${a}`), btn('🚪 Выйти из eMaktab', `ap:ulogout:${a}`)]);
           if (r.mode !== 'nosite') rows.push([btn('📥 Оценки в Excel', `ap:xp:${a}`), btn('📤 Сырые данные', `ap:udump:${a}`)]);
-          rows.push([btn(adm ? '🗑 Снять админку' : '🛡 Сделать админом', adm ? `ap:rmadm:${a}` : `ap:mkadm:${a}`)]);
+          rows.push([btn(adm ? '🗑 Снять админку' : '🛡 Сделать админом', adm ? `ap:rmadm:${a}` : `ap:mkadm:${a}`), btn('🧹 Стереть данные', `ap:wipeq:${a}`)]);
         }
         if (owner || !adm) rows.push([btn('⛔ Забрать доступ', `ap:revq:${a}`)]);
         rows.push([btn('◀ Пользователи', 'ap:users')]);
@@ -530,9 +591,51 @@ export const adminMethods = {
         await this.users(a, r).userRevoke().catch(() => {});
         delete users[a];
         await this.s.put('users', users);
+        await this.releaseDiary(a);
         await this.audit(chatId, `забрал доступ у ${r.name || a}`);
         if (!owner) await this.tg.send(this.owner, `🛡 Админ ${nameOf((await this.getAdmins())[chatId])} забрал доступ у ${nameOf(r)}.`);
         return this.adminAction(chatId, role, 'ap:users', msgId);
+      }
+      case 'term': {
+        const r = users[a];
+        if (!r) return this.adminAction(chatId, role, 'ap:users', msgId);
+        if (!owner && (await this.getAdmins())[a]) return deny();
+        const t = (x, v) => btn(x, `ap:tset:${a}:${v}`);
+        return show(`⏳ <b>Срок доступа</b> — ${nameOf(r)}\nСейчас: ${r.until ? `до ${fmtT(r.until)} (ещё ${leftText(r.until)})` : '♾ бессрочно'}\n\n`
+          + 'Когда срок выйдет, доступ закроется сам, данные удалятся. За сутки человек получит предупреждение.',
+        [[t('1 час', '1ч'), t('1 день', '1д'), t('1 неделя', '1н')], [t('1 месяц', '1мес'), t('3 месяца', '3мес'), t('1 год', '1г')],
+          [t('♾ Бессрочно', '0'), btn('✏️ Своё', `ap:tcustom:${a}`)], [btn('◀ Назад', `ap:u:${a}`)]]);
+      }
+      case 'tcustom':
+        await this.s.put(`apwait:${chatId}`, { kind: 'term', target: a });
+        return show('✏️ Напиши срок: например <code>45м</code>, <code>6ч</code>, <code>3д</code>, <code>2нед</code>, <code>4мес</code>, <code>2г</code>.', [[btn('◀ Назад', `ap:term:${a}`)]]);
+      case 'tset': {
+        const r = users[a];
+        if (!r) return this.adminAction(chatId, role, 'ap:users', msgId);
+        if (!owner && (await this.getAdmins())[a]) return deny();
+        const until = b === '0' ? null : parseTerm(b);
+        if (b !== '0' && !until) return show('Не понял срок.', [[btn('◀ Назад', `ap:term:${a}`)]]);
+        if (until) { r.until = until; r.termAt = Date.now(); r.warned = false; } else { delete r.until; delete r.termAt; delete r.warned; }
+        users[a] = r;
+        await this.s.put('users', users);
+        await this.arm();
+        const what = until ? `до ${fmtT(until)}` : 'бессрочно';
+        await this.audit(chatId, `срок доступа ${r.name || a}: ${what}`);
+        if (!owner) await this.tg.send(this.owner, `🛡 Админ ${nameOf((await this.getAdmins())[chatId])} поставил срок доступа ${nameOf(r)}: ${what}.`);
+        await this.tg.send(a, until ? `⏳ Доступ к боту теперь до ${fmtT(until)}.` : '♾ Доступ к боту теперь бессрочный.').catch(() => {});
+        return this.adminAction(chatId, role, `ap:u:${a}`, msgId);
+      }
+      case 'wipeq':
+        if (!owner) return deny();
+        return show(`🧹 Стереть все данные ${nameOf(users[a])} в боте? Домашка, допы, проекты, слова, вход в eMaktab и настройки удалятся. Доступ останется.`,
+          [[btn('Да, стереть', `ap:wipe:${a}`), btn('Отмена', `ap:u:${a}`)]]);
+      case 'wipe': {
+        if (!owner || !users[a]) return deny();
+        await this.users(a, users[a]).userWipe().catch(() => {});
+        await this.releaseDiary(a);
+        await this.audit(chatId, `стёр данные ${users[a].name || a}`);
+        await this.tg.send(a, '🧹 Твои данные в боте стёрты. Доступ остался: нажми /start, чтобы начать заново.', { reply_markup: { remove_keyboard: true } }).catch(() => {});
+        return this.adminAction(chatId, role, `ap:u:${a}`, msgId);
       }
       case 'ucheck': {
         const r = await this.users(a, users[a]).userCheck().catch((e) => String(e.message || e));

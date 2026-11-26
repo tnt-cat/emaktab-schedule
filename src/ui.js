@@ -135,6 +135,22 @@ export const uiMethods = {
       await this.sendKeyboard(next === 'new' ? '✅ Новые кнопки включены.' : '↩️ Вернул старые кнопки. Новые — в ⚙️ Настройках.');
       return true;
     }
+    if (kind === 'wq') { // удалить свои данные — сначала спросить
+      if (!this.wipeHook) return false;
+      const markup = { inline_keyboard: [[{ text: '🗑 Да, удалить', callback_data: 'wy' }, { text: 'Отмена', callback_data: 'lv:today' }]] };
+      const html = '<p><b>🗑 Удалить мои данные?</b></p><p>Сотрутся домашка, допы, проекты, напоминания, слова, вход в eMaktab и настройки. '
+        + 'Доступ к боту останется — можно начать заново через /start. Вернуть данные будет нельзя.</p>';
+      if (msgId) { const r = await this.tg.editRich(this.owner, msgId, html, { reply_markup: markup }); if (r?.ok !== false) return true; }
+      await this.tg.sendRich(this.owner, html, { reply_markup: markup });
+      return true;
+    }
+    if (kind === 'wy') {
+      if (!this.wipeHook) return false;
+      if (msgId) await this.tg.deleteMany(this.owner, [msgId]).catch(() => {});
+      await this.wipeHook();
+      await this.tg.send(this.owner, '🧹 Готово — твои данные в боте стёрты. Доступ остался: нажми /start, чтобы начать заново.', { reply_markup: { remove_keyboard: true } });
+      return true;
+    }
     return false;
   },
 };

@@ -57,7 +57,9 @@ const btn = (text, data) => ({ text, callback_data: data });
 export class AuthBlocked extends Error {}
 
 export class BotLogic {
-  constructor({ storage, env, fetchImpl, scheduler, sister, creds, seal }) {
+  constructor({ storage, env, fetchImpl, scheduler, sister, creds, seal, claim, wipe }) {
+    this.claimHook = claim || null; // один дневник — один человек (проверяет основной бот)
+    this.wipeHook = wipe || null;   // стереть свои данные
     this.credsHook = creds || null; // сохранить логин/пароль eMaktab пользователя (шифрует объект бота)
     this.seal = seal || null;       // шифрование временных данных (логин между шагами)
     this.s = storage;
@@ -219,14 +221,36 @@ export class BotLogic {
   async context({ force = false } = {}) {
     let ctx = await this.s.get('ctx');
     if (!ctx || force || Date.now() - ctx.at > 24 * HOUR) {
+      let fresh = null;
       try {
-        ctx = { ...(await this.withSession(() => this.em.context())), at: Date.now() };
-        await this.s.put('ctx', ctx);
+        fresh = { ...(await this.withSession(() => this.em.context())), at: Date.now() };
       } catch (e) {
         if (!ctx) throw e;
       }
+      if (fresh) {
+        // один дневник — один человек: чужой (например, твой) логин в чужом боте не пройдёт
+        if (this.claimHook && fresh.personId && fresh.personId !== ctx?.personId) {
+          const r = await this.claimHook(String(fresh.personId)).catch(() => ({ ok: true }));
+          if (!r?.ok) {
+            await this.diaryTaken();
+            throw new AuthBlocked();
+          }
+        }
+        ctx = fresh;
+        await this.s.put('ctx', ctx);
+      }
     }
     return ctx;
+  }
+
+  // Этот дневник уже подключён у другого человека: выходим с сайта и забываем логин
+  async diaryTaken() {
+    await this.s.delete('jar');
+    await this.s.delete('ctx');
+    await this.s.put('auth', { fails: 0, reason: 'taken', pausedUntil: Date.now() + 365 * 24 * HOUR, notified: true });
+    if (this.credsHook) await this.credsHook(null, null, false).catch(() => {});
+    await this.reply('⛔ Этот дневник eMaktab уже подключён в боте у другого человека — подключить его второй раз нельзя. '
+      + 'Если это твой дневник и логин знает кто-то ещё — смени пароль на eMaktab.');
   }
 
   async fetchRange(from, to) {
