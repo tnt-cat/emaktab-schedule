@@ -258,52 +258,180 @@ def analyse(pdf, pages):
             offset = off
     log("сдвиг номеров страниц:", offset, votes.most_common(3))
 
-    # параграфы: первое появление «§N» по порядку (страницы оглавления, где их много, пропускаем)
-    occ = {}
-    for i in range(1, n + 1):
-        found = {}
-        ls = lines[i]
-        for j, (x0, y0, x1, y1, text) in enumerate(ls):
-            t = text.strip()
-            for rx in PARA:
-                for m in rx.finditer(t):
-                    k = int(m.group(1))
-                    if 0 < k < 400:
-                        found.setdefault(k, y0)
-            if HEAD_WORD.match(t):
-                # номер — ближайшая строка из одного числа чуть ниже
-                near = [l for l in ls if 0 <= l[1] - y1 < 0.06 and abs((l[0] + l[2]) / 2 - (x0 + x1) / 2) < 0.08 and re.fullmatch(r"\d{1,3}", l[4].strip())]
-                if near:
-                    found.setdefault(int(near[0][4].strip()), y0)
-        if len(found) >= 3:
-            continue
-        for k, rel in found.items():
-            # есть ли над заголовком текст (конец прошлой темы) или страница начинается с него
-            above = any(0.08 < l[3] <= rel + 0.002 and len(l[4].strip()) > 15 for l in ls)
-            occ.setdefault(k, []).append((i, 1.0 if above else 0.0))
-    starts, clean, last = {}, [], 0
-    for k in sorted(occ):
-        hit = next((o for o in occ[k] if o[0] >= last), None)
-        if hit:
-            starts[k] = hit
-            clean.append(k)
-            last = hit[0]
-    paras = {}
-    for j, k in enumerate(clean):
-        a = starts[k][0]
-        if j + 1 < len(clean):
-            nb, rel = starts[clean[j + 1]]
-            b = nb if rel > 0.5 else max(a, nb - 1)  # над следующим заголовком есть текст — его страница тоже наша
-        else:
-            b = min(n, a + 9)
-        paras[str(k)] = [a, max(a, min(b, a + 39))]
+    paras, heads = find_paras(lines, n)
     kind = "para"
     if len(paras) < 3:
         toc = toc_paras(lines, n, offset)
         if len(toc) >= 3:
             paras, kind = toc, "toc"
+    if kind == "toc":
+        heads = {}
     log("параграфов:", len(paras), kind)
-    return offset, paras, lines, kind
+    return offset, paras, lines, kind, heads
+
+
+CHAPTER = re.compile(r"(?i)^(?:глава|раздел|часть|bob|bo['ʻ‘’`]?lim|qism|chapter|unit)\s*([IVXLC]{1,6}|\d{1,2})\b"
+                     r"|^([IVXLC]{1,6}|\d{1,2})\s*[-–.]?\s*(?:глава|раздел|bob|bo['ʻ‘’`]?lim|qism)\b")
+ROMAN = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100}
+
+
+def chapter_num(t):
+    m = CHAPTER.match(t.strip())
+    if not m:
+        return None
+    v = (m.group(1) or m.group(2)).upper()
+    if v.isdigit():
+        return int(v)
+    total = 0
+    for j, ch in enumerate(v):
+        x = ROMAN[ch]
+        total += -x if j + 1 < len(v) and ROMAN[v[j + 1]] > x else x
+    return total
+
+
+def find_paras(lines, n):
+    """Параграфы по заголовкам «§N» / «Тема N» в порядке страниц.
+    Нумерация может начинаться заново в каждой главе (химия, всемирная история) — тогда ключи «глава.номер».
+    → (параграфы {ключ: [первая, последняя страница]}, заголовки {ключ: (страница, y)})"""
+    cands = []  # (страница, y, номер, в начале строки, текст над заголовком)
+    chap_pages = {}
+    for i in range(1, n + 1):
+        found = {}
+        ls = lines[i]
+        chap = None
+        for j, (x0, y0, x1, y1, text) in enumerate(ls):
+            t = text.strip()
+            c = chapter_num(t)
+            if c and len(t) < 80:
+                chap = c
+            for rx in PARA:
+                for m in rx.finditer(t):
+                    k = int(m.group(1))
+                    if 0 < k < 400 and k not in found:
+                        found[k] = (y0, m.start() <= 2)
+            if HEAD_WORD.match(t):
+                near = [l for l in ls if 0 <= l[1] - y1 < 0.06 and abs((l[0] + l[2]) / 2 - (x0 + x1) / 2) < 0.08 and re.fullmatch(r"\d{1,3}", l[4].strip())]
+                if near:
+                    found.setdefault(int(near[0][4].strip()), (y0, True))
+        if chap:
+            chap_pages[i] = chap
+        # оглавление (много «§» на странице) и страница главы со списком её тем — не начала параграфов
+        if len(found) >= 3 or (chap and len(found) >= 2):
+            continue
+        for k, (y, at_start) in found.items():
+            above = any(0.08 < l[3] <= y + 0.002 and len(l[4].strip()) > 15 for l in ls)
+            cands.append((i, y, k, at_start, above))
+    cands.sort(key=lambda c: (c[0], c[1]))
+    # тот же номер на 1–2 страницы дальше — значит, здесь страница главы или анонс, а параграф начинается там
+    def true_start(c):
+        if c[0] not in chap_pages:
+            return c
+        later = next((d for d in cands if d[2] == c[2] and c[0] < d[0] <= c[0] + 2 and d[0] not in chap_pages), None)
+        return later or c
+    # идём по порядку: следующий номер (с пропуском до 3) или «1» в начале новой главы
+    acc, chapter, last, last_page, reset = [], 1, 0, 0, False
+    for c in cands:
+        i, y, k, at_start, above = true_start(c)
+        if i < last_page or (acc and acc[-1][2] == i and acc[-1][1] == k):
+            continue
+        if last < k <= last + 3 or (k > last and at_start and k <= last + 15):
+            acc.append([chapter, k, i, y, above])
+            last, last_page = k, i
+        elif k == 1 and last >= 2 and at_start:
+            real = next((chap_pages[p] for p in range(i, max(0, i - 3), -1) if p in chap_pages), None)
+            chapter = real if real and real > chapter else chapter + 1
+            reset = True
+            acc.append([chapter, k, i, y, above])
+            last, last_page = k, i
+    # если номера не повторяются — главы не нужны
+    if reset and len({a[1] for a in acc}) == len(acc):
+        reset = False
+    key = (lambda a: f"{a[0]}.{a[1]}") if reset else (lambda a: str(a[1]))
+    paras, heads = {}, {}
+    for j, a in enumerate(acc):
+        start = a[2]
+        if j + 1 < len(acc):
+            nb, ny, nabove = acc[j + 1][2], acc[j + 1][3], acc[j + 1][4]
+            end = nb if nabove else max(start, nb - 1)  # над следующим заголовком есть текст — его страница тоже наша
+            # страница с началом следующей главы (между параграфами) — не наша
+            while end > start and end in chap_pages and end != nb:
+                end -= 1
+        else:
+            end = min(n, start + 9)
+        k = key(a)
+        if k in paras:
+            continue
+        paras[k] = [start, max(start, min(end, start + 39))]
+        heads[k] = (start, round(a[3], 4))
+    return paras, heads
+
+
+QUESTIONS = re.compile(r"(?i)^(?:\W{0,3})(?:вопросы\s+и\s+задания|вопросы\s+(?:и\s+задания\s+)?(?:для\s+)?(?:самопроверки|повторения|обсуждения)|вопросы|"
+                       r"проверь(?:те)?\s+себя|задания|savol(?:lar)?\s+va\s+topshiriq\w*|savol\w*|o['ʻ‘’`]z-?o['ʻ‘’`]zingizni\s+tekshiring|questions)\b\W*$")
+
+
+def para_parts(paras, heads, lines, n):
+    """Где у параграфа начало/конец посреди страницы и где блок «Вопросы и задания».
+    → {ключ: {"head": (стр, y) | None, "tail": (стр, y) | None, "q": [(стр, y_от, y_до)]}}"""
+    order = sorted(paras, key=lambda k: (paras[k][0], heads.get(k, (0, 0))[1]))
+    out = {}
+    for j, k in enumerate(order):
+        a, b = paras[k]
+        hp, hy = heads.get(k, (a, 0))
+        nxt = order[j + 1] if j + 1 < len(order) else None
+        np_, ny = heads.get(nxt, (None, None)) if nxt else (None, None)
+        part = {"head": (hp, hy) if hy > 0.15 else None,
+                "tail": (b, ny) if np_ == b and ny and ny > 0.12 else None, "q": []}
+        # блок вопросов: последний такой заголовок внутри параграфа
+        qs = None
+        for pg in range(a, b + 1):
+            for x0, y0, x1, y1, t in lines.get(pg, []):
+                if pg == hp and y0 <= hy:
+                    continue
+                if pg == np_ and ny is not None and y0 >= ny - 0.005:
+                    continue
+                if len(t.strip()) <= 60 and QUESTIONS.match(t.strip()):
+                    qs = (pg, y0)
+        if qs:
+            for pg in range(qs[0], b + 1):
+                y_from = qs[1] - 0.01 if pg == qs[0] else 0.0
+                y_to = ny - 0.006 if pg == np_ and ny else 1.0
+                if y_to - y_from > 0.03:
+                    part["q"].append((pg, max(0.0, y_from), y_to))
+        if part["head"] or part["tail"] or part["q"]:
+            out[k] = part
+    return out
+
+
+def crop_parts(pages, parts):
+    """Картинки: начало параграфа с середины страницы, конец до следующего заголовка, блок вопросов."""
+    from PIL import Image
+    os.makedirs(f"{WORK}/pp", exist_ok=True)
+    files = []  # (ключ, вид, путь)
+    def cut(pg, y0, y1, path):
+        im = Image.open(pages[pg - 1])
+        W, H = im.size
+        box = (0, max(0, int(y0 * H)), W, min(H, int(y1 * H)))
+        if box[3] - box[1] < 40:
+            return None
+        im.crop(box).convert("RGB").save(path, quality=86)
+        return path
+    for k, part in parts.items():
+        safe = k.replace(".", "_")
+        if part["head"]:
+            f = cut(part["head"][0], part["head"][1] - 0.012, 1.0, f"{WORK}/pp/{safe}-h.jpg")
+            if f: files.append((k, "head", f))
+        if part["tail"]:
+            f = cut(part["tail"][0], 0.0, part["tail"][1] - 0.006, f"{WORK}/pp/{safe}-t.jpg")
+            if f: files.append((k, "tail", f))
+        for j, (pg, y0, y1) in enumerate(part["q"]):
+            f = cut(pg, y0, y1, f"{WORK}/pp/{safe}-q{j}.jpg")
+            if f: files.append((k, "q", f))
+    return files
+
+
+INTRO = re.compile(r"(?i)^\W*(?:введение|предисловие|вступление|от\s+авторов?|к\s+читателю|заключение|приложени[ея]|содержание|оглавление|"
+                   r"словарь|глоссарий|ответы|итогов\w*|повторение|kirish|so['ʻ‘’`]z\s*boshi|xulosa|ilova|mundarija|lug['ʻ‘’`]at|introduction|contents)\b")
 
 
 def toc_paras(lines, n, offset):
@@ -318,7 +446,7 @@ def toc_paras(lines, n, offset):
         while j <= n and j <= i + 4 and toc_like(j):
             pages.append(j)
             j += 1
-    entries, pending = [], None  # (номер раздела или None, страница)
+    entries, pending, pending_t, chapter = [], None, "", 0  # (номер или None, страница, название, глава, это глава)
     for i in sorted(set(pages)):
         # номер страницы часто отдельный кусок справа — склеиваем всё, что на одной высоте
         rows = []
@@ -337,27 +465,46 @@ def toc_paras(lines, n, offset):
             merged.append((ps[0][0], min(p[1] for p in ps), max(p[2] for p in ps), max(p[3] for p in ps), " ".join(p[4] for p in ps)))
         for x0, y0, x1, y1, t in merged:
             t = t.strip()
+            c = chapter_num(t)
+            if c:
+                chapter = c
             key = re.match(r"(?i)^(?:(?:тема|урок|параграф|§|mavzu|dars)\s*)?(\d{1,2}(?:\.\d{1,2})?)\.?\s+\S", t)
             pg = re.search(r"(?:^|[\s.…])(\d{1,3})\s*$", t)
             if key and re.fullmatch(r"\d{1,3}", t):
                 key = None
+            if c:
+                key = None  # «Глава 2. …» — граница, а не тема
             if pg and x1 > 0.6:
                 k = key.group(1) if key else pending
-                entries.append((k, int(pg.group(1)) + offset))
+                title = t if key or not pending else pending_t
+                entries.append((k, int(pg.group(1)) + offset, title, chapter, bool(c)))
                 pending = None
             elif key:
-                pending = key.group(1)  # название перенеслось, страница будет строкой ниже
-    starts, keys = [], []
-    for k, pg in entries:
+                pending, pending_t = key.group(1), t  # название перенеслось, страница будет строкой ниже
+    # номера повторяются в разных главах — ключ «глава.номер»
+    seen, reset = set(), False
+    for k, pg, title, ch, is_ch in entries:
+        if k and "." not in k:
+            if (ch, k) not in seen and any(x[1] == k for x in seen):
+                reset = True
+            seen.add((ch, k))
+    starts, keys, extra = [], [], []
+    for k, pg, title, ch, is_ch in entries:
+        if reset and k and "." not in k and ch:
+            k = f"{ch}.{k}"
         if 1 <= pg <= n and (not starts or pg >= starts[-1]) and (k is None or k not in keys):
             starts.append(pg)
             keys.append(k)
+            extra.append((title, is_ch))
     numbered = sum(1 for k in keys if k) >= len(keys) / 2
-    out = {}
+    out, idx = {}, 0
     for j, a in enumerate(starts):
         if numbered and not keys[j]:
             continue  # «Введение», «Приложения» — без номера, только граница для соседей
-        name = keys[j] if numbered else str(j + 1)
+        if not numbered and (extra[j][1] or INTRO.match(extra[j][0])):
+            continue  # «Введение», «Глава 2», «Повторение» — не тема, только граница
+        idx += 1
+        name = keys[j] if numbered else str(idx)
         nxt = starts[j + 1] if j + 1 < len(starts) else None
         b = (nxt - 1 if nxt > a else a) if nxt else min(n, a + 9)
         out[name] = [a, max(a, min(b, a + 39))]
@@ -451,7 +598,7 @@ def detect_icons(img, ls):
         if not any(x1 - 0.005 <= l[0] <= x1 + 0.09 and y0 - 0.02 <= l[1] <= y1 for l in ls):
             continue
         inner = ~comp  # белая картинка внутри значка
-        sig = np.asarray(Image.fromarray((inner * 255).astype("uint8")).resize((10, 10))) > 127
+        sig = np.asarray(Image.fromarray((inner * 255).astype("uint8")).resize((10, 10), Image.BILINEAR)) > 127
         out.append((x0, y0, x1, y1, tuple(int(c) for c in med), sig))
     return out
 
@@ -469,8 +616,15 @@ def icon_tasks(pages, lines):
         icons.sort(key=lambda c: ((c[0] >= 0.45) if cols else 0, c[1]))
         items = []
         for j, (x0, y0, x1, y1, color, sig) in enumerate(icons, start=1):
-            t = next((ti for ti, ty in enumerate(types)
-                      if sum(abs(a - b) for a, b in zip(ty[0], color)) < 60 and (ty[1] != sig).sum() <= 22), None)
+            # самый похожий вид (цвет + рисунок внутри), а не первый подходящий: «дом» и «перо» одного цвета
+            best, t = None, None
+            for ti, ty in enumerate(types):
+                dc = sum(abs(a - b) for a, b in zip(ty[0], color))
+                ds = int((ty[1] != sig).sum())
+                if dc < 60 and ds <= 16:
+                    score = dc / 60 + ds / 16
+                    if best is None or score < best:
+                        best, t = score, ti
             if t is None:
                 types.append([color, sig, i, (x0, y0, x1, y1), 0])
                 t = len(types) - 1
@@ -746,7 +900,8 @@ def main():
     asset_path, asset = to_release(path)
     pages = render(asset_path)
     log("страниц:", len(pages))
-    offset, paras, lines, para_kind = analyse(asset_path, pages)
+    offset, paras, lines, para_kind, heads = analyse(asset_path, pages)
+    parts = para_parts(paras, heads, lines, len(pages)) if heads else {}
     numbered = find_tasks(lines)
     icons, samples = icon_tasks(pages, lines)
     kind = "numbers"
@@ -764,6 +919,19 @@ def main():
             if fid is None:
                 continue
             tasks.setdefault(str(i), []).append([str(num), fid] + ([typ] if typ is not None else []))
+    # части параграфов: начало/конец посреди страницы, блок «Вопросы и задания»
+    pfiles = crop_parts(pages, parts) if parts else []
+    para_crops = {}
+    if pfiles:
+        for (k, what, _), fid in zip(pfiles, upload([f[2] for f in pfiles])):
+            if fid is None:
+                continue
+            c = para_crops.setdefault(k, {})
+            if what == "q":
+                c.setdefault("q", []).append(fid)
+            else:
+                c[what] = fid
+    log("частей параграфов:", len(pfiles), "с вопросами:", sum(1 for c in para_crops.values() if c.get("q")))
     icon_list = []
     if kind == "icons" and samples:
         from PIL import Image
@@ -779,7 +947,7 @@ def main():
                 continue
             icon_list.append({"fid": fid, "count": cnt, "names": []})
     report({"id": BOOK_ID, "ok": True, "name": name, "size": size, "asset": asset, "pages": ids,
-            "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind,
+            "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind, "paraCrops": para_crops,
             "failedPages": failed_pages, "failedTasks": failed_tasks, "search": send_search(build_search(asset_path, pages))})
 
 

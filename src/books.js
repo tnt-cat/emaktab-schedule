@@ -20,12 +20,12 @@ const MAX_PAGES = 40;                     // больше за раз не пр�
 export const SUBJECT_ALIASES = [
   [/^алгеб/i, ['алгебра', 'алг', 'algebra']],
   [/^геом/i, ['геометрия', 'геом', 'geometriya']],
-  [/^анг/i, ['английский', 'англ', 'english', 'ingliz']],
-  [/^рус/i, ['русский', 'рус', 'rus tili']],
-  [/^узб\.?\s*яз/i, ['узбекский', 'узб', 'ona tili', "o'zbek tili"]],
+  [/^анг/i, ['английский', 'англ', 'английский язык', 'english', 'ingliz tili']],
+  [/^рус/i, ['русский', 'рус', 'русский язык', 'rus tili']],
+  [/^узб\.?\s*яз/i, ['узбекский', 'узб', 'узбекский язык', 'ona tili', "o'zbek tili"]],
   [/^лит/i, ['литература', 'лит', 'adabiyot']],
   [/^ист.*узб/i, ['история узбекистана', 'история узб', 'ист узб', "o'zbekiston tarixi"]],
-  [/^вс/i, ['всемирная история', 'всемирная', 'всемир', 'история', 'ист', 'jahon tarixi']],
+  [/^вс/i, ['всемирная история', 'всемирная', 'всемир', 'история', 'ист', 'вс ист', 'jahon tarixi']],
   [/^геог/i, ['география', 'гео', 'geografiya']],
   [/^биол/i, ['биология', 'био', 'biologiya']],
   [/^физика/i, ['физика', 'fizika']],
@@ -61,37 +61,124 @@ function taskTo(from, to) {
   return to;
 }
 
-// Ссылки в тексте задания → список запросов к книге:
-// «стр 51», «стр. 51-53», «92-стр», «п18», «§ 18», «18-§», «упр 245», «№5», «п18 №5», «стр 51 упр 3»
-const REF = new RegExp('(?:^|[\\s,;(])(?:(?:п|пар|параграф|урок|§|mavzu)\\s*(\\d{1,3}(?:\\.\\d{1,2})?)(?![\\d])|(\\d{1,3}(?:\\.\\d{1,2})?)\\s*-?\\s*§|(?:стр|с|page|bet)\\s*(\\d{1,4})(?:\\s*[-–]\\s*(\\d{1,4}))?|(\\d{1,4})\\s*-\\s*(?:стр|bet)'
-  + `|(?:№|упр|упражнение|задание|зад|mashq)\\s*${TNUM}(?:\\s*[-–]\\s*${TNUM})?|${TNUM}\\s*-\\s*(?:упр|mashq|topshiriq))`, 'g');
+// ---------- запрос к книге в свободной форме ----------
+// «рус стр 51», «стр 51 русский язык», «страница 51 рус», «п1-4», «стр 51, 53», «№1-2, 5-7»,
+// «гл2 т1», «п24 вопросы, п25 вопросы», «стр 56 перо, стр 57 перо, дом 1-2, 5-7».
+// Части через запятую наследуют то, что было раньше (книгу, страницу, значок, вид номера).
+const KW = [
+  ['page', /^(?:стр|страниц[аыуе]?|бет|bet|page|pages)$/, /^с$/],
+  ['para', /^(?:пп?|пар|параграф\S*|тем[аыеу]|урок\S*|mavzu|dars)$/, /^т$/],
+  ['ch', /^(?:гл|глав[аыеу]|раздел\S*|bob|qism|часть|част[иь])$/],
+  ['task', /^(?:упр|упражнени\S*|задани\S*|задач\S*|зад|номер\S*|mashq|topshiriq\S*|н)$/, /^з$/],
+];
+const QWORD = /^(?:вопрос\S*|savol\S*)$/;
+const RANGE_WORD = /^(?:по|до)$/;
+const STOP = new Set(['язык', 'яз', 'языку', 'тили', 'tili', 'книга', 'книги', 'книгу', 'книге', 'учебник', 'учебника', 'учебнике', 'по', 'из', 'в', 'на', 'и', 'а', 'с',
+  'мне', 'дай', 'скинь', 'кинь', 'покажи', 'пришли', 'отправь', 'надо', 'нужно', 'нужна', 'нужен', 'пж', 'пожалуйста', 'плиз', 'please', 'задали', 'дз', 'домашка',
+  'что', 'где', 'то', 'там', 'это', 'еще', 'ещё', 'тоже', 'плз', 'пжл', 'фото', 'скрин', 'сфоткай']);
+const TOK = /(§|№|#)|(\d{1,4}(?:\.\d{1,3})?)(?:\s*[-–—]\s*(\d{1,4}(?:\.\d{1,3})?))?|([a-zа-я']+)/g;
 
-export function parseRefs(text) {
-  const t = ` ${norm(text)}`;
-  const out = [];
-  let ctx = null, used = false;
-  for (const m of t.matchAll(REF)) {
-    const para = m[1] || m[2], page = m[3] || m[5], task = m[6] || m[8];
-    if (para || page) {
-      if (ctx && !used) out.push(ctx);
-      ctx = para ? { para: String(para) } : { from: Number(page), to: Number(m[4] || page) };
-      if (ctx.to < ctx.from || ctx.to - ctx.from > 60) ctx.to = ctx.from;
-      used = false;
-    } else if (task) {
-      out.push({ ...(ctx || {}), task, ...(m[7] ? { taskTo: taskTo(task, m[7]) } : {}) });
-      used = true;
-    }
+function kwOf(word, nextIsNum) {
+  for (const [kind, long, short] of KW) {
+    if (long.test(word)) return kind;
+    if (short && nextIsNum && short.test(word)) return kind;
   }
-  if (ctx && !used) out.push(ctx);
-  return out.slice(0, 6);
+  return null;
 }
 
-const qCode = (q) => `${q.para ? `p${q.para}` : q.from ? `s${q.from}-${q.to}` : ''}${q.task ? `t${q.task}${q.taskTo && q.taskTo !== q.task ? `_${q.taskTo}` : ''}` : ''}${q.icon ? `i${q.icon.replace(/[^a-zа-я]/g, '').slice(0, 20)}` : ''}`;
+// → { words: [{ w, part }], qs: [запросы] } или null. loose — разбор текста домашки: вопросы и значки не ищем
+export function parseBookText(text, { loose = false } = {}) {
+  const out = { words: [], qs: [] };
+  const st = { kind: null, ctx: null, ch: null, iw: [], qn: false };
+  for (const [pi, raw] of String(text || '').split(/[,;\n]+/).entries()) {
+    const t = norm(raw);
+    if (!t) continue;
+    const toks = [...t.matchAll(TOK)].map((m) => ({ sym: m[1], num: m[2], to: m[3], word: m[4], at: m.index, end: m.index + m[0].length }));
+    let pend = null, ctxPending = false, ownCtx = false, words = [], qn = false, rangeNext = false, since = 0;
+    const loneTasks = []; // задания этой части без страницы — страница может прийти позже («№5 стр 51»)
+    const partQs = [];
+    for (let i = 0; i < toks.length; i++) {
+      const k = toks[i];
+      const next = toks[i + 1];
+      if (k.sym) { pend = k.sym === '§' ? 'para' : 'task'; continue; }
+      if (k.word) {
+        const kw = kwOf(k.word, !!next?.num && next.at <= k.end + 1);
+        if (kw) { pend = kw; continue; }
+        if (!loose && QWORD.test(k.word)) { qn = true; continue; }
+        if (RANGE_WORD.test(k.word) && next?.num && st.ctx && ['page', 'para'].includes(st.kind) && ctxPending) { rangeNext = true; continue; }
+        if (STOP.has(k.word) || k.word.length < 2) continue;
+        words.push(out.words.length);
+        out.words.push({ w: k.word, part: pi });
+        since++;
+        continue;
+      }
+      // число
+      let kind = pend;
+      pend = null;
+      // «92-стр», «18-§», «245-упр»
+      if (!kind && next && (next.word || next.sym) && /^\s*[-–]?\s*$/.test(t.slice(k.end, next.at)) && t.slice(k.end, next.at).includes('-')) {
+        const kk = next.sym ? (next.sym === '§' ? 'para' : 'task') : kwOf(next.word, false);
+        if (kk) { kind = kk; i++; }
+      }
+      if (!kind && rangeNext) { // «с 5 по 10»
+        rangeNext = false;
+        if (st.kind === 'page') { st.ctx.to = Math.max(st.ctx.from, Math.min(Number(k.num), st.ctx.from + 60)); continue; }
+        if (st.kind === 'para') { st.ctx.paraTo = st.ch && !k.num.includes('.') ? `${st.ch}.${k.num}` : k.num; continue; }
+      }
+      if (!kind && st.kind) {
+        // «дом 1-2» после «стр 57 …» — номера заданий со значком; «стр 51, 53» — ещё страница
+        if (['page', 'para'].includes(st.kind) && (ownCtx ? since : words.length)) kind = loose ? null : 'task';
+        else kind = st.kind === 'ch' ? 'para' : st.kind;
+      }
+      if (!kind) continue; // просто число в тексте
+      if (kind === 'page') {
+        const from = Number(k.num.split('.')[0]);
+        let to = k.to ? Number(k.to.split('.')[0]) : from;
+        if (to < from || to - from > 60) to = from;
+        st.ctx = { from, to }; st.ch = null; ctxPending = true; ownCtx = true; since = 0;
+      } else if (kind === 'para') {
+        const key = (n) => (st.ch && !n.includes('.') ? `${st.ch}.${n}` : n);
+        st.ctx = { para: key(k.num), ...(k.to ? { paraTo: key(k.to) } : {}) };
+        ctxPending = true; ownCtx = true; since = 0;
+      } else if (kind === 'ch') {
+        st.ch = k.num.split('.')[0];
+        st.ctx = { chapter: st.ch }; ctxPending = true; ownCtx = true;
+      } else {
+        const q = { ...(st.ctx?.chapter ? {} : st.ctx || {}), task: k.num, ...(k.to ? { taskTo: taskTo(k.num, k.to) } : {}) };
+        out.qs.push(q);
+        partQs.push(q);
+        if (!st.ctx || !ownCtx) loneTasks.push(q);
+        ctxPending = false;
+      }
+      st.kind = kind;
+    }
+    // слова (значок) и «вопросы» действуют на эту часть и следующие, пока не появятся свои
+    if (words.length) st.iw = words;
+    if (qn || words.length || ownCtx) st.qn = qn;
+    if (ctxPending) {
+      if (loneTasks.length && ownCtx) for (const q of loneTasks) Object.assign(q, st.ctx); // «№5 стр 51»
+      else { const q = { ...st.ctx }; out.qs.push(q); partQs.push(q); }
+    }
+    for (const q of partQs) Object.assign(q, st.iw.length ? { iw: st.iw } : {}, st.qn ? { questions: true } : {});
+  }
+  if (!out.qs.length) return null;
+  out.qs = out.qs.slice(0, 8);
+  return out;
+}
+
+// Ссылки в тексте задания → список запросов к книге: «стр 51», «п18 №5», «упр 245», «92-стр»
+export function parseRefs(text) {
+  const r = parseBookText(text, { loose: true });
+  return (r?.qs || []).map(({ iw, questions, ...q }) => q).slice(0, 6);
+}
+
+const qCode = (q) => `${q.para ? `p${q.para}${q.paraTo ? `~${q.paraTo}` : ''}` : q.from ? `s${q.from}-${q.to}` : q.chapter ? `g${q.chapter}` : ''}`
+  + `${q.task ? `t${q.task}${q.taskTo && q.taskTo !== q.task ? `_${q.taskTo}` : ''}` : ''}${q.questions ? 'q' : ''}${q.icon ? `i${q.icon.replace(/[^a-zа-я]/g, '').slice(0, 16)}` : ''}`;
 function qDecode(code) {
-  const m = code.match(/^(?:p([\d.]+)|s(\d+)-(\d+))?(?:t([\d.]+)(?:_([\d.]+))?)?(?:i([a-zа-я]+))?$/);
+  const m = code.match(/^(?:p([\d.]+)(?:~([\d.]+))?|s(\d+)-(\d+)|g(\d+))?(?:t([\d.]+)(?:_([\d.]+))?)?(q)?(?:i([a-zа-я]+))?$/);
   if (!m) return null;
-  return { ...(m[1] ? { para: m[1] } : {}), ...(m[2] ? { from: +m[2], to: +m[3] } : {}), ...(m[4] ? { task: m[4] } : {}),
-    ...(m[5] ? { taskTo: m[5] } : {}), ...(m[6] ? { icon: m[6] } : {}) };
+  return { ...(m[1] ? { para: m[1] } : {}), ...(m[2] ? { paraTo: m[2] } : {}), ...(m[3] ? { from: +m[3], to: +m[4] } : {}), ...(m[5] ? { chapter: m[5] } : {}),
+    ...(m[6] ? { task: m[6] } : {}), ...(m[7] ? { taskTo: m[7] } : {}), ...(m[8] ? { questions: true } : {}), ...(m[9] ? { icon: m[9] } : {}) };
 }
 
 function sizeMB(b) {
@@ -289,6 +376,7 @@ export const bookMethods = {
         const upd = {
           ...old, pages: data.pages, offset: data.offset || 0, paras: data.paras || {}, tasks: data.tasks || {}, asset: data.asset || old.asset,
           taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons, failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0,
+          paraCrops: data.paraCrops || {},
         };
         await this.s.put(`book:${data.id}`, upd);
         if (data.search) await this.saveBookSearch(data.id, data.search);
@@ -308,7 +396,7 @@ export const bookMethods = {
       id: data.id, name: data.name || job.name || 'Книга', size: data.size, pages: data.pages,
       offset: data.offset || 0, paras: data.paras || {}, tasks: data.tasks || {}, asset: data.asset || null, at: Date.now(), target: null,
       taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons: data.icons || [],
-      failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0,
+      failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0, paraCrops: data.paraCrops || {},
     };
     await this.s.put(`book:${book.id}`, book);
     if (data.search) await this.saveBookSearch(book.id, data.search);
@@ -360,71 +448,107 @@ export const bookMethods = {
 
   // ---------- запросы «рус стр 51», «инфа п18» ----------
   // «рус стр 51», «рус п18 №5», «англ курсы упр 12», «стр 51» (без предмета)
-  parseBookQuery(text) {
-    const t = norm(text);
-    const m = t.match(new RegExp('^(.*?)\\s*(?:(?:п|пар|параграф|урок|§)\\s*(\\d{1,3}(?:\\.\\d{1,2})?)|(?:стр|с|page)\\s*(\\d{1,4})(?:\\s*[-–]\\s*(\\d{1,4}))?)?\\s*'
-      + `(?:(?:№|упр|упражнение|задание|зад|з)\\s*${TNUM}(?:\\s*[-–]\\s*${TNUM})?|([a-zа-я][a-zа-я ]{1,30}))?$`));
-    if (!m || !(m[2] || m[3] || m[5])) return null;
-    const q = { who: m[1].trim() };
-    if (m[7]) q.icon = m[7].trim();
-    if (m[6]) q.taskTo = taskTo(m[5], m[6]);
-    if (m[2]) q.para = String(m[2]);
-    if (m[3]) { q.from = Number(m[3]); q.to = Number(m[4] || m[3]); if (q.to < q.from) return null; }
-    if (m[5]) q.task = m[5];
-    return q;
+  // Какой предмет/доп назван: слова в любом порядке и по началу («всемир истор», «истор узб», «русский язык»).
+  // → { hits, used: множество номеров слов, ушедших на название }
+  matchTargets(targets, words) {
+    let best = { n: 0, hits: [], used: new Set() };
+    for (const t of targets) {
+      let tb = { n: 0, used: new Set() };
+      for (const alias of t.aliases) {
+        const aw = alias.split(' ');
+        const free = new Set(aw.keys());
+        const used = new Set();
+        words.forEach((w, i) => {
+          const j = [...free].find((k) => aw[k] === w || (w.length >= 2 && aw[k].startsWith(w)) || (w.length >= 4 && w.startsWith(aw[k]) && aw[k].length >= 3));
+          if (j !== undefined) { free.delete(j); used.add(i); }
+        });
+        if (used.size > tb.n) tb = { n: used.size, used };
+      }
+      if (!tb.n) continue;
+      if (tb.n > best.n) best = { n: tb.n, hits: [t], used: tb.used };
+      else if (tb.n === best.n) best.hits.push(t);
+    }
+    return best;
   },
 
   async onBookQuery(text) {
     if (this.lite) return false;
-    const q = this.parseBookQuery(text);
-    if (!q) return false;
+    const P = parseBookText(text);
+    if (!P) return false;
     const books = await this.books();
+    const words = P.words.map((x) => x.w);
     if (!books.length) {
-      if (!q.who) return false;
+      if (!words.length) return false;
       await this.reply('📚 Книг пока нет. Пришли PDF прямо сюда (до 20 МБ) или ссылку на Google Диск.');
       return true;
     }
-    let list;
-    if (q.who) {
-      const targets = await this.bookTargets();
-      // 1) точное название/сокращение; 2) начало названия допов, хобби, проектов («курсы» → «Курсы английского»)
-      let hits = targets.filter((t) => t.aliases.includes(q.who));
-      if (!hits.length) {
-        // по началу слов в любом порядке: «всемир ист», «ист всемир», «курсы англ»
-        const tokens = q.who.split(' ').filter(Boolean);
-        const covers = (alias) => {
-          const words = alias.split(' ');
-          const used = new Set();
-          return tokens.every((tk) => {
-            const i = words.findIndex((w, k) => !used.has(k) && w.startsWith(tk));
-            if (i < 0) return false;
-            used.add(i);
-            return true;
-          });
-        };
-        hits = targets.filter((t) => t.aliases.some(covers));
+    let list = books, used = new Set();
+    if (words.length) {
+      const m = this.matchTargets(await this.bookTargets(), words);
+      const iconNames = new Set(books.flatMap((b) => (b.icons || []).flatMap((ic) => ic.names || [])));
+      const isIcon = (w) => [...iconNames].some((n) => n === w || n.startsWith(w) || w.startsWith(n));
+      const rest = words.filter((w, i) => !m.used.has(i));
+      if (!m.hits.length && !rest.every(isIcon)) return false; // это не про книги
+      if (m.hits.length) {
+        used = m.used;
+        list = m.hits.flatMap((t) => books.filter((b) => b.target?.type === t.type && String(b.target.id) === String(t.id)));
+        if (!list.length) {
+          await this.reply(`📚 По «${esc(m.hits[0].name)}» книги нет. Пришли PDF прямо сюда.`);
+          return true;
+        }
       }
-      if (!hits.length) return false; // это не про книги
-      list = hits.flatMap((t) => books.filter((b) => b.target?.type === t.type && String(b.target.id) === String(t.id)));
-      if (!list.length) {
-        await this.reply(`📚 По «${esc(hits[0].name)}» книги нет. Пришли PDF прямо сюда.`);
+    }
+    // оставшиеся слова части — название значка
+    const qs = P.qs.map(({ iw, ...q }) => {
+      const ic = (iw || []).filter((i) => !used.has(i)).map((i) => words[i]).join(' ');
+      return ic ? { ...q, icon: ic } : q;
+    });
+    if (list.length > 1) {
+      if (qs.length === 1) {
+        const rows = list.slice(0, 10).map((b) => [btn(`📚 ${b.target?.name || b.name}`.slice(0, 40), `bq:${b.id}:${qCode(qs[0])}`)]);
+        await this.reply('📚 Из какой книги?', kb(rows));
         return true;
       }
-    } else list = books;
-    if (list.length > 1) {
-      const rows = list.slice(0, 10).map((b) => [btn(`📚 ${b.target?.name || b.name}`.slice(0, 40), `bq:${b.id}:${qCode(q)}`)]);
+      await this.s.put('bqpend', { qs, at: Date.now() });
+      const rows = list.slice(0, 10).map((b) => [btn(`📚 ${b.target?.name || b.name}`.slice(0, 40), `bqm:${b.id}`)]);
       await this.reply('📚 Из какой книги?', kb(rows));
       return true;
     }
-    await this.sendBookQuery(list[0], q);
+    await this.sendBookQueries(list[0], qs);
     return true;
+  },
+
+  async sendBookQueries(book, qs) {
+    for (const q of qs.slice(0, 8)) await this.sendBookQuery(book, q);
+  },
+
+  // «п5» в книге, где темы нумеруются заново в каждой главе: ключи «1.5», «2.5»…
+  resolvePara(book, key) {
+    if (!key || book.paras?.[key]) return key;
+    if (key.includes('.')) return null;
+    const m = Object.keys(book.paras || {}).filter((k) => k.endsWith(`.${key}`));
+    if (m.length === 1) return m[0];
+    return m.length ? { ask: m } : null;
   },
 
   // Задание: ищем по номеру среди страниц запроса (или по всей книге)
   async sendBookQuery(book, q) {
     const name = book.target?.name || book.name;
     if (book.kind === 'collection') return this.sendCollectionQuery(book, q);
+    q = { ...q };
+    if (q.icon && !(book.icons || []).length) delete q.icon;
+    for (const f of ['para', 'paraTo']) {
+      if (!q[f]) continue;
+      const r = this.resolvePara(book, q[f]);
+      if (r?.ask) {
+        const rows = r.ask.slice(0, 8).map((k) => [btn(`Глава ${k.split('.')[0]}, тема ${k.split('.')[1]}`, `bq:${book.id}:${qCode({ ...q, [f]: k })}`)]);
+        await this.reply(`📚 В книге «${esc(name)}» темы нумеруются в каждой главе заново. Из какой главы?`, kb(rows));
+        return true;
+      }
+      if (r) q[f] = r;
+    }
     if (q.icon) return this.sendIconTasks(book, q);
+    if (q.questions && q.para) return this.sendQuestions(book, q);
     if (!q.task) return this.sendBookPart(book, q);
     // «№18» без страницы: если такого задания в книге нет, а тема/параграф 18 есть — это он (так пишут в дневнике)
     if (!q.para && !q.from && !q.taskTo && book.paras?.[q.task]) {
@@ -586,13 +710,25 @@ export const bookMethods = {
     }
     const found = [];
     for (let pg = r.from; pg <= r.to; pg++) for (const [, fid, typ] of book.tasks?.[pg] || []) if (typ === t) found.push({ pg, fid });
+    if (q.task && found.length) { // «дом 1-2» — первое и второе задание с домиком
+      const a = Number(q.task), b = Number(q.taskTo || q.task);
+      const pick = found.filter((f, i) => i + 1 >= a && i + 1 <= b);
+      if (!pick.length) {
+        await this.reply(`📚 На ${r.title} заданий со значком «${esc(q.icon)}» всего ${found.length}.`);
+        return false;
+      }
+      found.splice(0, found.length, ...pick);
+    }
     if (!found.length) {
       await this.reply(`📚 На ${r.title} нет заданий со значком «${esc(q.icon)}».`);
       return false;
     }
-    for (const f of found.slice(0, 5)) {
-      await this.tg.call('sendPhoto', { chat_id: this.owner, photo: f.fid, caption: `📚 ${name} · ${q.icon} (стр. ${f.pg - (book.offset || 0)})` });
+    if (found.length === 1) {
+      await this.tg.call('sendPhoto', { chat_id: this.owner, photo: found[0].fid, caption: `📚 ${name} · ${q.icon} (стр. ${found[0].pg - (book.offset || 0)})` });
+      return true;
     }
+    await this.tg.call('sendMediaGroup', { chat_id: this.owner, media: found.slice(0, 10).map((f, k) => ({ type: 'photo', media: f.fid,
+      ...(k === 0 ? { caption: `📚 ${name} · ${q.icon}${q.task ? ` ${q.task}${q.taskTo && q.taskTo !== q.task ? `–${q.taskTo}` : ''}` : ''} (${r.title})` } : {}) })) });
     return true;
   },
 
@@ -626,9 +762,21 @@ export const bookMethods = {
 
   // Номера PDF-страниц (с 1) для запроса
   bookRange(book, q) {
+    const pw = (k) => (book.paraKind === 'toc' ? `урок ${k}` : `§${k}`);
     if (q.para) {
       const r = book.paras[q.para];
-      return r ? { from: r[0], to: r[1], title: book.paraKind === 'toc' ? `урок ${q.para}` : `§${q.para}` } : null;
+      if (!r) return null;
+      if (q.paraTo && q.paraTo !== q.para) {
+        const r2 = book.paras[q.paraTo];
+        if (r2 && r2[1] >= r[0]) return { from: r[0], to: Math.min(r2[1], r[0] + MAX_PAGES - 1), title: `${pw(q.para)}–${q.paraTo}`, first: q.para, last: q.paraTo };
+      }
+      return { from: r[0], to: r[1], title: pw(q.para), first: q.para, last: q.para };
+    }
+    if (q.chapter) {
+      const ks = Object.keys(book.paras || {}).filter((k) => k.startsWith(`${q.chapter}.`));
+      if (!ks.length) return null;
+      const from = Math.min(...ks.map((k) => book.paras[k][0])), to = Math.max(...ks.map((k) => book.paras[k][1]));
+      return { from, to, title: `глава ${q.chapter}` };
     }
     const from = q.from + (book.offset || 0), to = q.to + (book.offset || 0);
     if (from < 1 || from > book.pages.length) return null;
@@ -641,12 +789,18 @@ export const bookMethods = {
     if (!r) {
       await this.reply(q.para
         ? `📚 В книге «${esc(name)}» не нашёл ${book.paraKind === 'toc' ? 'урок' : '§'}${q.para}. Попробуй по страницам: <code>стр 51-53</code>.`
+        : q.chapter ? `📚 В книге «${esc(name)}» глав не нашёл. Попробуй по страницам: <code>стр 51-53</code>.`
         : `📚 В книге «${esc(name)}» нет такой страницы (всего ${book.pages.length - (book.offset || 0)}).`);
       return false;
     }
     const missing = book.pages.slice(r.from - 1, r.to).map((fid, k) => (fid ? null : r.from + k - (book.offset || 0))).filter((x) => x !== null);
     if (missing.length) await this.reply(`⚠️ Страниц ${missing.join(', ')} нет — Telegram не принял их при загрузке книги.`);
-    let ids = book.pages.slice(r.from - 1, r.to).filter(Boolean);
+    let ids = book.pages.slice(r.from - 1, r.to);
+    // тема начинается/кончается посреди страницы — вместо целой страницы её часть (без чужой темы)
+    const cr = book.paraCrops || {};
+    if (r.first && cr[r.first]?.head && ids[0]) ids[0] = cr[r.first].head;
+    if (r.last && cr[r.last]?.tail && ids.length > 1 && ids.at(-1)) ids[ids.length - 1] = cr[r.last].tail;
+    ids = ids.filter(Boolean);
     if (!ids.length) return false;
     let note = '';
     if (ids.length > MAX_PAGES) { ids = ids.slice(0, MAX_PAGES); note = ` (первые ${MAX_PAGES})`; }
@@ -658,6 +812,29 @@ export const bookMethods = {
       else await this.tg.call('sendMediaGroup', { chat_id: this.owner, media });
     }
     return true;
+  },
+
+  // «п24 вопросы» — только блок «Вопросы и задания» в конце темы
+  async sendQuestions(book, q) {
+    const name = book.target?.name || book.name;
+    const r = this.bookRange(book, q);
+    if (!r) return this.sendBookPart(book, q);
+    const keys = q.paraTo && q.paraTo !== q.para
+      ? Object.keys(book.paras).filter((k) => book.paras[k][0] >= r.from && book.paras[k][0] <= r.to) : [q.para];
+    let sent = false;
+    for (const k of keys.slice(0, 5)) {
+      const fids = book.paraCrops?.[k]?.q || [];
+      const cap = `📚 ${name} · ${book.paraKind === 'toc' ? `урок ${k}` : `§${k}`} · вопросы и задания`;
+      if (!fids.length) continue;
+      if (fids.length === 1) await this.tg.call('sendPhoto', { chat_id: this.owner, photo: fids[0], caption: cap });
+      else await this.tg.call('sendMediaGroup', { chat_id: this.owner, media: fids.slice(0, 10).map((f, i) => ({ type: 'photo', media: f, ...(i === 0 ? { caption: cap } : {}) })) });
+      sent = true;
+    }
+    if (sent) return true;
+    await this.reply(book.paraCrops
+      ? `📚 В ${r.title} блок «Вопросы и задания» не нашёл — вот тема целиком.`
+      : '📚 Эта книга обработана до того, как бот научился вырезать «Вопросы и задания». Обнови её: ⚙️ → 📚 Книги → книга → 🔄 Обработать заново. Пока — тема целиком.');
+    return this.sendBookPart(book, { ...q, questions: false });
   },
 
   // Страницы/задания по ссылкам в тексте задания (стр 51, п18, №5) из книги цели
@@ -702,7 +879,8 @@ export const bookMethods = {
       + `📦 Канал для страниц: ${ch ? `«${esc(ch.title)}»` : 'не подключён'}\n`
       + `${(await this.s.list({ prefix: 'bookjob:' })).size ? `⏳ В обработке: ${(await this.s.list({ prefix: 'bookjob:' })).size}\n` : ''}\n`
       + (lines.length ? lines.join('\n') : 'Пока пусто. Пришли PDF прямо в чат (до 20 МБ) или ссылку на Google Диск.')
-      + '\n\nСтраницы: <code>рус стр 51</code>, <code>рус стр 51-53</code>\nПараграф: <code>инфа п18</code>\nЗадание: <code>рус п18 №5</code>, <code>рус стр 51 №3</code>, <code>рус №245</code>'
+      + '\n\nСтраницы: <code>рус стр 51</code>, <code>стр 51, 53 русский</code>\nТемы: <code>инфа п18</code>, <code>п1-4</code>, <code>гл2 т1</code>, <code>п24 вопросы</code>'
+      + '\nЗадания: <code>рус п18 №5</code>, <code>№1-2, 5-7</code>, <code>стр 57 дом 1-2</code>'
       + '\nПоиск по словам: <code>найди клетка</code>';
     const bIc = (b) => (b.kind === 'collection' ? '📸' : (b.target?.type === 's' && subjIc(b.target.name)) || '📚');
     const rows = books.map((b) => [btn(`${bIc(b)} ${b.target?.name || b.name}${b.kind === 'collection' ? ` · ${b.name}` : ''}`.slice(0, 40), `bo:${b.id}`)]);
@@ -820,6 +998,15 @@ export const bookMethods = {
         await this.s.put('settings', { ...st, bookPages: st.bookPages === false });
         const s = await this.booksMenu();
         await editText(s.text, s.markup);
+        return true;
+      }
+      case 'bqm': { // выбрали книгу для нескольких запросов сразу
+        const book = await this.s.get(`book:${a}`);
+        const pend = await this.s.get('bqpend');
+        if (!book || !pend) return 'Запрос устарел — напиши ещё раз';
+        await this.s.delete('bqpend');
+        await editText(`📚 ${esc(book.target?.name || book.name)}`);
+        await this.sendBookQueries(book, pend.qs);
         return true;
       }
       case 'bq': { // выбрали книгу (или место задания) для запроса

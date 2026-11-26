@@ -571,6 +571,7 @@ await bot.handleUpdate(cb('gy')); c = take(); show(c);
 check('Итог за год: Алгебра 60 (3) в 1 четверти', /<td>➗ Алгебра<\/td><td>60 <b>\(3\)<\/b><\/td>/.test(text(c[0])));
 
 // ===================== книги =====================
+const photosOf = (c) => c.flatMap((x) => (x.method === 'sendPhoto' ? [x.payload.photo] : x.method === 'sendMediaGroup' ? x.payload.media.map((m) => m.media) : []));
 await bot.handleUpdate(cb('bch')); take();
 // без канала книга ждёт; добавили бота в канал — обработка стартует сама
 await bot.handleUpdate({ message: { chat: { id: 42 }, document: { file_id: 'DOCW', file_name: 'Литература 10.pdf', mime_type: 'application/pdf', file_size: 1000 } } }); c = take();
@@ -592,6 +593,7 @@ check('Книга готова: пишет, какие страницы не п�
 check('Книга готова и сама привязана к русскому', /Книга готова/.test(text(c[0])) && /Рус/.test(text(c[0])) && (await storage.get(`book:${bid}`)).target?.type === 's');
 await storage.put(`book:${bid}`, { ...(await storage.get(`book:${bid}`)), pages: pages.map((x, i) => (i === 7 ? null : x)) });
 await bot.handleUpdate(msg('рус стр 5-7')); c = take();
+const pBefore = c;
 check('Непринятая страница: бот говорит, что её нет, остальные присылает', /Страниц 6 нет/.test(text(c[0])) && c[1]?.payload.media.map((m) => m.media).join() === 'P7,P9');
 await storage.put(`book:${bid}`, { ...(await storage.get(`book:${bid}`)), pages });
 await bot.handleUpdate(msg('рус стр 3')); c = take();
@@ -602,6 +604,35 @@ await bot.handleUpdate(msg('рус п5')); c = take();
 check('«рус п5» → страницы параграфа', c[0]?.method === 'sendMediaGroup' && c[0].payload.media.map((m) => m.media).join() === 'P4,P5,P6');
 await bot.handleUpdate(msg('стр 4')); c = take();
 check('«стр 4» без предмета, книга одна — сразу страница', c[0]?.payload.photo === 'P6');
+await bot.handleUpdate(msg('стр 3 русский язык')); c = take();
+check('«стр 3 русский язык» — предмет после номера', c[0]?.payload.photo === 'P5');
+await bot.handleUpdate(msg('страница 3, 5 рус')); c = take();
+check('«страница 3, 5 рус» — две страницы, предмет в конце', c.filter((x) => x.method === 'sendPhoto').map((x) => x.payload.photo).join() === 'P5,P7');
+await bot.handleUpdate(msg('Покажи пожалуйста рус стр 4')); c = take();
+check('«покажи пожалуйста рус стр 4» — лишние слова не мешают', c[0]?.payload.photo === 'P6');
+await bot.handleUpdate(msg('купить 2 хлеба стр 4 срочно')); c = take();
+check('Посторонний текст с «стр» — не книга', !c.some((x) => x.method === 'sendPhoto'));
+// темы: диапазон, главы с нумерацией заново, обрезки начала/конца темы, «вопросы»
+{
+  const cur = await storage.get(`book:${bid}`);
+  await storage.put(`book:${bid}`, { ...cur, paras: { '1.1': [3, 4], '1.2': [4, 6], '2.1': [8, 9], '2.2': [10, 11] },
+    paraCrops: { '1.1': { tail: 'T11', q: ['Q11'] }, '1.2': { head: 'H12', q: ['Q12a', 'Q12b'] } } });
+  await bot.handleUpdate(msg('рус гл2 т1')); c = take();
+  check('«гл2 т1» → тема 1 второй главы', c[0]?.method === 'sendMediaGroup' && c[0].payload.media.map((m) => m.media).join() === 'P8,P9');
+  await bot.handleUpdate(msg('рус п2')); c = take();
+  check('«п2» в книге с главами → спрашивает главу', kbOf(c[0]).some((b) => b.callback_data === `bq:${bid}:p2.2`) && kbOf(c[0]).some((b) => b.callback_data === `bq:${bid}:p1.2`));
+  await bot.handleUpdate(msg('рус п1.1')); c = take();
+  check('Конец темы посреди страницы — вместо страницы её верх (без следующей темы)', c[0]?.payload.media.map((m) => m.media).join() === 'P3,T11');
+  await bot.handleUpdate(msg('рус п1.2')); c = take();
+  check('Начало темы посреди страницы — её низ', c[0]?.payload.media.map((m) => m.media).join() === 'H12,P5,P6');
+  await bot.handleUpdate(msg('рус п1.1-1.2')); c = take();
+  check('«п1.1-1.2» → темы подряд', c[0]?.payload.media.map((m) => m.media).join() === 'P3,P4,P5,P6');
+  await bot.handleUpdate(msg('рус п1.1 вопросы, п1.2 вопросы')); c = take();
+  check('«п… вопросы, п… вопросы» → только блоки «Вопросы и задания»', photosOf(c).join() === 'Q11,Q12a,Q12b' && /вопросы и задания/.test(c[0].payload.caption));
+  await bot.handleUpdate(msg('рус глава 1')); c = take();
+  check('«глава 1» → вся глава', c[0]?.payload.media.map((m) => m.media).join() === 'P3,P4,P5,P6');
+  await storage.put(`book:${bid}`, cur);
+}
 await bot.handleUpdate(msg('химия стр 4')); c = take();
 check('Нет книги по предмету — так и пишет', /книги нет/.test(text(c[0])));
 // домашка: «Начать» присылает страницы из задания
@@ -664,7 +695,11 @@ check('…следующий значок', c[0]?.payload.photo === 'IC1');
 await bot.handleUpdate(msg('дом, домик')); c = take();
 check('…значки запомнил', /Значки запомнил/.test(text(c[0])) && (await storage.get(`book:${nb.id}`)).icons[1].names.join() === 'дом,домик');
 await bot.handleUpdate(msg('рус стр 3 домик')); c = take();
-check('«рус стр 3 домик» → оба задания с домиком', c.filter((x) => x.method === 'sendPhoto').map((x) => x.payload.photo).join() === 'I2,I3');
+check('«рус стр 3 домик» → оба задания с домиком', photosOf(c).join() === 'I2,I3');
+await bot.handleUpdate(msg('стр 3 дом 2')); c = take();
+check('«стр 3 дом 2» → второе задание с домиком (без предмета, по значку)', photosOf(c).join() === 'I3');
+await bot.handleUpdate(msg('стр 3 перо, дом 1-2')); c = take();
+check('«стр 3 перо, дом 1-2» — части через запятую наследуют страницу', photosOf(c).join() === 'I1,I2,I3');
 await bot.handleUpdate(msg('рус стр 3 №1')); c = take();
 check('«рус стр 3 №1» в книге со значками → первое на странице', c[0]?.payload.photo === 'I1');
 await bot.handleUpdate(msg('рус №1')); c = take();
