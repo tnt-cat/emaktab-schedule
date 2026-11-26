@@ -147,8 +147,36 @@ function swap(text) {
   return out.replace(/\u0000(\w+)\u0000/g, (_, key) => tag(UIMAP[key], UI[key]));
 }
 
+// Telegram рисует в одном сообщении не больше 100 своих эмодзи — остальные превращаются в обычные
+// (оценки становятся цветными квадратиками). Лишние убираем сами: сначала иконки (вместо них обычные эмодзи),
+// потом оценки — их пишем цифрами.
+export const EMOJI_LIMIT = 100;
+export function capEmoji(html, limit = EMOJI_LIMIT) {
+  const re = /<tg-emoji emoji-id="([^"]+)">([\s\S]*?)<\/tg-emoji>/g;
+  const all = [...html.matchAll(re)];
+  if (all.length <= limit) return html;
+  const markOf = new Map();
+  for (const [k, id] of Object.entries(MAP || {})) markOf.set(String(id), k);
+  for (const [k, id] of Object.entries(MAP5 || {})) markOf.set(String(id), k);
+  let extra = all.length - limit;
+  const drop = new Set();
+  for (let i = all.length - 1; i >= 0 && extra > 0; i--) if (!markOf.has(all[i][1])) { drop.add(i); extra--; }
+  for (let i = all.length - 1; i >= 0 && extra > 0; i--) if (!drop.has(i)) { drop.add(i); extra--; }
+  let i = -1;
+  return html.replace(re, (whole, id, fb) => {
+    i++;
+    if (!drop.has(i)) return whole;
+    const mark = markOf.get(id);
+    return mark ? `\u2009${mark}\u2009` : fb;
+  });
+}
+
 export function decorate(html) {
   if (!UIMAP || !html) return html;
+  return capEmoji(decorateInner(html));
+}
+
+function decorateInner(html) {
   return html.split(/(<tg-emoji[^>]*>[\s\S]*?<\/tg-emoji>|<table[\s\S]*?<\/table>)/).map((part) => {
     if (part.startsWith('<tg-emoji')) return part;
     if (part.startsWith('<table')) {

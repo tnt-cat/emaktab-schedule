@@ -36,6 +36,10 @@ export class Telegram {
     });
     const data = await res.json().catch(() => ({ ok: false, description: `HTTP ${res.status}` }));
     if (!data.ok) console.log(`telegram ${method}: ${data.description}`);
+    if (data.ok && this.onSent && /^send/.test(method)) {
+      const ids = (Array.isArray(data.result) ? data.result : [data.result]).map((m) => m?.message_id).filter(Boolean);
+      if (ids.length) await this.onSent(ids);
+    }
     const sent = data.ok && (method === 'sendMessage' || method === 'sendRichMessage') && data.result?.message_id;
     // сообщение с нижними кнопками не удаляем «чистым чатом»: удалишь его — пропадут и кнопки
     if (sent && payload.reply_markup?.keyboard) {

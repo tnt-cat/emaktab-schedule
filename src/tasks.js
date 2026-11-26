@@ -759,9 +759,10 @@ export const taskMethods = {
     if (wd) h += `<p>🔤 <b>Слова:</b> ${wd} на повторение</p>`;
     if (missed.length) h += `<h3>❌ Пропустил</h3><ul>${missed.map((m) => `<li>${m}</li>`).join('')}</ul>`;
     if (!n && !missed.length && !ex.length && !wd) h += '<p>🎉 На сегодня ничего не нужно</p>';
-    // кнопки: ✅ N — отметить сделанным (для проекта — открыть)
-    const buttons = [...num].map(([i, x]) => btn(`${x.kind === 'pj' ? '📂' : '✅'} ${i}`,
-      x.kind === 'pj' ? `pc:${x.key}` : x.kind === 'dp' ? `dc:${x.key}` : `dg:${x.kind}|${x.key}`));
+    // кнопки: номер → открыть пункт (посмотреть, начать, отметить)
+    const IC = { hw: '📖', pj: '📂', dp: '🎓', rm: '⏰' };
+    const buttons = [...num].map(([i, x]) => btn(`${IC[x.kind] || '📌'} ${i}`,
+      x.kind === 'hw' ? `hi:${x.key}:a:` : x.kind === 'pj' ? `pc:${x.key}` : x.kind === 'dp' ? `dc:${x.key}` : `dg:${x.kind}|${x.key}`));
     const rows = [];
     for (let i = 0; i < buttons.length; i += 6) rows.push(buttons.slice(i, i + 6));
     if (wd || ex.length) rows.push([...(wd ? [btn(`🔤 Повторить слова (${wd})`, 'wd:go')] : []), ...(ex.length ? [btn('📝 Контрольные', 'sr:')] : [])]);

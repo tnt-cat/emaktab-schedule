@@ -202,7 +202,8 @@ export class Bot extends DurableObject {
       if (op === 'reset') return true;
     }
     if (op === 'update') return this.logic.handleUpdate(arg);
-    if (op === 'enter') return this.logic.sandboxEnter();
+    if (op === 'enter') return this.logic.sandboxEnter(arg);
+    if (op === 'cleanup') return this.logic.sandboxCleanup();
     return this.logic.sandboxAction(op);
   }
   // один дневник eMaktab — один человек

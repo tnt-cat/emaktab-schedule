@@ -100,7 +100,9 @@ export class FakeEmaktab {
 
 // Действия демо-режима (вызывает основной бот из меню /test)
 export const sandboxMethods = {
-  async sandboxEnter() {
+  async sandboxEnter(tableMode = 0) {
+    await this.s.put('ownerTables', Number(tableMode) || 0); // значки в таблицах — как у владельца
+    await this.s.delete('emojiMap');
     if (!(await this.s.get('demo:ready'))) {
       await this.s.put('settings', { ...(await this.settings()), ui: 'new' });
       await this.check({ notify: false }).catch((e) => console.log('demo check', e));
@@ -136,5 +138,14 @@ export const sandboxMethods = {
       return;
     }
     if (op === 'digest') return this.sendDigest({ auto: false });
+  },
+
+  // Выход из демо: убрать из чата всё, что прислал демо-бот
+  async sandboxCleanup() {
+    const ids = (await this.s.get('demo:sent')) || [];
+    await this.tg.deleteMany(this.owner, ids);
+    await this.s.put('demo:sent', []);
+    await this.s.put('screens', []);
+    await this.s.delete('kbMsg');
   },
 };

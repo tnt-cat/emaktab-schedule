@@ -35,6 +35,7 @@ http.createServer((req, res) => {
     // ---- GitHub ----
     if (url.pathname.startsWith('/gh/')) {
       server.gh.push({ method: req.method, path: url.pathname, body: body ? JSON.parse(body) : null });
+      if (req.method === 'GET') return url.pathname.endsWith('/heads/main') ? send(200, { object: { sha: 'm1' } }, 'application/json') : send(404, {}, 'application/json');
       return send(204, '');
     }
     // ---- Telegram ----
@@ -1256,6 +1257,15 @@ check('Без сайта: можно записать своё задание', 
   check('Слова: «собери» — собрал слово → верно', (await storage.get(`word:${wb.id}`)).ok === 1);
   await bot.handleUpdate(cb('wd:stop')); take();
   const d = await bot.digestHtml(todayISO());
+  check('Сводка: кнопки открывают задание (📖 N → карточка), а не отмечают', JSON.stringify(d.markup).includes('"hi:') && !JSON.stringify(d.markup).includes('✅'));
+  {
+    const { capEmoji, setEmojiMap } = await import('../src/emoji.js');
+    setEmojiMap({ 8: 'E8' }, { x: 'U1' });
+    const h = '<tg-emoji emoji-id="U1">🏛</tg-emoji>' + '<tg-emoji emoji-id="E8">🟩</tg-emoji>'.repeat(101);
+    const o = capEmoji(h);
+    check('Больше 100 своих эмодзи: лишние — иконки обычными, оценки цифрами (не квадратиками)', (o.match(/<tg-emoji/g) || []).length === 100 && o.includes('🏛') && /8\u2009$/.test(o));
+    await bot.loadEmoji();
+  }
   check('Сводка: «Слова: N на повторение» и кнопка', /Слова:<\/b> \d+ на повторение/.test(d.html) && JSON.stringify(d.markup).includes('wd:go'));
 }
 
@@ -1287,13 +1297,15 @@ check('Без сайта: можно записать своё задание', 
   const { FakeEmaktab } = await import('../src/sandbox.js');
   const sb = new BotLogic({ storage: new MemStorage(), scheduler: () => {}, env: { ...bot.env, SANDBOX: '1', LITE: '', NOSITE: '', MODE: 'full' }, fetchImpl: bot.http });
   sb.em = new FakeEmaktab(sb.s);
-  bot.sandboxHook = async (op, arg) => (op === 'update' ? sb.handleUpdate(arg) : op === 'enter' ? sb.sandboxEnter() : op === 'reset' ? null : sb.sandboxAction(op));
+  bot.sandboxHook = async (op, arg) => (op === 'update' ? sb.handleUpdate(arg) : op === 'enter' ? sb.sandboxEnter(arg) : op === 'cleanup' ? sb.sandboxCleanup() : op === 'reset' ? null : sb.sandboxAction(op));
   await bot.handleUpdate({ message: { message_id: 600, chat: { id: 555 }, from: { id: 555, first_name: 'Чужой' }, text: '/test' } }); c = take();
   check('/test от чужого — бот молчит', !c.some((x) => String(x.payload.chat_id) === '555'));
   await bot.handleUpdate(msg('/test')); c = take();
   const tm = c.find((x) => /Проверка/.test(text(x)));
   check('/test: меню — войти в демо, что проверить, окна PIN и входа', tm && kbOf(tm).some((b) => b.callback_data === 'tst:on') && kbOf(tm).some((b) => b.web_app?.url.includes('d=1')));
+  await storage.put('settings', { ...(await bot.settings()), emojiTables: 2 });
   await bot.handleUpdate(cb('tst:on')); c = take();
+  check('Демо: значки в таблицах — как у владельца', (await sb.s.get('ownerTables')) === 2);
   const kbx = c.find((x) => x.payload.reply_markup?.keyboard)?.payload.reply_markup;
   check('Демо: свои кнопки с «Выйти из демо» и день из придуманного дневника', kbx?.keyboard.flat().some((b) => /Выйти из демо/.test(b.text)) && c.some((x) => /Алгебра|Рус/.test(text(x)) && /Понедельник/.test(text(x))));
   const mainWords = (await bot.allWords()).length;
@@ -1306,9 +1318,19 @@ check('Без сайта: можно записать своё задание', 
   await bot.handleUpdate(cb('tst:list')); c = take();
   const cl = c.find((x) => /Что проверить/.test(text(x)));
   await bot.handleUpdate(cb(kbOf(cl)[0].callback_data)); c = take();
-  check('Что проверить: список и отметка пункта', /✅ <b>1\.<\/b>/.test(text(c.find((x) => /Что проверить/.test(text(x))))));
+  const it1 = c.find((x) => /Пункт 1/.test(text(x)));
+  check('Что проверить: пункт — «Работает» / «Не работает» / коммент', kbOf(it1).some((b) => b.callback_data.startsWith('tst:bad:')) && kbOf(it1).some((b) => b.callback_data.startsWith('tst:cm:')));
+  server.gh.length = 0;
+  await bot.handleUpdate(cb(kbOf(it1).find((b) => b.callback_data.startsWith('tst:bad:')).callback_data)); c = take();
+  check('«Не работает» → просит коммент и пишет на GitHub (ветка checks)', c.some((x) => /Что не так/.test(text(x))) && server.gh.some((g) => g.method === 'PUT' && g.body?.branch === 'checks' && /checks\//.test(g.path)));
+  const smCount = (await sb.allWords()).length;
+  await bot.handleUpdate(msg('кнопка не нажимается')); c = take();
+  const put = server.gh.filter((g) => g.method === 'PUT').at(-1);
+  check('Коммент: в демо не уходит, записан на GitHub', (await sb.allWords()).length === smCount && /кнопка не нажимается/.test(decodeURIComponent(escape(atob(put.body.content)))) && /❌/.test(decodeURIComponent(escape(atob(put.body.content)))));
+  const sentBefore = ((await sb.s.get('demo:sent')) || []).length;
   await bot.handleUpdate(msg('⏹ Выйти из демо')); c = take();
   check('Выход из демо: снова свой бот и свои кнопки', !(await storage.get('sandboxOn')) && c.some((x) => x.payload.reply_markup?.keyboard && !x.payload.reply_markup.keyboard.flat().some((b) => /демо/.test(b.text))));
+  check('Выход из демо: все сообщения демо удалены из чата', sentBefore > 3 && c.some((x) => x.method === 'deleteMessages' && x.payload.message_ids.length >= sentBefore) && !((await sb.s.get('demo:sent')) || []).length);
   await storage.delete('checksAnnounced');
   await bot.announceChecks(); c = take();
   await bot.announceChecks(); const c2 = take();

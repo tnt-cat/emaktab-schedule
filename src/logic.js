@@ -84,6 +84,8 @@ export class BotLogic {
     this.tg = new Telegram(env.BOT_TOKEN, { api: env.TG_API, fetchImpl });
     this.tg.prepare = () => this.loadEmoji();
     this.tg.onKeyboard = (chat, id) => this.keepKeyboard(chat, id);
+    // демо: запоминаем все свои сообщения — при выходе из демо они удаляются
+    if (this.sandbox) this.tg.onSent = async (ids) => this.s.put('demo:sent', [...((await this.s.get('demo:sent')) || []), ...ids].slice(-400));
     this.em = new Emaktab({
       storage,
       login: env.EMAKTAB_LOGIN,
@@ -781,7 +783,14 @@ export class BotLogic {
     if (this.users && this.sandboxHook) {
       const t = u.message?.text?.trim() || '';
       if (/^\/test(@\w+)?$/i.test(t) || u.callback_query?.data?.startsWith('tst:') || t === SANDBOX_EXIT) return this.onTestUpdate(u);
-      if (await this.s.get('sandboxOn')) return void await this.sandboxHook('update', u);
+      if (u.message?.text && (await this.s.get('tstwait'))) return this.onTestUpdate(u); // коммент к проверке
+      if (await this.s.get('sandboxOn')) {
+        if (u.message?.text) { // «чистый чат» и для сообщений основного бота
+          const prev = (await this.s.get('screens')) || [];
+          if (prev.length) { await this.tg.deleteMany(this.owner, prev); await this.s.put('screens', []); }
+        }
+        return void await this.sandboxHook('update', u);
+      }
     }
     // «чистый чат»: новая команда убирает прошлые ответы бота и само сообщение с командой.
     // Уведомления (оценки, сводка, изменения расписания), фото и страницы книг не трогаем.
@@ -894,7 +903,7 @@ export class BotLogic {
   async keyboard() {
     const k = (await this.uiMode()) === 'old' ? MAIN_KEYBOARD : this.newKeyboard();
     if (!this.sandbox) return k;
-    return { ...k, keyboard: [...k.keyboard, [{ text: SANDBOX_EXIT }]], input_field_placeholder: '🧪 Демо: пиши и нажимай что угодно' };
+    return { ...k, keyboard: [...k.keyboard, [{ text: SANDBOX_EXIT }]] };
   }
 
   // Прислать нижние кнопки (это сообщение остаётся в чате, прошлое такое — удаляется)
