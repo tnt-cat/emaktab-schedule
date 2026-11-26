@@ -903,6 +903,19 @@ take();
   check('Подпись Telegram: без подписи (не из Telegram) — нет', !(await checkInitData('user=%7B%22id%22%3A42%7D', token)) && !(await checkInitData('', token)));
 }
 
+// у пользователя без своего выбора значки в таблицах — как у владельца (сводка сестры была со старыми эмодзи)
+{
+  const { tablesOk } = await import('../src/emoji.js');
+  const u = new BotLogic({ storage: new MemStorage(), scheduler: () => {}, env: { ...bot.env, OWNER_ID: '57', LITE: '1', NOSITE: '1' }, fetchImpl: bot.http });
+  await u.refreshUi(3); take();
+  await u.loadEmoji();
+  const inherited = tablesOk();
+  await u.s.put('settings', { ...(await u.settings()), emojiTables: 0 });
+  await u.loadEmoji();
+  check('Значки в таблицах: пользователь берёт способ владельца, свой выбор важнее', inherited && !tablesOk());
+  await bot.loadEmoji();
+}
+
 // иконки подгружаются перед любой отправкой (сводка по будильнику, крон, кнопки новых пользователей)
 {
   let le = 0;

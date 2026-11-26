@@ -1223,7 +1223,8 @@ export class BotLogic {
 
   // После обновления бота или набора иконок: свежие иконки, а если нижние кнопки изменились —
   // тихо присылаем их заново (сообщение сразу удаляется, клавиатура остаётся)
-  async refreshUi() {
+  async refreshUi(ownerTables) {
+    if (ownerTables !== undefined && !this.users) await this.s.put('ownerTables', ownerTables);
     // после обновления бота сохранённые недели перечитываем с сайта (старая проверка оценок могла их обрезать)
     for (const [k, v] of await this.s.list({ prefix: 'week:' })) if (v?.at) await this.s.put(k, { ...v, at: 0 });
     await this.s.delete('emojiMap');
@@ -1265,7 +1266,10 @@ export class BotLogic {
     if (Date.now() - last > 60 * 1000) {
       await this.s.put('uiRefreshAt', Date.now());
       await this.refreshUi().catch((e) => console.log('refreshUi', e));
-      if (this.users) await this.fanOut('userRefresh');
+      if (this.users) {
+        const st = await this.settings();
+        await this.fanOut('userRefresh', st.emojiTables === true ? 1 : Number(st.emojiTables) || 0);
+      }
     }
     let first = 'skipped';
     try {

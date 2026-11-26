@@ -233,7 +233,7 @@ export class Bot extends DurableObject {
   userExportYears() { return this.profile && !this.logic.nosite ? this.logic.exportYears() : []; }
   userExport(sel, quarter) { return this.profile ? this.logic.exportGrades(sel, quarter) : { error: 'Нет данных.' }; }
   userDump() { return this.profile ? this.logic.rawDump() : null; }
-  userRefresh() { return this.profile ? this.logic.refreshUi() : null; }
+  userRefresh(ownerTables) { return this.profile ? this.logic.refreshUi(ownerTables) : null; }
   userApp(body) { return this.profile ? this.logic.appLogin(body) : { ok: false, msg: 'Нет доступа.', done: true }; }
   // отпечаток ключа, которым зашифрован пароль (заодно перешифровывает, если ключ сменился); null — пароля нет
   async userKeyFp() {

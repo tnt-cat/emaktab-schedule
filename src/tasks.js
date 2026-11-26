@@ -100,8 +100,10 @@ export const taskMethods = {
       cached = { at: Date.now(), map, ui, map5 };
       await this.s.put('emojiMap', cached);
     }
-    // переключатель отключает только значки оценок; иконки интерфейса остаются всегда
-    const mode = st.emojiTables === true ? 1 : Number(st.emojiTables) || 0;
+    // переключатель отключает только значки оценок; иконки интерфейса остаются всегда.
+    // Способ показа значков в таблицах: свой (/emojitest), иначе — как у владельца бота
+    const own = st.emojiTables ?? (this.users ? undefined : await this.s.get('ownerTables'));
+    const mode = own === true ? 1 : Number(own) || 0;
     setEmojiMap(st.emoji === false ? null : cached.map, cached.ui, mode, st.emoji === false ? null : cached.map5 || null);
   },
 
@@ -558,6 +560,8 @@ export const taskMethods = {
         const st = await this.settings();
         await this.s.put('settings', { ...st, emojiTables: Number(a) || 0 });
         await this.loadEmoji();
+        // у пользователей без своего выбора — так же, как у тебя
+        if (this.users) await this.fanOut('userRefresh', Number(a) || 0);
         await this.reply(Number(a) ? `Понял: в таблицах будут значки, способ ${a}.` : 'Понял: в таблицах оставлю обычные эмодзи, а значки — в списках и заголовках.');
         return true;
       }
