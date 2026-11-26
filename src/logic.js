@@ -6,6 +6,7 @@ import { taskMethods } from './tasks.js';
 import { gradeMethods } from './grades.js';
 import { bookMethods } from './books.js';
 import { searchMethods } from './search.js';
+import { uiMethods, NEW_BTN } from './ui.js';
 import { adminMethods } from './admin.js';
 import {
   dayHtml, weekHtml, profileHtml, hwListHtml, hwItemHtml, esc, subjName, DIFF, DIFF_NAME, IMP,
@@ -845,7 +846,17 @@ export class BotLogic {
     if (!t) return false;
     if (t.startsWith('/')) return true;
     const plain = (x) => x.replace(/^\S+\s/u, '');
-    return Object.values(BTN).some((b) => b === t || plain(b) === t || plain(b) === plain(t));
+    return [...Object.values(BTN), ...Object.values(NEW_BTN)].some((b) => b === t || plain(b) === t || plain(b) === plain(t));
+  }
+
+  // Нижние кнопки: новые или старые (переключатель в настройках)
+  async keyboard() {
+    return (await this.uiMode()) === 'old' ? MAIN_KEYBOARD : this.newKeyboard();
+  }
+
+  // Прислать нижние кнопки (это сообщение остаётся в чате, прошлое такое — удаляется)
+  async sendKeyboard(text) {
+    return this.reply(text, await this.keyboard());
   }
 
   async onText(raw) {
@@ -853,9 +864,11 @@ export class BotLogic {
     const plain = (t) => t.replace(/^\S+\s/u, '');
     const text = Object.values(BTN).find((b) => b === raw || plain(b) === raw || plain(b) === plain(raw)) || raw;
     const cmd = text.split(/[\s@]/)[0].toLowerCase();
-    const isMenu = text.startsWith('/') || Object.values(BTN).includes(text);
+    const isMenu = text.startsWith('/') || this.isMenuText(raw);
     const state = await this.s.get('state');
     if (state && isMenu) await this.s.delete('state');
+    // новые нижние кнопки → живой экран на нужной вкладке
+    if (!text.startsWith('/') && (await this.uiMode()) === 'new' && (await this.onNewButton(raw))) return;
     // ждём цифры с капчи (10 минут)
     if (!isMenu && /^[\d\s]{3,10}$/.test(text)) {
       const cap = await this.s.get('captcha');
@@ -882,7 +895,7 @@ export class BotLogic {
 
     const today = todayISO();
     const rich = (html, markup) => this.tg.sendRich(this.owner, html, markup ? { reply_markup: markup } : {});
-    if (cmd === '/start') return void await this.reply(`Привет! 👋\n\n${this.help()}`, MAIN_KEYBOARD);
+    if (cmd === '/start') return void await this.sendKeyboard(`Привет! 👋\n\n${this.help()}`);
     if (cmd === '/help') return void await this.reply(this.help());
     if (cmd === '/today' || text === BTN.today) return this.showDay(today);
     if (cmd === '/tomorrow' || text === BTN.tomorrow) return this.showDay(addDays(today, 1));
@@ -1105,7 +1118,8 @@ export class BotLogic {
       }
       default: {
         const r = (await this.onTaskCallback(kind, a, b, msgId)) || (await this.onGradeCallback(kind, a, b, msgId))
-          || (await this.onSearchCallback(kind, a, b)) || (await this.onBookCallback(kind, a, b, c, msgId));
+          || (await this.onSearchCallback(kind, a, b)) || (await this.onUiCallback(kind, a, b, msgId))
+          || (await this.onBookCallback(kind, a, b, c, msgId));
         if (typeof r === 'string') toast = r;
       }
     }
@@ -1137,7 +1151,7 @@ export class BotLogic {
 
   // Бот пользователя с доступом: первое сообщение
   async userWelcome(needCreds) {
-    await this.tg.send(this.owner, `Привет! 👋 Тебе открыли доступ к боту.\n\n${this.help()}`, { reply_markup: MAIN_KEYBOARD });
+    await this.tg.send(this.owner, `Привет! 👋 Тебе открыли доступ к боту.\n\n${this.help()}`, { reply_markup: await this.keyboard() });
     if (needCreds) await this.askCreds();
     else if (!this.nosite) {
       try { await this.check({ notify: false }); } catch (e) { console.log('user first check', e.stack || e); }
@@ -1232,10 +1246,10 @@ export class BotLogic {
     for (const [k, v] of await this.s.list({ prefix: 'week:' })) if (v?.at) await this.s.put(k, { ...v, at: 0 });
     await this.s.delete('emojiMap');
     await this.loadEmoji();
-    const sig = `v2:${JSON.stringify(decorateMarkup(MAIN_KEYBOARD))}`;
+    const sig = `v3:${JSON.stringify(decorateMarkup(await this.keyboard()))}`;
     if ((await this.s.get('kbSig')) === sig) return false;
     // сообщение с кнопками остаётся (иначе кнопки пропадут), прошлое такое же — удаляется
-    const r = await this.tg.call('sendMessage', { chat_id: this.owner, text: '🔄 Кнопки обновлены', reply_markup: MAIN_KEYBOARD, disable_notification: true });
+    const r = await this.tg.call('sendMessage', { chat_id: this.owner, text: '🔄 Кнопки обновлены', reply_markup: await this.keyboard(), disable_notification: true });
     if (!r?.ok) return false;
     await this.s.put('kbSig', sig);
     return true;
@@ -1291,4 +1305,4 @@ export class BotLogic {
   }
 }
 
-Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, adminMethods, searchMethods);
+Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, adminMethods, searchMethods, uiMethods);

@@ -60,7 +60,7 @@ export const taskMethods = {
         [btn('📖 Домашка с сайта по предметам', 'sm:hw')],
         [btn('🎓 Допы', 'sm:dp'), btn('🎯 Хобби', 'sm:hb')],
         [btn('📂 Проекты', 'sm:pj'), btn('⏰ Напоминания', 'sm:rm')],
-        [btn(`🧹 Чистый чат: ${st.cleanChat === false ? 'выкл' : 'вкл'}`, 'scc')],
+        [btn(`🧹 Чистый чат: ${st.cleanChat === false ? 'выкл' : 'вкл'}`, 'scc'), btn(`🎛 Кнопки: ${st.ui === 'old' ? 'старые' : 'новые'}`, 'uim')],
         this.lite ? [btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se'), ...(this.env.MODE === 'full' ? [btn('🔑 Вход в eMaktab', 'cred')] : [])]
           : [btn('📚 Книги', 'sm:bk'), btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se')],
       ]),

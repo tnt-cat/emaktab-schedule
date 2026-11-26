@@ -127,7 +127,7 @@ const bot = new BotLogic({
   },
 });
 
-await storage.put('settings', { siteHwOff: [], cleanChat: false });
+await storage.put('settings', { siteHwOff: [], cleanChat: false, ui: 'old' });
 let fails = 0;
 const check = (name, cond) => { console.log(`${cond ? '✅' : '❌'} ${name}`); if (!cond) fails++; };
 const take = () => { const c = server.calls.splice(0); return c; };
@@ -1092,6 +1092,25 @@ check('Без сайта: можно записать своё задание', 
   const ics = names.map(subjIc);
   const inSet = new Set(Object.entries(UI).filter(([k]) => k.startsWith('sub_')).map(([, e]) => e));
   check('Иконки предметов: у всех 26 названий есть, история Узбекистана ≠ узбекский, физика ≠ физ-ра', ics.every((e) => inSet.has(e)) && subjIc('Истор.Узб.') !== subjIc('Узб.яз') && subjIc('Физика') !== subjIc('физ-ра'), ics.join(' '));
+}
+
+// новый интерфейс: 5 разделов, живой экран с вкладками, подсказка в поле ввода, откат на старые кнопки
+{
+  const st0 = await bot.settings();
+  await storage.put('settings', { ...st0, ui: 'new' });
+  await bot.handleUpdate(msg('/start')); c = take();
+  const kbd = c.find((x) => x.payload.reply_markup?.keyboard)?.payload.reply_markup;
+  check('Новые кнопки: Сегодня · Учёба · Дела · Школа · Ещё и подсказка в поле ввода', kbd && kbd.keyboard.flat().length === 5 && /найди клетка/.test(kbd.input_field_placeholder || ''));
+  await bot.handleUpdate(msg('📚 Учёба')); c = take();
+  const lv = c.find((x) => x.method === 'sendRichMessage' || x.method === 'sendMessage');
+  check('Новые кнопки: «Учёба» — живой экран с вкладками', /Учёба/.test(text(lv)) && kbOf(lv).some((b) => b.callback_data === 'lv:school'));
+  await bot.handleUpdate(cb('lv:school')); c = take();
+  check('Живой экран: вкладка меняет это же сообщение', c.some((x) => /^edit/.test(x.method) && x.payload.message_id === 7));
+  await bot.handleUpdate(cb('lv:today')); c = take();
+  check('Живой экран: «Сегодня» — расписание и быстрые кнопки', c.some((x) => /^edit/.test(x.method) && kbOf(x).some((b) => /Домашка/.test(b.text))));
+  await bot.handleUpdate(cb('uim')); c = take();
+  check('Откат: «Кнопки: старые» — вернулись старые кнопки', (await bot.settings()).ui === 'old' && c.some((x) => x.payload.reply_markup?.keyboard?.flat().some((b) => /Профиль/.test(b.text))));
+  await storage.put('settings', { ...(await bot.settings()), ui: 'old' });
 }
 
 // начальная школа: оценки 1–5 с плюсами/минусами и двойные — средняя как на сайте
