@@ -7,14 +7,14 @@ import path from 'node:path';
 import { BotLogic } from '../src/logic.js';
 import { todayISO } from '../src/time.js';
 
-const DATA = process.argv[2] || '/home/claude';
+const DATA = process.argv[2] || path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures');
 const PORT = 8777;
-const loginHtml = fs.readFileSync(path.join(DATA, 'scout/pages/01_login.html'), 'utf8');
-const marksHtml = fs.readFileSync(path.join(DATA, 'scout/pages/03_marks.html'), 'utf8');
-const diary = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/diary_long.json'), 'utf8'));
+const loginHtml = fs.readFileSync(path.join(DATA, 'login.html'), 'utf8');
+const marksHtml = fs.readFileSync(path.join(DATA, 'marks.html'), 'utf8');
+const diary = JSON.parse(fs.readFileSync(path.join(DATA, 'diary_long.json'), 'utf8'));
 // для теста берём насыщенную 1-ю четверть, но с датами 2-й
-const quarter1 = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/quarter_1.json'), 'utf8'));
-const quarter2 = JSON.parse(fs.readFileSync(path.join(DATA, 'scout2/quarter_2.json'), 'utf8'));
+const quarter1 = JSON.parse(fs.readFileSync(path.join(DATA, 'quarter_1.json'), 'utf8'));
+const quarter2 = JSON.parse(fs.readFileSync(path.join(DATA, 'quarter_2.json'), 'utf8'));
 
 const server = { sessions: new Set(), password: 'secret', calls: [], msgId: 100, mutate: null, logins: 0, captcha: false, capN: 0, capIds: new Set(), gh: [] };
 
@@ -180,7 +180,7 @@ await bot.handleUpdate(msg('🗓 Неделя')); c = take(); show(c);
 check('Неделя: 6 дней', (text(c[0]).match(/<h3>/g) || []).length === 6);
 
 await bot.handleUpdate(msg('👤 Профиль')); c = take(); show(c);
-check('Профиль: имя и класс', /Elyorbek Choriyev/.test(text(c[0])) && /10-D/.test(text(c[0])));
+check('Профиль: имя и класс', /Ivan Ivanov/.test(text(c[0])) && /10-D/.test(text(c[0])));
 check('Профиль: лучший/слабый по полугодовым', /Истор\.Узб\.\* — 56|Истор\.Узб\. — 56/.test(text(c[0])) && /Слабее всего<\/td><td>Рус\.яз — 27/.test(text(c[0])) && /До конца четверти/.test(text(c[0])));
 check('Профиль: «По причине (П)» без переноса', text(c[0]).includes('По\u00a0причине\u00a0(П)</td><td>0'));
 check('Профиль: «Мало оценок» сворачивается', /<details><summary>⚠️ Мало оценок \(\d+\)<\/summary><p>Нужно минимум 4 оценки для четвертной/.test(text(c[0])) && text(c[0]).includes('<td>🔤 Анг.яз</td><td>ещё 3') && text(c[0]).includes('<td>🤲 Воспитание*</td><td>ещё 1'));
@@ -406,7 +406,7 @@ const backB = kbOf(c[0]).find((b) => b.callback_data.startsWith('d:'));
 check('Кнопки: стрелка назад тоже своей иконкой', backB && backB.icon_custom_emoji_id === 'U30' && !backB.text.startsWith('◀'));
 await bot.handleUpdate(msg('/start')); c = take();
 await bot.handleUpdate(msg('Профиль')); const pr = take();
-check('Кнопка без эмодзи («Профиль») работает', /Elyorbek/.test(text(pr[0])));
+check('Кнопка без эмодзи («Профиль») работает', /Ivan/.test(text(pr[0])));
 check('Нижние кнопки тоже с иконками', c[0].payload.reply_markup.keyboard[0][0].icon_custom_emoji_id === 'U55' && c[0].payload.reply_markup.keyboard[0][0].text === 'Сегодня');
 check('Кнопка «Профиль» с логотипом', c[0].payload.reply_markup.keyboard[1][0].icon_custom_emoji_id === 'U2' && c[0].payload.reply_markup.keyboard[1][0].text === 'Профиль');
 await bot.handleUpdate(msg('📖 Домашка')); c = take();
