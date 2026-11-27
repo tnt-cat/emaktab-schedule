@@ -46,6 +46,7 @@ http.createServer((req, res) => {
       if (method === 'getMe') return send(200, { ok: true, result: { username: 'test_bot' } }, 'application/json');
       if (method === 'getStickerSet') {
         if (!server.emojiSet) return send(200, { ok: false, description: 'STICKERSET_INVALID' }, 'application/json');
+        if (server.emojiBusy?.some((p) => payload.name.startsWith(p))) return send(200, { ok: false, description: 'Too Many Requests: retry after 5' }, 'application/json');
         const ui = payload.name.startsWith('ui_');
         return send(200, { ok: true, result: { stickers: Array.from({ length: ui ? 57 : 182 }, (_, i) => ({ custom_emoji_id: `${ui ? 'U' : 'E'}${i}` })) } }, 'application/json');
       }
@@ -447,6 +448,17 @@ check('Включение значков: меню сразу с иконкам�
   check('Сжатие вживую: наборы стопкой и точками загружены', Object.keys(em.packA || {}).length === 180 && Object.keys(em.packB || {}).length === 180);
   check('Сжатие вживую: в профиле значки есть, и их меньше', after > 10 && after < before);
   await bot.handleUpdate(cb('spk')); take(); await bot.handleUpdate(cb('spk')); take();
+  // Telegram не ответил про набор (занят) — прошлый набор остаётся, кэш «неполный» (перепроверка через час, а не сутки)
+  const was = await storage.get('emojiMap');
+  await storage.put('emojiMap', { ...was, at: 0 });
+  server.emojiBusy = ['marks5'];
+  await bot.loadEmoji();
+  const em2 = await storage.get('emojiMap');
+  server.emojiBusy = null;
+  check('Значки: Telegram «занят» — набор оценок начальной школы не теряется', Object.keys(em2.map5 || {}).length > 100);
+  await storage.put('emojiMap', { ...em2, map5: null, at: Date.now() - 2 * 3600 * 1000 });
+  await bot.loadEmoji();
+  check('Значки: набора не было — через час перепроверка, а не через сутки', Object.keys((await storage.get('emojiMap')).map5 || {}).length > 100);
 }
 server.emojiSet = false;
 await storage.delete('emojiMap');
@@ -704,6 +716,10 @@ check('…«Обработал заново» — в том же сообщен�
   await bot.bookBatchDemo(); c = take();
   check('Демо «Обновить все книги»: одно сообщение, 3 правки до «Книги обновлены (демо)»', c.filter((x) => x.method === 'sendMessage').length === 1
     && c.filter((x) => x.method === 'editMessageText').length === 3 && /Книги обновлены<\/b> <i>\(демо\)<\/i> · 3 из 3/.test(text(c.at(-1))) && !(await storage.get('book:d1')));
+  const rk = kbOf(c.at(-1)).find((x) => /Повторить/.test(x.text));
+  await bot.handleUpdate(cb(rk.callback_data)); c = take();
+  check('Демо: «Повторить: Химия» — повтор имитации в том же сообщении, без «Книга не найдена»', rk.callback_data === 'bkdr'
+    && c.filter((x) => x.method === 'editMessageText').length === 2 && !/❌/.test(text(c.filter((x) => x.method === 'editMessageText').at(-1))) && !c.some((x) => /не найдена/.test(x.payload.text || '')));
 }
 await bot.handleUpdate(cb('sm:bk')); c = take();
 check('Настройки → Книги: сколько занято из 2 ГБ', /1 шт · 4,0 МБ из 2 ГБ/.test(text(c[0])) && /рус п18 №5/.test(text(c[0])));
@@ -1395,7 +1411,31 @@ check('Без сайта: можно записать своё задание', 
   check('Слова (окно): ошибся — снова завтра, с начала', r.box === 0 && (await storage.get(`word:${ap.id}`)).bad === 1);
   r = await bot.wordsApi({ act: 'del', id: ap.id });
   check('Слова (окно): удалить', r.words.length === 2 && !(await storage.get(`word:${ap.id}`)));
-  for (const w of r.words) await storage.delete(`word:${w.id}`);
+  // одно слово + язык; подсказка перевода; серия дней и задания
+  r = await bot.wordsApi({ act: 'add1', w: 'Hund', tr: 'собака', lang: 'de' });
+  check('Слова (окно): одно слово с языком (немецкий)', r.added === 1 && r.words.find((x) => x.w === 'Hund')?.lang === 'de' && r.stat.day.add >= 1);
+  r = await bot.wordsApi({ act: 'add1', w: 'dog', tr: 'собака', lang: 'en' });
+  check('Слова (окно): одно и то же слово в другом языке — не повтор', r.added === 1);
+  const aiWas = bot.env.AI;
+  const asked = [];
+  bot.env.AI = { run: async (m, inp) => { asked.push([m, inp]); return { translated_text: 'кошка' }; } };
+  let t1 = await bot.wordsApi({ act: 'tr', text: 'Katze', lang: 'de' });
+  let t2 = await bot.wordsApi({ act: 'tr', text: 'katze', lang: 'de' });
+  check('Слова (окно): подсказка перевода (немецкий → русский), второй раз — из памяти', t1.tr === 'кошка' && t2.tr === 'кошка' && asked.length === 1 && asked[0][0].includes('m2m100') && asked[0][1].source_lang === 'de' && asked[0][1].target_lang === 'ru');
+  bot.env.AI = { run: async () => { throw new Error('нет'); } };
+  check('Слова (окно): переводчик не ответил — просто без подсказки', !(await bot.wordsApi({ act: 'tr', text: 'Maus', lang: 'de' })).ok);
+  bot.env.AI = aiWas;
+  const { streakOf } = await import('../src/words.js');
+  const T = todayISO(), D = (k) => new Date(Date.parse(T) - k * 864e5).toISOString().slice(0, 10);
+  check('Серия дней: сегодня ещё не занимался — считаем до вчера', streakOf({ [D(1)]: { n: 3 }, [D(2)]: { n: 1 }, [D(4)]: { n: 5 } }, T) === 2);
+  check('Серия дней: занимался сегодня', streakOf({ [T]: { n: 1 }, [D(1)]: { n: 3 } }, T) === 2 && streakOf({}, T) === 0);
+  const hund = r.words.find((x) => x.w === 'Hund');
+  r = await bot.wordsApi({ act: 'res', id: hund.id, ok: true });
+  check('Слова (окно): ответ — в статистике дня и серии', r.streak >= 1 && r.day.n >= 1 && r.day.ok >= 1);
+  const lst = await bot.wordsApi({ act: 'list' });
+  check('Слова (окно): статистика — серия, рекорд, ответы', lst.stat.streak >= 1 && lst.stat.best >= 1 && lst.stat.answers >= 1 && Array.isArray(lst.stat.days));
+  for (const w of lst.words) await storage.delete(`word:${w.id}`);
+  await storage.delete('wstat');
   const d = await bot.digestHtml(todayISO());
   check('Сводка: кнопки открывают задание (📖 N → карточка), а не отмечают', JSON.stringify(d.markup).includes('"hi:') && !JSON.stringify(d.markup).includes('✅'));
   {
@@ -1477,6 +1517,9 @@ check('Без сайта: можно записать своё задание', 
   check('Пункт: сразу кнопка проверки (Итог за год)', kbOf(itp).some((b) => b.callback_data === 'tst:run:year'));
   await bot.handleUpdate(tcb('tst:run:year')); c = take();
   check('«▶️ Проверить» в пункте про итог — открывает «Итог»', c.some((x) => /Итог/.test(text(x))));
+  // пункт с демо-действием (сжатие) — добавляем в список, если в этой версии его нет
+  const { CHECKS } = await import('../src/checks.js');
+  if (!CHECKS.items.some((x) => x[0] === 'packa')) CHECKS.items.push(['packa', 'Демо: сжатие «стопкой»', { op: 'packa' }]);
   await bot.handleUpdate(tcb('tst:i:packa')); c = take();
   const it1 = ed(c)[0];
   check('Пункт: «▶️ Проверить», «Работает» / «Не работает» / коммент', kbOf(it1).some((b) => b.callback_data === 'tst:run:packa') && kbOf(it1).some((b) => b.callback_data.startsWith('tst:bad:')) && kbOf(it1).some((b) => b.callback_data.startsWith('tst:cm:')));

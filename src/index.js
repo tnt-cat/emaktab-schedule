@@ -408,7 +408,8 @@ export default {
       const clean = {
         m: String(body.m || ''), nonce: String(body.n || '').slice(0, 64), pin: String(body.pin || '').slice(0, 12), pin2: String(body.pin2 || '').slice(0, 12),
         login: String(body.login || '').slice(0, 100), password: String(body.password || '').slice(0, 100), remember: body.remember !== false,
-        ...(words ? { act: String(body.act || '').slice(0, 10), text: String(body.text || '').slice(0, 12000), id: String(body.id || '').slice(0, 20), ok: body.ok === true } : {}),
+        ...(words ? { act: String(body.act || '').slice(0, 10), text: String(body.text || '').slice(0, 12000), id: String(body.id || '').slice(0, 20), ok: body.ok === true,
+          w: String(body.w || '').slice(0, 60), tr: String(body.tr || '').slice(0, 80), lang: String(body.lang || '').slice(0, 5) } : {}),
       };
       try {
         return json(await mainStub(env).app(who.uid, clean));

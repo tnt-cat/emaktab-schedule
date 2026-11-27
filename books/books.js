@@ -482,26 +482,30 @@ export const bookMethods = {
     const text = `<b>${fin ? title[1] : title[0]}</b>${b.fake ? ' <i>(демо)</i>' : ''} · ${done} из ${ids.length}\n${bar(done, ids.length)}\n\n${ids.map(line).join('\n')}`
       + (fin ? (b.kind === 'search' ? '\n\nПиши, например: <code>найди клетка</code>' : '') : '\n\n<i>Пока идёт обработка, старые версии работают. 3–10 минут.</i>');
     const failed = ids.filter((id) => b.items[id].s === 'fail').slice(0, 4);
-    const rows = fin ? [...failed.map((id) => [btn(`🔄 Повторить: ${books[id]?.target?.name || 'книга'}`.slice(0, 40), b.kind === 'search' ? 'bsi' : `brp:${id}`)]), [btn('◀ Книги', 'bkm')]] : [];
+    // в имитации «Повторить» повторяет имитацию (настоящих книг d1–d3 нет)
+    const rows = fin ? [...failed.map((id) => [btn(`🔄 Повторить: ${books[id]?.target?.name || 'книга'}`.slice(0, 40), b.fake ? 'bkdr' : b.kind === 'search' ? 'bsi' : `brp:${id}`)]), [btn('◀ Книги', 'bkm')]] : [];
     return { text, markup: kb(rows) };
   },
 
   // Имитация «🔄 Обновить все книги» для /test: придуманные книги, ничего не перечитывается
-  async bookBatchDemo() {
+  async bookBatchDemo(msgId = null, retry = false) {
     const mk = (id, name, file, pages, paras, tasks) => ({ id, name: file, pages: Array(pages).fill('x'), paras: Object.fromEntries(Array.from({ length: paras }, (_, i) => [i + 1, [1, 2]])),
       tasks: { 5: Array(tasks).fill([1, 'x']) }, target: { type: 's', id, name } });
     const fake = { d1: mk('d1', 'ОГП', 'основы_государства_и_права_10_класс.pdf', 128, 30, 71), d2: mk('d2', 'Вс.истор', 'всемирная_история_10_класс.pdf', 180, 31, 90),
       d3: mk('d3', 'Химия', 'химия_10_класс.pdf', 160, 40, 120) };
-    const b = { kind: 'upd', fake, items: { d1: { s: 'wait' }, d2: { s: 'wait' }, d3: { s: 'wait' } }, at: Date.now() };
+    // retry — «Повторить: Химия»: две книги уже готовы, третья обрабатывается заново и получается
+    const b = { kind: 'upd', fake, items: retry ? { d1: { s: 'ok' }, d2: { s: 'ok' }, d3: { s: 'wait' } } : { d1: { s: 'wait' }, d2: { s: 'wait' }, d3: { s: 'wait' } }, at: Date.now() };
     let { text, markup } = await this.batchHtml(b);
-    const r = await this.tg.send(this.owner, text, { reply_markup: markup });
-    const id = r?.result?.message_id;
+    let id = msgId;
+    if (id) await this.tg.call('editMessageText', { chat_id: this.owner, message_id: id, text, parse_mode: 'HTML', reply_markup: markup });
+    else id = (await this.tg.send(this.owner, text, { reply_markup: markup }))?.result?.message_id;
     const step = async (k, patch) => {
       await new Promise((ok) => setTimeout(ok, this.demoDelay ?? 1500));
       b.items[k] = patch;
       ({ text, markup } = await this.batchHtml(b));
       if (id) await this.tg.call('editMessageText', { chat_id: this.owner, message_id: id, text, parse_mode: 'HTML', reply_markup: markup });
     };
+    if (retry) return step('d3', { s: 'ok' });
     await step('d1', { s: 'ok' });
     await step('d2', { s: 'ok' });
     await step('d3', { s: 'fail', err: 'не уложилась по времени (демо)' });
@@ -1148,6 +1152,7 @@ export const bookMethods = {
         await this.showBookRich(msgId, s.html, s.markup);
         return true;
       }
+      case 'bkdr': await this.bookBatchDemo(msgId, true); return true; // «Повторить» в имитации
       case 'bkm': { // «◀ Книги» из карточки
         const s = await this.booksMenu();
         await editText(s.text, s.markup);

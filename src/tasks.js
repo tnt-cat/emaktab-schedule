@@ -76,35 +76,40 @@ export const taskMethods = {
   async loadEmoji() {
     const st = await this.settings();
     let cached = await this.s.get('emojiMap');
-    const full = cached?.map && cached?.ui && Object.keys(cached.ui).length === UI_KEYS.length;
+    // «полный» кэш — только когда загрузились все наборы; иначе через час попробуем снова
+    // (раньше один неответ Telegram запоминался на сутки — и оценки в «Итоге» шли цифрами)
+    const full = cached?.map && cached?.ui && Object.keys(cached.ui).length === UI_KEYS.length && cached.map5 && cached.packA && cached.packB;
     const ttl = full ? 24 * 3600 * 1000 : 3600 * 1000;
     if (!cached || Date.now() - cached.at > ttl) {
       // набор мог пересоздаваться под именем prefix2, prefix3… — берём первый полный
       const load = async (prefix, bot, keys) => {
         for (const v of ['', '2', '3', '4', '5']) {
-          const set = await this.tg.call('getStickerSet', { name: `${prefix}${v}_by_${bot}` });
+          const set = await this.tg.call('getStickerSet', { name: `${prefix}${v}_by_${bot}` }).catch(() => null);
           if (set?.ok && set.result.stickers.length) {
             const st = set.result.stickers;
             return Object.fromEntries(keys.slice(0, st.length).map((k, i) => [k, st[i].custom_emoji_id]));
           }
+          // Telegram «занят» (слишком часто) — не считаем, что набора нет
+          if (set && !set.ok && /too many|retry/i.test(set.description || '')) return undefined;
         }
         return null;
       };
-      let map = null, ui = null, map5 = null, packA = null, packB = null;
+      const old = cached || {};
+      const next = { at: Date.now() };
       try {
         let bot = await this.s.get('botName');
         if (!bot) { bot = (await this.tg.call('getMe')).result?.username; if (bot) await this.s.put('botName', bot); }
         if (bot) {
-          map = await load('grades', bot, emojiLabels());
-          ui = await load('ui', bot, UI_KEYS);
-          map5 = await load('marks5', bot, emojiLabels5());
-          packA = await load('gpa', bot, packLabels());
-          packB = await load('gpb', bot, packLabels());
+          // каждый набор отдельно: не загрузился — оставляем прошлый
+          for (const [k, prefix, keys] of [['map', 'grades', emojiLabels()], ['ui', 'ui', UI_KEYS], ['map5', 'marks5', emojiLabels5()], ['packA', 'gpa', packLabels()], ['packB', 'gpb', packLabels()]]) {
+            const got = await load(prefix, bot, keys).catch(() => undefined);
+            next[k] = got === undefined ? (old[k] || null) : got;
+          }
         }
       } catch (e) {
         console.log('emoji error', e);
       }
-      cached = { at: Date.now(), map, ui, map5, packA, packB };
+      cached = { map: null, ui: null, map5: null, packA: null, packB: null, ...old, ...next };
       await this.s.put('emojiMap', cached);
     }
     // переключатель отключает только значки оценок; иконки интерфейса остаются всегда.
