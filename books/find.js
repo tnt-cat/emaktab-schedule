@@ -239,14 +239,16 @@ export const findMethods = {
     const books = (await this.books()).filter((b) => b.kind !== 'collection' && (b.search?.v || 0) < SEARCH_V && b.asset);
     if (!books.length) return 'Поиск уже готов во всех книгах.';
     if (!this.env.GH_TOKEN) return 'Нужен ключ GitHub (секрет GH_TOKEN).';
-    let n = 0;
+    const ids = [];
     for (const b of books) {
       if (await this.s.get(`bookjob:${b.id}`)) continue;
-      const job = { id: b.id, src: 'release', name: b.name, size: b.size, textOnly: true, at: Date.now(), tries: 0 };
+      const job = { id: b.id, src: 'release', name: b.name, size: b.size, textOnly: true, batch: true, at: Date.now(), tries: 0 };
       const r = await this.dispatchBook(job, channel || { id: '' });
-      if (r.ok) { await this.s.put(`bookjob:${b.id}`, job); n++; }
+      if (r.ok) { await this.s.put(`bookjob:${b.id}`, job); ids.push(b.id); }
     }
-    return n ? `🔎 Читаю ${n} ${n === 1 ? 'книгу' : 'книг'} на GitHub — по 2–5 минут. Напишу, когда поиск будет готов.` : 'Уже читаю — подожди пару минут.';
+    if (!ids.length) return 'Уже читаю — подожди пару минут.';
+    await this.batchStart('search', ids, null); // одно сообщение, оно обновляется по мере готовности
+    return null;
   },
 
   async onSearchCallback(kind, a, b) {
@@ -266,7 +268,8 @@ export const findMethods = {
       return true;
     }
     if (kind === 'bsi') {
-      await this.reply(await this.enableBookSearch());
+      const t = await this.enableBookSearch();
+      if (t) await this.reply(t);
       return true;
     }
     return false;

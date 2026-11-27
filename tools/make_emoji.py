@@ -72,6 +72,65 @@ def draw(label):
     return buf.getvalue()
 
 
+# ---- сжатие оценок: одна плитка вместо нескольких одинаковых («10» четыре раза) ----
+# Два вида: gpa — стопка карточек и кружок с числом, gpb — точки снизу (до 5, дальше число).
+PACK_MAX = 16
+PACK_MARKS = [str(i) for i in range(1, 11)] + ["Б", "П"]
+
+
+def pack_labels():
+    """Порядок как packLabels() в src/emoji.js: для каждой оценки — штук 2…PACK_MAX."""
+    return [f"{m}x{n}" for m in PACK_MARKS for n in range(2, PACK_MAX + 1)]
+
+
+def _text(d, t, size, cx, cy, k, fill="white"):
+    f = ImageFont.truetype(FONT, int(size * k))
+    b = d.textbbox((0, 0), t, font=f)
+    d.text((cx * k - (b[2] - b[0]) / 2 - b[0], cy * k - (b[3] - b[1]) / 2 - b[1]), t, font=f, fill=fill)
+
+
+def _done(im):
+    buf = io.BytesIO()
+    im.resize((100, 100), Image.LANCZOS).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def draw_stack(label):
+    """A: стопка из трёх карточек, в углу белый кружок со счётом."""
+    mark, n = label.split("x")
+    k = 4
+    im = Image.new("RGBA", (100 * k, 100 * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    c = color(mark)
+    for (x0, y0, x1, y1), shade in (((17, 3, 97, 83), 0.72), ((10, 10, 90, 90), 0.86), ((3, 17, 83, 97), 1)):
+        d.rounded_rectangle((x0 * k, y0 * k, x1 * k, y1 * k), radius=15 * k,
+                            fill=tuple(int(v * shade) for v in c), outline=NAVY, width=5 * k)
+    _text(d, mark, 46 if len(mark) == 1 else 38, 43, 57, k)
+    d.ellipse((60 * k, 0, 100 * k, 40 * k), fill="white", outline=NAVY, width=4 * k)
+    _text(d, n, 26 if len(n) == 1 else 21, 80, 20, k, fill=NAVY)
+    return _done(im)
+
+
+def draw_dots(label):
+    """B: обычная плитка, оценка сверху, снизу точки по числу штук (больше пяти — числом)."""
+    mark, n = label.split("x")
+    n = int(n)
+    k = 4
+    im = Image.new("RGBA", (100 * k, 100 * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle((3 * k, 3 * k, 97 * k, 97 * k), radius=15 * k, fill=color(mark), outline=NAVY, width=6 * k)
+    _text(d, mark, 46 if len(mark) == 1 else 38, 50, 40, k)
+    if n <= 5:
+        r, gap = 6, 16
+        x = 50 - gap * (n - 1) / 2
+        for i in range(n):
+            cx = x + i * gap
+            d.ellipse(((cx - r) * k, (78 - r) * k, (cx + r) * k, (78 + r) * k), fill="white")
+    else:
+        _text(d, f"• {n} •", 20, 50, 78, k)
+    return _done(im)
+
+
 # ---- начальная школа (1–4 класс): 1–5 с плюсом/минусом, «ОСВ» и двойные «4/5+» ----
 M5 = [f"{n}{m}" for n in range(1, 6) for m in ("", "+", "-")]
 M5D = [f"{n}{m}" for n in range(2, 6) for m in ("", "+", "-")]
@@ -234,6 +293,9 @@ def main(which):
     # all — создать недостающее; grades / ui — создать или обновить картинки этого набора
     if which in ("all", "grades"):
         upload("grades", bot, "Оценки eMaktab", [(l, draw(l), fallback(l)) for l in labels()], which == "grades")
+    if which in ("all", "packs"):
+        upload("gpa", bot, "Оценки стопкой", [(l, draw_stack(l), fallback(l.split("x")[0])) for l in pack_labels()], which == "packs")
+        upload("gpb", bot, "Оценки с точками", [(l, draw_dots(l), fallback(l.split("x")[0])) for l in pack_labels()], which == "packs")
     if which in ("all", "marks5"):
         upload("marks5", bot, "Оценки начальной школы", [(l, draw5(l), fallback5(l)) for l in labels5()], which == "marks5")
     def ui_png(k):

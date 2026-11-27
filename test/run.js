@@ -662,6 +662,21 @@ check('«Обработать заново»: запуск из релиза с 
 await bot.bookDone({ id: bk.id, ok: true, name: bk.name, size: bk.size, asset: 11, pages: ['R1', 'R2', 'R3'], offset: 0, paras: { 7: [1, 3] } }); c = take();
 const rb = await storage.get(`book:${bk.id}`);
 check('…книга обновилась, привязка осталась', /Обработал заново/.test(text(c[0])) && rb.pages[0] === 'R1' && rb.paras[7] && rb.target?.type === 's');
+check('…«Обработал заново» — в том же сообщении, а не новым', c.length === 1 && c[0].method === 'editMessageText' && c[0].payload.message_id === 7);
+{ // «Обновить все книги»: одно сообщение, оно обновляется по мере готовности
+  await storage.put('book:zz2', { ...rb, id: 'zz2', asset: 12, target: { type: 's', id: '99', name: 'Химия' }, name: 'химия_10_класс.pdf' });
+  server.gh.length = 0;
+  await bot.handleUpdate(cb('brpa')); c = take();
+  check('Обновить все: одно сообщение «Обновляю книги · 0 из 2»', c.filter((x) => x.method === 'editMessageText' && /Обновляю книги<\/b> · 0 из 2/.test(text(x))).length === 1 && server.gh.length === 2);
+  await bot.bookDone({ id: bk.id, ok: true, name: bk.name, size: bk.size, asset: 13, pages: ['R1', 'R2'], offset: 0, paras: { 1: [1, 2] } }); c = take();
+  check('Обновить все: готова одна — то же сообщение «1 из 2», нового нет', c.length === 1 && c[0].method === 'editMessageText' && /1 из 2/.test(text(c[0])) && /✅/.test(text(c[0])) && /⏳/.test(text(c[0])));
+  await bot.bookDone({ id: 'zz2', ok: false, error: 'упало' }); c = take();
+  check('Обновить все: всё — «Книги обновлены», ошибка с кнопкой «Повторить»', c.length === 1 && /Книги обновлены<\/b> · 2 из 2/.test(text(c[0])) && /❌/.test(text(c[0]))
+    && kbOf(c[0]).some((b) => b.callback_data === 'brp:zz2') && kbOf(c[0]).some((b) => b.callback_data === 'sm:bk'));
+  await bot.handleUpdate(cb(`bo:${bk.id}`)); c = take();
+  check('Карточка книги: название предмета, файл без «_» и «.pdf», строки со значками', /<b>Рус/.test(text(c[0])) && /📄 Страниц: <b>2<\/b>/.test(text(c[0])) && /💾 Размер:/.test(text(c[0])) && !/\.pdf/.test(text(c[0])));
+  await storage.delete('book:zz2');
+}
 await bot.handleUpdate(cb('sm:bk')); c = take();
 check('Настройки → Книги: сколько занято из 2 ГБ', /1 шт · 4,0 МБ из 2 ГБ/.test(text(c[0])) && /рус п18 №5/.test(text(c[0])));
 // задания: вырезанные картинки по номеру
@@ -985,6 +1000,35 @@ take();
   await bot.tg.send('42', 'проверка'); take();
   check('Иконки: подгружаются перед каждой отправкой', le === 1);
   bot.loadEmoji = ol;
+}
+
+// Сжатие оценок: одинаковые — одной плиткой со счётом; настройка выкл → стопкой → точками
+{
+  const E = await import('../src/emoji.js');
+  const grades = Object.fromEntries(E.emojiLabels().map((l, i) => [l, `G${i}`]));
+  const packA = Object.fromEntries(E.packLabels().map((l, i) => [l, `A${i}`]));
+  const s = { marks: [10, 9, 10, 10, 8, 10].map((v, i) => ({ v, test: false, date: `2026-11-0${i + 1}` })).concat([{ v: 35, test: true, max: 40, date: '2026-11-03' }]),
+    absences: [{ v: 'Б', date: '2026-11-02' }, { v: 'Б', date: '2026-11-04' }] };
+  E.setEmojiMap(grades, null, 0, null, null);
+  const plain = (E.marksRow(s).match(/<tg-emoji/g) || []).length;
+  E.setEmojiMap(grades, null, 0, null, packA);
+  const row = E.marksRow(s);
+  const ids = [...row.matchAll(/emoji-id="([^"]+)"/g)].map((m) => m[1]);
+  check('Сжатие: выключено — как раньше, каждая оценка отдельно', plain === 9);
+  check('Сжатие: 10×4 одной плиткой, 9 и 8 по одной, контрольная, Б×2', ids.join() === [packA['10x4'], grades['9'], grades['8'], grades['35/40'], packA['Бx2']].join());
+  const many = { marks: Array.from({ length: 20 }, (_, i) => ({ v: 9, test: false, date: `2026-10-${String(i + 1).padStart(2, '0')}` })), absences: [] };
+  const ids2 = [...E.marksRow(many).matchAll(/emoji-id="([^"]+)"/g)].map((m) => m[1]);
+  check('Сжатие: больше 16 одинаковых — несколько плиток (16 + 4)', ids2.join() === [packA['9x16'], packA['9x4']].join());
+  check('Сжатие: начальная школа не сжимается', !/A\d/.test(E.marksRow({ five: true, marks: [{ five: true, label: '5', v: 5 }, { five: true, label: '5', v: 5 }], absences: [] })));
+  check('Сжатие: не влезло в 100 значков — текстом «10(4)»', /10\(4\)/.test(E.capEmoji(row, 0)));
+  E.setEmojiMap(null);
+  await bot.handleUpdate(cb('spk')); c = take();
+  const s1 = (await bot.settings()).pack;
+  await bot.handleUpdate(cb('spk')); c = take();
+  const s2 = (await bot.settings()).pack;
+  check('Сжатие: настройка выкл → стопкой → точками', s1 === 'a' && s2 === 'b' && c.some((x) => kbOf(x).some((b) => /Сжатие оценок: точками/.test(b.text))));
+  await bot.handleUpdate(cb('spk')); c = take();
+  check('Сжатие: ещё раз — выключено', !(await bot.settings()).pack);
 }
 
 // Факультатив: нет нигде — ни в расписании, ни в оценках; старый снимок с ним — не «изменение расписания»

@@ -1,6 +1,6 @@
 // Этап 3: проекты (большие задачи), допы, напоминания, ежедневная сводка и отчёт за день.
 import { esc, subjName, subjLabel, DIFF, IMP } from './render.js';
-import { emojiLabels, emojiLabels5, setEmojiMap, UI_KEYS, ic, chip, tableFix } from './emoji.js';
+import { emojiLabels, emojiLabels5, packLabels, setEmojiMap, UI_KEYS, ic, chip, tableFix } from './emoji.js';
 import {
   todayISO, addDays, weekday, mondayOf, parseDateQuery, shortHuman, humanDate, ddmm, WEEKDAYS, WD_SHORT,
 } from './time.js';
@@ -65,6 +65,7 @@ export const taskMethods = {
         [btn(`🧹 Чистый чат: ${st.cleanChat === false ? 'выкл' : 'вкл'}`, 'scc'), btn(`🎛 Кнопки: ${st.ui === 'old' ? 'старые' : 'новые'}`, 'uim')],
         this.lite ? [btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se'), ...(this.env.MODE === 'full' ? [btn('🔑 Вход в eMaktab', 'cred')] : [])]
           : [btn('📚 Книги', 'sm:bk'), btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se')],
+        [btn(`🗜 Сжатие оценок: ${{ a: 'стопкой', b: 'точками' }[st.pack] || 'выкл'}`, 'spk')],
         [btn('🔤 Слова', 'wd:'), btn('📝 СОР/СОЧ', 'sr:'), ...(this.env.AI ? [btn('🤖 ИИ', 'ai:')] : [])],
         ...(this.wipeHook ? [[btn('🗑 Удалить мои данные', 'wq')]] : []),
       ]),
@@ -89,7 +90,7 @@ export const taskMethods = {
         }
         return null;
       };
-      let map = null, ui = null, map5 = null;
+      let map = null, ui = null, map5 = null, packA = null, packB = null;
       try {
         let bot = await this.s.get('botName');
         if (!bot) { bot = (await this.tg.call('getMe')).result?.username; if (bot) await this.s.put('botName', bot); }
@@ -97,18 +98,21 @@ export const taskMethods = {
           map = await load('grades', bot, emojiLabels());
           ui = await load('ui', bot, UI_KEYS);
           map5 = await load('marks5', bot, emojiLabels5());
+          packA = await load('gpa', bot, packLabels());
+          packB = await load('gpb', bot, packLabels());
         }
       } catch (e) {
         console.log('emoji error', e);
       }
-      cached = { at: Date.now(), map, ui, map5 };
+      cached = { at: Date.now(), map, ui, map5, packA, packB };
       await this.s.put('emojiMap', cached);
     }
     // переключатель отключает только значки оценок; иконки интерфейса остаются всегда.
     // Способ показа значков в таблицах: свой (/emojitest), иначе — как у владельца бота
     const own = st.emojiTables ?? (this.users ? undefined : await this.s.get('ownerTables'));
     const mode = own === true ? 1 : Number(own) || 0;
-    setEmojiMap(st.emoji === false ? null : cached.map, cached.ui, mode, st.emoji === false ? null : cached.map5 || null);
+    const pack = st.pack === 'a' ? cached.packA : st.pack === 'b' ? cached.packB : null; // сжатие оценок
+    setEmojiMap(st.emoji === false ? null : cached.map, cached.ui, mode, st.emoji === false ? null : cached.map5 || null, pack || null);
   },
 
   // Проверка: рисует ли Telegram свои эмодзи внутри таблиц.
@@ -577,6 +581,15 @@ export const taskMethods = {
         const m = await this.settingsMenu();
         await editText(m.text, m.markup);
         return st.emoji === false ? 'Значки включены' : 'Значки выключены';
+      }
+      case 'spk': { // сжатие оценок: выкл → стопкой → точками → выкл
+        const st = await this.settings();
+        const next = { a: 'b', b: undefined }[st.pack] ?? (st.pack ? undefined : 'a');
+        await this.s.put('settings', { ...st, pack: next });
+        await this.loadEmoji();
+        const m = await this.settingsMenu();
+        await editText(m.text, m.markup);
+        return next ? `Сжатие оценок: ${next === 'a' ? 'стопкой' : 'точками'}` : 'Сжатие оценок выключено';
       }
       // сводка: отметить пункт
       case 'dg': return this.digestToggle(a, msgId);

@@ -14,8 +14,12 @@ const b64 = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
 // run — что откроет кнопка «▶️ Проверить» в пункте:
 //   demo: текст, который «нажмётся» в демо; op: действие демо; web: окна мини-аппа; main: экран твоего бота
 export const CHECKS = {
-  ver: '28.11',
+  ver: '28.11-b',
   items: [
+    ['packa', '⚙️ → «🗜 Сжатие оценок: стопкой» → в профиле одинаковые оценки одной плиткой-стопкой с числом.', { main: 'settings' }],
+    ['packb', 'Ещё раз нажми → «точками»: под оценкой точки (больше 5 — числом). Ещё раз — выключено, как раньше.', { main: 'settings' }],
+    ['bkmsg', '📚 Книги → «🔄 Обновить все книги»: одно сообщение, оно само обновляется (⏳ → ✅), без сообщения про каждую книгу.', { main: 'books' }],
+    ['bkcard', 'Карточка книги и «Книга готова» — новое оформление.', { main: 'books' }],
     ['aiq', 'ИИ «Быстрая» (теперь Qwen 3.8, 40 в день) снова отвечает.', { demo: 'почему небо голубое?' }],
     ['aireply', 'Ответь (свайп) на сообщение ИИ — он помнит тот ответ; вопрос и ответ не пропадают из чата.', null],
     ['aichat', '🤖 ИИ → «💬 Чат с ИИ»: помнит последние 3 вопроса, «⏹ Закончить чат» и нижние кнопки его заканчивают.', { main: 'ai' }],
@@ -197,6 +201,7 @@ export const testMethods = {
       if (run.main === 'books') { const sc = await this.booksMenu(); await this.tg.send(this.owner, sc.text, { reply_markup: sc.markup }); }
       else if (run.main === 'profile') await this.tg.sendRich(this.owner, await this.profileScreen(), { reply_markup: this.profileMarkup() });
       else if (run.say) { this.msgId = 0; await this.onText(run.say); } // как будто ты написал это своему боту
+      else if (run.main === 'settings') { const sc = await this.settingsMenu(); await this.tg.send(this.owner, sc.text, { reply_markup: sc.markup }); }
       else if (run.main === 'ai') { const sc = await this.aiScreen(); await this.tg.send(this.owner, sc.text, { reply_markup: sc.markup }); }
       else if (run.main === 'pult') await this.onAdmin({ message: { message_id: 0, chat: { id: Number(this.owner) }, text: '/pult' } }, this.owner);
     } finally {

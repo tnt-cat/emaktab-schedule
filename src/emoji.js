@@ -8,6 +8,15 @@ export function emojiLabels() {
   return out;
 }
 
+// Сжатие оценок: одна плитка вместо нескольких одинаковых («10» ×4 → значок «10» со счётом 4).
+// Два вида (настройка «🗜 Сжатие оценок»): a — стопка с кружком-числом, b — точки снизу.
+// Порядок как в tools/make_emoji.py: для каждой оценки — штук 2…PACK_MAX.
+export const PACK_MAX = 16;
+export const PACK_MARKS = [...Array.from({ length: 10 }, (_, i) => String(i + 1)), 'Б', 'П'];
+export function packLabels() {
+  return PACK_MARKS.flatMap((m) => Array.from({ length: PACK_MAX - 1 }, (_, i) => `${m}x${i + 2}`));
+}
+
 // Начальная школа: 1–5 с плюсом/минусом, «ОСВ» и двойные «4/5+» (порядок как в tools/make_emoji.py)
 const M5 = [1, 2, 3, 4, 5].flatMap((n) => [`${n}`, `${n}+`, `${n}-`]);
 const M5D = [2, 3, 4, 5].flatMap((n) => [`${n}`, `${n}+`, `${n}-`]);
@@ -50,12 +59,13 @@ export const UI_KEYS = Object.keys(UI);
 let MAP = null;      // оценки → id
 let MAP5 = null;     // оценки начальной школы → id
 let UIMAP = null;    // иконки → id
+let PACK = null;     // сжатые оценки («10x4») → id выбранного вида; null — сжатие выключено
 // Режим своих эмодзи в таблицах (у Telegram баг: строки с ними растягиваются в высоту).
 // 0 — в таблицах обычные эмодзи; 1–4 — способы обойти баг (выбираются через /emojitest).
 let TABLE_MODE = 0;
 let TABLE_OK = false;
-export function setEmojiMap(m, ui = null, tableMode = 0, m5 = null) {
-  MAP = m; UIMAP = ui; MAP5 = m5; TABLE_MODE = Number(tableMode) || 0; TABLE_OK = TABLE_MODE > 0;
+export function setEmojiMap(m, ui = null, tableMode = 0, m5 = null, pack = null) {
+  MAP = m; UIMAP = ui; MAP5 = m5; TABLE_MODE = Number(tableMode) || 0; TABLE_OK = TABLE_MODE > 0; PACK = m ? pack : null;
 }
 
 // Отрисовать с чужим режимом таблиц (пульт: оценки пользователя показываем так, как привык смотрящий)
@@ -106,8 +116,36 @@ export function markHtml(m) {
   return Number.isInteger(m.v) && m.v >= 1 && m.v <= 10 ? chip(String(m.v)) : String(m.v);
 }
 
+// Сжатый ряд: одинаковые оценки и пропуски — одной плиткой со счётом (сначала оценки от высшей, потом
+// контрольные по датам, потом Б и П). Больше PACK_MAX одинаковых — несколько плиток.
+function packedRow(s) {
+  const count = new Map();
+  const tests = [];
+  for (const m of s.marks) {
+    if (!m.test && Number.isInteger(m.v) && m.v >= 1 && m.v <= 10) count.set(String(m.v), (count.get(String(m.v)) || 0) + 1);
+    else tests.push(m);
+  }
+  for (const a of s.absences || []) if (['Б', 'П'].includes(a.v)) count.set(a.v, (count.get(a.v) || 0) + 1);
+  const tile = (label, n) => {
+    const out = [];
+    for (let left = n; left > 0; left -= PACK_MAX) {
+      const k = Math.min(left, PACK_MAX);
+      const id = k > 1 ? PACK[`${label}x${k}`] : null;
+      out.push(id ? tag(id, square(label)) : Array.from({ length: k }, () => chip(label)).join(''));
+    }
+    return out.join('');
+  };
+  const order = [...PACK_MARKS.slice(0, 10).reverse(), 'Б', 'П'];
+  const simple = order.filter((l) => count.has(l) && !['Б', 'П'].includes(l)).map((l) => tile(l, count.get(l)));
+  const t = tests.sort((a, b) => (a.date || '').localeCompare(b.date || '')).map(markHtml);
+  const abs = ['Б', 'П'].filter((l) => count.has(l)).map((l) => tile(l, count.get(l)));
+  const items = [...simple, ...t, ...abs];
+  return items.reduce((out, x, i) => out + (i && !(x.startsWith('<tg-emoji') && items[i - 1].startsWith('<tg-emoji')) ? ' ' : '') + x, '');
+}
+
 // Ряд оценок вперемешку с пропусками по датам, как на сайте.
 export function marksRow(s) {
+  if (PACK && !s.five) return packedRow(s);
   const items = [
     ...s.marks.map((m) => ({ date: m.date || '', html: markHtml(m) })),
     ...(s.absences || []).map((a) => ({ date: a.date || '', html: ['Б', 'П'].includes(a.v) ? chip(a.v) : a.v })),
@@ -158,6 +196,7 @@ export function capEmoji(html, limit = EMOJI_LIMIT) {
   const markOf = new Map();
   for (const [k, id] of Object.entries(MAP || {})) markOf.set(String(id), k);
   for (const [k, id] of Object.entries(MAP5 || {})) markOf.set(String(id), k);
+  for (const [k, id] of Object.entries(PACK || {})) markOf.set(String(id), k.replace(/x(\d+)$/, '($1)'));
   let extra = all.length - limit;
   const drop = new Set();
   for (let i = all.length - 1; i >= 0 && extra > 0; i--) if (!markOf.has(all[i][1])) { drop.add(i); extra--; }

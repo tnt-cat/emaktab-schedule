@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       which:
-        description: "all — создать недостающие; grades, ui или marks5 (начальная школа) — обновить картинки"
+        description: "all — создать недостающие; grades, ui, marks5 (начальная школа) или packs (сжатые оценки) — обновить картинки"
         default: "all"
 
 jobs:
