@@ -4,7 +4,8 @@ import { Telegram } from './telegram.js';
 import { decorateMarkup, withTableMode } from './emoji.js';
 import { taskMethods } from './tasks.js';
 import { gradeMethods } from './grades.js';
-import { bookMethods } from './books.js';
+import { bookMethods } from '../books/books.js';
+import { findMethods } from '../books/find.js';
 import { searchMethods } from './search.js';
 import { uiMethods, NEW_BTN } from './ui.js';
 import { adminMethods } from './admin.js';
@@ -1373,4 +1374,4 @@ export class BotLogic {
   }
 }
 
-Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, adminMethods, searchMethods, uiMethods, aiMethods, wordMethods, examMethods, testMethods, sandboxMethods);
+Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, findMethods, adminMethods, searchMethods, uiMethods, aiMethods, wordMethods, examMethods, testMethods, sandboxMethods);

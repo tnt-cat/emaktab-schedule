@@ -849,7 +849,7 @@ def norm_line(t):
 
 
 def build_search(pdf, pages):
-    """Текст каждой страницы и указатель «слово → страницы» (слова приведены к основе, как в src/stem.js)."""
+    """Текст каждой страницы и указатель «слово → страницы» (слова приведены к основе, как в books/stem.js)."""
     from stem import words, stem
     layer = layer_blocks(pdf)
     n = len(pages)

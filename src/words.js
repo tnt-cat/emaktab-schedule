@@ -3,7 +3,7 @@
 import { esc } from './render.js';
 import { todayISO, addDays } from './time.js';
 import { aiHtml } from './ai.js';
-import { parseBookText, qDecode } from './books.js';
+import { parseBookText, qDecode } from '../books/books.js';
 
 const kb = (rows) => ({ inline_keyboard: rows });
 const btn = (text, data) => ({ text, callback_data: data });

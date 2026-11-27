@@ -49,7 +49,7 @@ jobs:
           BOOK_TEXT_ONLY: ${{ inputs.text_only }}
         run: |
           export OWNER_ID=$(grep -oP 'OWNER_ID = "\K[0-9]+' wrangler.toml)
-          python tools/book.py
+          python books/book.py
 
       - name: Сообщить боту об ошибке
         # и когда обработка упала, и когда GitHub её остановил по времени

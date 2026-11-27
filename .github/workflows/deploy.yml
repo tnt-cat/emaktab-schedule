@@ -3,7 +3,7 @@ name: Деплой бота
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'wrangler.toml', '.github/workflows/deploy.yml']
+    paths: ['src/**', 'books/*.js', 'wrangler.toml', '.github/workflows/deploy.yml']
   workflow_dispatch:
 
 concurrency: deploy

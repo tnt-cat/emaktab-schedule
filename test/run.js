@@ -1062,10 +1062,10 @@ check('Без сайта: можно записать своё задание', 
 
 // поиск по словам в книгах
 {
-  const { words, stem } = await import('../src/stem.js');
+  const { words, stem } = await import('../books/stem.js');
   const { spawnSync } = await import('node:child_process');
   const sample = ['клетка', 'клетки', 'клеткой', 'растений', 'растения', 'hujayralarning', 'o‘simlik', 'teachers', 'фотосинтез', 'фотосинтеза', 'ё-моё', '4.17', 'Ўзбекистон'];
-  const py = spawnSync('python3', ['-c', `import sys,json; sys.path.insert(0,'tools'); from stem import words, stem; print(json.dumps([stem(w) for t in json.loads(sys.argv[1]) for w in words(t)], ensure_ascii=False))`, JSON.stringify(sample)], { encoding: 'utf8' });
+  const py = spawnSync('python3', ['-c', `import sys,json; sys.path.insert(0,'books'); from stem import words, stem; print(json.dumps([stem(w) for t in json.loads(sys.argv[1]) for w in words(t)], ensure_ascii=False))`, JSON.stringify(sample)], { encoding: 'utf8' });
   const js = sample.flatMap((t) => words(t).map(stem));
   check('Поиск: основы слов в Python и в боте совпадают', py.status === 0 && JSON.stringify(JSON.parse(py.stdout)) === JSON.stringify(js), `${py.stdout} ${js}`);
   const pages = { 1: 'Оглавление', 5: 'Строение клетки растений. Клетка — основа жизни.', 9: 'Фотосинтез идёт в клетках листа.', 12: 'Ткани растения состоят из клеток.' };
@@ -1344,14 +1344,31 @@ check('Без сайта: можно записать своё задание', 
   await bot.handleUpdate(tcb('tst:gc')); c = take();
   await bot.handleUpdate(msg('в целом удобно')); c = take();
   check('Общий комментарий — на GitHub в своём разделе', /## Общие комментарии[\s\S]*в целом удобно/.test(md()));
+  // книги — отдельный раздел /test со своим файлом на GitHub
+  await bot.handleUpdate(tcb('tst:menu')); c = take();
+  check('/test: отдельная кнопка «📚 Книги»', ed(c).some((x) => kbOf(x).some((b) => b.callback_data === 'tst:list:books')) && !ed(c).some((x) => /п24/.test(text(x))));
+  await bot.handleUpdate(tcb('tst:list:books')); c = take();
+  check('Книги: свой список пунктов', ed(c).some((x) => /Книги/.test(text(x)) && /п24 вопросы/.test(text(x)) && kbOf(x).some((b) => b.callback_data === 'tst:gc:books')));
+  await bot.handleUpdate(tcb('tst:i:bkfind')); c = take();
+  check('Книги: пункт → «▶️ Проверить», «◀ Список» ведёт в книги', ed(c).some((x) => kbOf(x).some((b) => b.callback_data === 'tst:run:bkfind') && kbOf(x).some((b) => b.callback_data === 'tst:list:books')));
+  await bot.handleUpdate(tcb('tst:run:bkfind')); c = take();
+  check('Книги: «▶️ Проверить» пишет запрос твоему боту, ответ уберётся после отметки', c.some((x) => x.method === 'sendMessage' && String(x.payload.chat_id) === '42') && ((await storage.get('tstJunk')) || []).length > 0);
+  server.gh.length = 0;
+  await bot.handleUpdate(tcb('tst:ok:bkfind')); c = take();
+  check('Книги: отметка — в файл checks/books/…', server.gh.some((g) => g.method === 'PUT' && /checks\/books\//.test(g.path)) && !server.gh.some((g) => g.method === 'PUT' && /checks\/[^b]/.test(g.path)));
+  await bot.handleUpdate(tcb('tst:gc:books')); c = take();
+  await bot.handleUpdate(msg('книги грузятся долго')); c = take();
+  check('Книги: общий комментарий — в файле книг', /Проверка книг[\s\S]*## Общие комментарии[\s\S]*книги грузятся долго/.test(md()));
   const sentBefore = ((await sb.s.get('demo:sent')) || []).length;
   await bot.handleUpdate(msg('⏹ Выйти из демо')); c = take();
   check('Выход из демо: снова свой бот и свои кнопки', !(await storage.get('sandboxOn')) && c.some((x) => x.payload.reply_markup?.keyboard && !x.payload.reply_markup.keyboard.flat().some((b) => /демо/.test(b.text))));
   check('Выход из демо: сообщения демо удалены, меню /test осталось', sentBefore >= 1 && c.some((x) => x.method === 'deleteMessages' && x.payload.message_ids.length >= sentBefore) && !c.some((x) => x.method === 'deleteMessages' && x.payload.message_ids.includes(tmId)));
   await storage.delete('checksAnnounced');
+  await storage.delete('checksAnnounced:books');
   await bot.announceChecks(); c = take();
   await bot.announceChecks(); const c2 = take();
   check('После обновления — один раз присылает «что проверить»', c.some((x) => /Бот обновился/.test(text(x))) && !c2.length);
+  check('После обновления — и основное, и книги одним сообщением', c.length === 1 && /книги/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data === 'tst:list:books'));
   bot.sandboxHook = null;
 }
 

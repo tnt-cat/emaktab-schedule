@@ -1,9 +1,10 @@
 // /test — только у владельца (остальным бот молчит): демо-режим с ненастоящим дневником,
 // окна PIN и входа без сохранения, список «что проверить» после каждого обновления.
 // Отметки «работает / не работает» и комментарии бот пишет на GitHub (ветка checks, файл checks/<версия>.md) —
-// оттуда их читает тот, кто исправляет.
+// оттуда их читает тот, кто исправляет. Книги — отдельный список (books/checks.js) и свой файл checks/books/<версия>.md.
 import { esc } from './render.js';
 import { SANDBOX_EXIT } from './sandbox.js';
+import { BOOK_CHECKS } from '../books/checks.js';
 
 const kb = (rows) => ({ inline_keyboard: rows });
 const btn = (text, data) => ({ text, callback_data: data });
@@ -27,26 +28,40 @@ export const CHECKS = {
     ['sched', 'Изменение расписания приходит сообщением.', { op: 'sched' }],
     ['words', 'Слова: добавились 4 слова → ▶️ Учить — тест, написать, собери, 🔊 на слух.', { demo: 'слова: apple — яблоко; cat — кошка; dog — собака; sun — солнце' }],
     ['ai', 'ИИ отвечает без «вопрос:».', { demo: 'почему небо голубое?' }],
-    ['books', '📚 Книги → «🔄 Обновить все книги». После: «п24 вопросы рус», «ответь на вопросы п24 рус».', { main: 'books' }],
     ['mem', 'Пульт → 💾 Память открывается; главный экран блоками.', { main: 'pult' }],
     ['grant', 'Пульт: выдать доступ новому человеку → бот сразу спрашивает срок.', { main: 'pult' }],
   ],
 };
 const ST = { ok: '✅', bad: '❌' };
 
+// Списки проверок: основной и книги (у каждого своя версия, свои отметки и свой файл на GitHub)
+const LISTS = {
+  main: { def: () => CHECKS, icon: '📋', name: 'Что проверить', file: (v) => `checks/${v}.md`, store: (v) => `checkres:${v}`, seen: 'checksAnnounced', title: 'Проверка версии' },
+  books: { def: () => BOOK_CHECKS, icon: '📚', name: 'Книги', file: (v) => `checks/books/${v}.md`, store: (v) => `checkres:books:${v}`, seen: 'checksAnnounced:books', title: 'Проверка книг, версия' },
+};
+const listOf = (id) => (BOOK_CHECKS.items.some(([x]) => x === id) ? 'books' : 'main');
+const listCb = (list) => (list === 'books' ? 'tst:list:books' : 'tst:list');
+
 export const testMethods = {
-  async checkRes() { return (await this.s.get(`checkres:${CHECKS.ver}`)) || {}; },
+  async checkRes(list = 'main') { const L = LISTS[list]; return (await this.s.get(L.store(L.def().ver))) || {}; },
+
+  async listStat(list) {
+    const { items } = LISTS[list].def();
+    const res = await this.checkRes(list);
+    return { all: items.length, left: items.filter(([id]) => !res[id]?.s).length, bad: items.filter(([id]) => res[id]?.s === 'bad').length };
+  },
 
   async testScreen() {
     const on = !!(await this.s.get('sandboxOn'));
-    const res = await this.checkRes();
-    const left = CHECKS.items.filter(([id]) => !res[id]?.s).length;
-    const bad = CHECKS.items.filter(([id]) => res[id]?.s === 'bad').length;
+    const st = await this.listStat('main'), sb = await this.listStat('books');
+    const line = (icon, what, x) => `${icon} ${what}: ${x.left ? `не проверено ${x.left} из ${x.all}` : 'всё отмечено'}${x.bad ? ` · ❌ ${x.bad}` : ''}\n`;
     const text = '🧪 <b>Проверка</b>\n\n'
-      + `📋 Версия ${esc(CHECKS.ver)}: ${left ? `не проверено ${left} из ${CHECKS.items.length}` : 'всё отмечено'}${bad ? ` · ❌ ${bad}` : ''}\n`
+      + line('📋', `Версия ${esc(CHECKS.ver)}`, st)
+      + (sb.all ? line('📚', `Книги ${esc(BOOK_CHECKS.ver)}`, sb) : '')
       + `🎭 Демо (придуманный дневник, твои данные не трогаются): ${on ? '🟢 <b>включено</b>' : '⚪️ выключено'}`;
     const head = (t) => [btn(`— ${t} —`, 'tst:noop')];
-    const rows = [[btn(`📋 Что проверить${left ? ` (${left})` : ''}`, 'tst:list'), btn('💬 Общий комментарий', 'tst:gc')]];
+    const rows = [[btn(`📋 Что проверить${st.left ? ` (${st.left})` : ''}`, 'tst:list'), ...(sb.all ? [btn(`📚 Книги${sb.left ? ` (${sb.left})` : ''}`, 'tst:list:books')] : [])],
+      [btn('💬 Общий комментарий', 'tst:gc')]];
     rows.push(head('функции · демо'));
     rows.push([on ? btn('⏹ Выйти из демо', 'tst:off') : btn('▶️ Войти в демо', 'tst:on'), btn('♻️ Сбросить демо', 'tst:reset')]);
     rows.push([btn('📝 Новая оценка', 'tst:mark'), btn('📅 Расписание', 'tst:sched'), btn('🔔 Сводка', 'tst:digest')]);
@@ -62,46 +77,51 @@ export const testMethods = {
     return which.map((m, i) => ({ text: name[m], web_app: { url: urls[i] } }));
   },
 
-  async checksScreen() {
-    const res = await this.checkRes();
-    const text = `📋 <b>Что проверить</b> (версия ${esc(CHECKS.ver)})\n\n`
-      + CHECKS.items.map(([id, t], i) => `${ST[res[id]?.s] || '⬜'} <b>${i + 1}.</b> ${esc(t)}${res[id]?.c ? `\n      💬 <i>${esc(res[id].c)}</i>` : ''}`).join('\n\n')
+  async checksScreen(list = 'main') {
+    const L = LISTS[list], { ver, items } = L.def();
+    const res = await this.checkRes(list);
+    const text = `${L.icon} <b>${L.name}</b> (версия ${esc(ver)})\n\n`
+      + items.map(([id, t], i) => `${ST[res[id]?.s] || '⬜'} <b>${i + 1}.</b> ${esc(t)}${res[id]?.c ? `\n      💬 <i>${esc(res[id].c)}</i>` : ''}`).join('\n\n')
       + '\n\nНажми номер → «Работает» или «Не работает» с комментарием. Всё записывается на GitHub — я оттуда вижу и исправляю.';
-    const nums = CHECKS.items.map(([id], i) => btn(`${ST[res[id]?.s] || '⬜'} ${i + 1}`, `tst:i:${id}`));
+    const nums = items.map(([id], i) => btn(`${ST[res[id]?.s] || '⬜'} ${i + 1}`, `tst:i:${id}`));
     const rows = [];
     for (let i = 0; i < nums.length; i += 4) rows.push(nums.slice(i, i + 4));
+    if (list === 'books') rows.push([btn('💬 Общий комментарий о книгах', 'tst:gc:books')]);
     rows.push([btn('◀ Проверка', 'tst:menu')]);
     return { text, markup: kb(rows) };
   },
 
-  async itemScreen(id, res, waiting = false) {
-    const i = CHECKS.items.findIndex(([x]) => x === id);
-    if (i < 0) return this.checksScreen(); // пункт из прошлой версии
-    const [, t, run] = CHECKS.items[i];
+  async itemScreen(id, waiting = false) {
+    const list = listOf(id), L = LISTS[list], { items } = L.def();
+    const res = await this.checkRes(list);
+    const i = items.findIndex(([x]) => x === id);
+    if (i < 0) return this.checksScreen(list); // пункт из прошлой версии
+    const [, t, run] = items[i];
     const r = res[id];
-    const text = `📋 <b>Пункт ${i + 1} из ${CHECKS.items.length}</b>\n\n${esc(t)}\n\n`
+    const text = `${L.icon} <b>${list === 'books' ? 'Книги · п' : 'П'}ункт ${i + 1} из ${items.length}</b>\n\n${esc(t)}\n\n`
       + `Итог: ${r ? `${ST[r.s]} ${r.s === 'ok' ? 'работает' : 'не работает'}` : '⬜ не проверено'}${r?.c ? `\n💬 <i>${esc(r.c)}</i>` : ''}`
       + (waiting ? '\n\n✍️ <b>Напиши, что не так</b> — сообщение сразу уберу из чата и запишу на GitHub.' : '');
     const rows = [];
     if (run?.web) { const w = await this.webRow(run.web); if (w) rows.push(w); } else if (run) rows.push([btn('▶️ Проверить', `tst:run:${id}`)]);
     rows.push([btn('✅ Работает', `tst:ok:${id}`), btn('❌ Не работает', `tst:bad:${id}`)]);
     rows.push(waiting ? [btn('Отмена', `tst:i:${id}`)] : [btn('💬 Комментарий', `tst:cm:${id}`)]);
-    const next = CHECKS.items[i + 1]?.[0];
-    rows.push([btn('◀ Список', 'tst:list'), ...(next ? [btn('Следующий ▶', `tst:i:${next}`)] : [])]);
+    const next = items[i + 1]?.[0];
+    rows.push([btn('◀ Список', listCb(list)), ...(next ? [btn('Следующий ▶', `tst:i:${next}`)] : [])]);
     return { text, markup: kb(rows) };
   },
 
   // Записать отметки в checks/<версия>.md (ветка checks — не мешает коду и не запускает деплой)
-  async syncChecks() {
+  async syncChecks(list = 'main') {
     const repo = this.env.GH_REPO, token = this.env.GH_TOKEN;
     if (!repo || !token) return { ok: false, error: 'нет GH_TOKEN' };
     const api = this.env.GH_API || 'https://api.github.com';
     const h = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'emaktab-bot', 'Content-Type': 'application/json' };
-    const res = await this.checkRes();
+    const L = LISTS[list], { ver, items } = L.def();
+    const res = await this.checkRes(list);
     const when = (t) => new Date(t + 5 * 3600e3).toISOString().slice(0, 16).replace('T', ' ');
-    const md = `# Проверка версии ${CHECKS.ver}\n\nВерсия бота: ${this.env.GIT_SHA?.slice(0, 7) || '—'}. Обновлено: ${when(Date.now())} (Ташкент).\n\n`
+    const md = `# ${L.title} ${ver}\n\nВерсия бота: ${this.env.GIT_SHA?.slice(0, 7) || '—'}. Обновлено: ${when(Date.now())} (Ташкент).\n\n`
       + '| # | Пункт | Итог | Комментарий | Когда |\n|---|---|---|---|---|\n'
-      + CHECKS.items.map(([id, t], i) => { const r = res[id]; return `| ${i + 1} | ${t.replace(/\|/g, '/')} | ${r?.s ? (r.s === 'ok' ? '✅ работает' : '❌ не работает') : '⬜'} | ${(r?.c || '').replace(/\|/g, '/').replace(/\n/g, ' ')} | ${r ? when(r.at) : ''} |`; }).join('\n')
+      + items.map(([id, t], i) => { const r = res[id]; return `| ${i + 1} | ${t.replace(/\|/g, '/')} | ${r?.s ? (r.s === 'ok' ? '✅ работает' : '❌ не работает') : '⬜'} | ${(r?.c || '').replace(/\|/g, '/').replace(/\n/g, ' ')} | ${r ? when(r.at) : ''} |`; }).join('\n')
       + `\n\n## Общие комментарии\n\n${(res._general || []).map((g) => `- ${when(g.at)} — ${g.c.replace(/\n/g, ' ')}`).join('\n') || '—'}\n`;
     try {
       // ветка checks: если её нет — создать от main
@@ -111,11 +131,11 @@ export const testMethods = {
         ref = await this.http(`${api}/repos/${repo}/git/refs`, { method: 'POST', headers: h, body: JSON.stringify({ ref: 'refs/heads/checks', sha: main.object.sha }) });
         if (!ref.ok) return { ok: false, error: `ветка: ${ref.status}` };
       }
-      const path = `checks/${CHECKS.ver}.md`;
+      const path = L.file(ver);
       const cur = await this.http(`${api}/repos/${repo}/contents/${encodeURI(path)}?ref=checks`, { headers: h });
       const sha = cur.ok ? (await cur.json()).sha : undefined;
       const put = await this.http(`${api}/repos/${repo}/contents/${encodeURI(path)}`, {
-        method: 'PUT', headers: h, body: JSON.stringify({ message: `Проверка ${CHECKS.ver}`, content: b64(md), branch: 'checks', ...(sha ? { sha } : {}) }),
+        method: 'PUT', headers: h, body: JSON.stringify({ message: `${L.title} ${ver}`, content: b64(md), branch: 'checks', ...(sha ? { sha } : {}) }),
       });
       return put.ok ? { ok: true } : { ok: false, error: `GitHub ${put.status}` };
     } catch (e) {
@@ -124,20 +144,29 @@ export const testMethods = {
   },
 
   async setCheck(id, patch) {
-    const res = await this.checkRes();
+    const list = listOf(id), L = LISTS[list];
+    const res = await this.checkRes(list);
     res[id] = { ...(res[id] || {}), ...patch, at: Date.now() };
-    await this.s.put(`checkres:${CHECKS.ver}`, res);
-    const g = await this.syncChecks();
+    await this.s.put(L.store(L.def().ver), res);
+    const g = await this.syncChecks(list);
     if (!g.ok) await this.logErr('проверка → GitHub', new Error(g.error));
     return g;
   },
 
   // После обновления (деплой вызывает /setup) — один раз прислать список
   async announceChecks() {
-    if ((await this.s.get('checksAnnounced')) === CHECKS.ver) return;
-    await this.s.put('checksAnnounced', CHECKS.ver);
-    await this.tg.send(this.owner, `🧪 <b>Бот обновился.</b> Что проверить: ${CHECKS.items.length} пунктов — можно в демо-режиме, без твоих данных.`,
-      { reply_markup: kb([[btn('📋 Что проверить', 'tst:list'), btn('🧪 Демо', 'tst:menu')]]) }).catch(() => {});
+    const fresh = [];
+    for (const [list, L] of Object.entries(LISTS)) {
+      const { ver, items } = L.def();
+      if (!items.length || (await this.s.get(L.seen)) === ver) continue;
+      await this.s.put(L.seen, ver);
+      fresh.push(list);
+    }
+    if (!fresh.length) return;
+    const parts = fresh.map((l) => (l === 'books' ? `📚 книги — ${BOOK_CHECKS.items.length}` : `📋 основное — ${CHECKS.items.length}`));
+    const btns = fresh.map((l) => btn(`${LISTS[l].icon} ${LISTS[l].name}`, listCb(l)));
+    await this.tg.send(this.owner, `🧪 <b>Бот обновился.</b> Что проверить: ${parts.join(', ')} — можно в демо-режиме, без твоих данных.`,
+      { reply_markup: kb([[...btns, btn('🧪 Демо', 'tst:menu')]]) }).catch(() => {});
   },
 
   // Убрать то, что наоткрывала проверка (меню /test остаётся)
@@ -156,7 +185,7 @@ export const testMethods = {
 
   // «▶️ Проверить» в пункте
   async runCheck(id) {
-    const run = CHECKS.items.find(([x]) => x === id)?.[2];
+    const run = LISTS[listOf(id)].def().items.find(([x]) => x === id)?.[2];
     if (!run) return;
     if (run.op) { await this.ensureDemo(); return this.sandboxHook(run.op); }
     if (run.demo) {
@@ -169,6 +198,7 @@ export const testMethods = {
     try {
       if (run.main === 'books') { const sc = await this.booksMenu(); await this.tg.send(this.owner, sc.text, { reply_markup: sc.markup }); }
       else if (run.main === 'profile') await this.tg.sendRich(this.owner, await this.profileScreen(), { reply_markup: this.profileMarkup() });
+      else if (run.say) { this.msgId = 0; await this.onText(run.say); } // как будто ты написал это своему боту
       else if (run.main === 'pult') await this.onAdmin({ message: { message_id: 0, chat: { id: Number(this.owner) }, text: '/pult' } }, this.owner);
     } finally {
       const ids = this.tg.rec.ids;
@@ -225,38 +255,41 @@ export const testMethods = {
         toast = 'Демо сброшено';
       } else if (act === 'list') {
         await this.clearTestJunk();
-        await show(await this.checksScreen());
+        await show(await this.checksScreen(arg === 'books' ? 'books' : 'main'));
       } else if (act === 'i') {
         await this.clearTestJunk();
-        await show(await this.itemScreen(arg, await this.checkRes()));
+        await show(await this.itemScreen(arg));
       } else if (act === 'run') {
         await this.runCheck(arg);
       } else if (act === 'ok' || act === 'bad') {
         await this.clearTestJunk();
         const g = await this.setCheck(arg, { s: act });
         if (act === 'bad') await this.s.put('tstwait', { id: arg });
-        await show(await this.itemScreen(arg, await this.checkRes(), act === 'bad'));
+        await show(await this.itemScreen(arg, act === 'bad'));
         toast = g.ok ? (act === 'bad' ? 'Записал. Напиши, что не так' : 'Записал на GitHub') : `Сохранил, но на GitHub не записал: ${g.error}`;
       } else if (act === 'cm') {
         await this.s.put('tstwait', { id: arg });
-        await show(await this.itemScreen(arg, await this.checkRes(), true));
+        await show(await this.itemScreen(arg, true));
       } else if (act === 'gc') {
-        await this.s.put('tstwait', { id: '_general' });
-        await show({ text: `${(await this.testScreen()).text}\n\n✍️ <b>Напиши общий комментарий</b> — о чём угодно в этой версии. Сообщение сразу уберу и запишу на GitHub.`,
-          markup: kb([[btn('Отмена', 'tst:menu')]]) });
+        const list = arg === 'books' ? 'books' : 'main';
+        await this.s.put('tstwait', { id: '_general', list });
+        const base = list === 'books' ? await this.checksScreen('books') : await this.testScreen();
+        await show({ text: `${base.text}\n\n✍️ <b>Напиши общий комментарий</b> — ${list === 'books' ? 'о книгах' : 'о чём угодно в этой версии'}. Сообщение сразу уберу и запишу на GitHub.`,
+          markup: kb([[btn('Отмена', list === 'books' ? 'tst:list:books' : 'tst:menu')]]) });
       } else if (act === 'comment') {
         await this.s.delete('tstwait');
         let g;
         if (wait.id === '_general') {
-          const res = await this.checkRes();
+          const list = wait.list === 'books' ? 'books' : 'main', L = LISTS[list];
+          const res = await this.checkRes(list);
           res._general = [...(res._general || []), { c: txt.slice(0, 1000), at: Date.now() }].slice(-50);
-          await this.s.put(`checkres:${CHECKS.ver}`, res);
-          g = await this.syncChecks();
-          const sc = await this.testScreen();
+          await this.s.put(L.store(L.def().ver), res);
+          g = await this.syncChecks(list);
+          const sc = list === 'books' ? await this.checksScreen('books') : await this.testScreen();
           await show({ ...sc, text: `${sc.text}\n\n${g.ok ? '✅ Общий комментарий записал на GitHub.' : `⚠️ Сохранил, но на GitHub не записал: ${esc(g.error)}`}` });
         } else {
-          g = await this.setCheck(wait.id, { c: txt.slice(0, 500), ...((await this.checkRes())[wait.id]?.s ? {} : { s: 'bad' }) });
-          const sc = await this.itemScreen(wait.id, await this.checkRes());
+          g = await this.setCheck(wait.id, { c: txt.slice(0, 500), ...((await this.checkRes(listOf(wait.id)))[wait.id]?.s ? {} : { s: 'bad' }) });
+          const sc = await this.itemScreen(wait.id);
           await show({ ...sc, text: `${sc.text}\n\n${g.ok ? '✅ Записал на GitHub.' : `⚠️ На GitHub не записал: ${esc(g.error)}`}` });
         }
       } else {

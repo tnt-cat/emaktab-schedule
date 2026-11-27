@@ -1,7 +1,7 @@
 // Книги: загрузка PDF через бота (обработка на GitHub), страницы и параграфы по запросу,
 // страницы к домашке/проекту по кнопке «▶️ Начать».
-import { esc, subjName, subjIc } from './render.js';
-import { todayISO, addDays } from './time.js';
+import { esc, subjName, subjIc } from '../src/render.js';
+import { todayISO, addDays } from '../src/time.js';
 
 const kb = (rows) => ({ inline_keyboard: rows });
 const decorateFree = (m) => m;

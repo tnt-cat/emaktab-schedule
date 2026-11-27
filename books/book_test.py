@@ -1,7 +1,7 @@
-# Проверка разбора структуры книги (tools/book.py) на придуманных страницах: python3 test/book_test.py
+# Проверка разбора структуры книги (books/book.py) на придуманных страницах: python3 books/book_test.py
 import os, sys
 os.environ.update(BOT_TOKEN="x", OWNER_ID="1", GITHUB_REPOSITORY="a/b", BOOK_ID="1", BOOK_CALLBACK="http://x")
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import book
 L = lambda y, t: (0.1, y, 0.8, y + 0.02, t)
 body = [L(0.3, "Какой-то длинный текст параграфа номер один"), L(0.5, "Ещё строка текста параграфа для объёма")]

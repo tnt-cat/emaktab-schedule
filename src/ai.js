@@ -1,7 +1,7 @@
 // ИИ на бесплатном Cloudflare Workers AI: «кратко п24 рус», «вопрос: …», слова из параграфа.
 // Лимит общий на всех пользователей бота и сбрасывается в 00:00 UTC (как и бесплатные «нейроны» Cloudflare).
 import { esc } from './render.js';
-import { parseBookText, qCode, qDecode } from './books.js';
+import { parseBookText, qCode, qDecode } from '../books/books.js';
 
 const kb = (rows) => ({ inline_keyboard: rows });
 const btn = (text, data) => ({ text, callback_data: data });
