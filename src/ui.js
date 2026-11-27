@@ -22,7 +22,7 @@ export const uiMethods = {
       ],
       resize_keyboard: true,
       is_persistent: true,
-      input_field_placeholder: this.lite ? 'Спроси: когда русский, слова' : 'Спроси: когда химия, найди клетка, стр 51 рус',
+      input_field_placeholder: this.lite ? 'Спроси: когда русский' : 'Спроси: когда химия, найди клетка, стр 51 рус',
     };
   },
 
@@ -45,9 +45,9 @@ export const uiMethods = {
     return true;
   },
 
-  // «Учёба»: книги, слова, ИИ, контрольные — одним коротким меню
+  // «Учёба»: книги, ИИ, контрольные — одним коротким меню (тренажёр слов убран — будет мини-приложением)
   async studyScreen() {
-    const rows = [[btn('🔤 Слова', 'wd:'), btn('📝 СОР / СОЧ', 'sr:')]];
+    const rows = [[btn('📝 СОР / СОЧ', 'sr:')]];
     if (!this.lite) rows.push([btn('📚 Книги', 'sm:bk'), ...(this.env.AI ? [btn('🤖 ИИ', 'ai:')] : [])]);
     else if (this.env.AI) rows.push([btn('🤖 ИИ', 'ai:')]);
     return { text: '📚 <b>Учёба</b>', markup: kb(rows) };
@@ -70,7 +70,7 @@ export const uiMethods = {
     if (kind === 'wq') { // удалить свои данные — сначала спросить
       if (!this.wipeHook) return false;
       const markup = { inline_keyboard: [[{ text: '🗑 Да, удалить', callback_data: 'wy' }, { text: 'Отмена', callback_data: 'lv:today' }]] };
-      const html = '<p><b>🗑 Удалить мои данные?</b></p><p>Сотрутся домашка, допы, проекты, напоминания, слова, вход в eMaktab и настройки. '
+      const html = '<p><b>🗑 Удалить мои данные?</b></p><p>Сотрутся домашка, допы, проекты, напоминания, вход в eMaktab и настройки. '
         + 'Доступ к боту останется — можно начать заново через /start. Вернуть данные будет нельзя.</p>';
       if (msgId) { const r = await this.tg.editRich(this.owner, msgId, html, { reply_markup: markup }); if (r?.ok !== false) return true; }
       await this.tg.sendRich(this.owner, html, { reply_markup: markup });

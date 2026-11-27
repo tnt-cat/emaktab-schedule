@@ -1,9 +1,9 @@
-// ИИ на бесплатном Cloudflare Workers AI: «кратко п24 рус», «вопрос: …», слова из параграфа.
-// Разовый вопрос; ответ на сообщение ИИ (свайп «ответить») — ещё один разовый вопрос с этим ответом в памяти;
-// «💬 Чат с ИИ» — помнит последние 3 вопроса и ответа, пока не нажмёшь «⏹ Закончить чат» или нижнюю кнопку.
+// ИИ на Cloudflare Workers AI. Отвечает ТОЛЬКО когда его позвали (владелец: «сделай включение ИИ, а не просто ответ
+// на любой вопрос»): «💬 Чат с ИИ» (кнопка), «вопрос: …» / «ии …», «кратко п24 рус», ответ свайпом на сообщение ИИ.
+// Чат помнит последние 6 вопросов и ответов. Если в вопросе есть тема учебника («11 тему по огп») — ИИ получает её текст.
 // Лимит общий на всех пользователей бота и сбрасывается в 00:00 UTC (как и бесплатные «нейроны» Cloudflare).
 import { esc } from './render.js';
-import { parseBookText, qCode, qDecode } from '../books/books.js';
+import { parseBookText, qCode, qDecode, prettyName } from '../books/books.js';
 
 const kb = (rows) => ({ inline_keyboard: rows });
 const btn = (text, data) => ({ text, callback_data: data });
@@ -14,14 +14,17 @@ export const AI_MODELS = {
   fast: { id: '@cf/qwen/qwen3.8-27b', name: 'Быстрая', limit: 40, extra: { chat_template_kwargs: { enable_thinking: false } } },
   smart: { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', name: 'Умная', limit: 20 },
 };
-const TASK = /^(?:ответь|ответить|ответы|реши|решить|решение|объясни|объяснить|выполни|сделай|напиши|составь|переведи|перевод|помоги|придумай|посчитай|вычисли|докажи|сравни|опиши|расскажи|что такое|что значит|кто так(?:ой|ая|ие)|почему|зачем|сколько|чем отличается|в чём|в чем)(?![а-яё])/i;
 const utcDay = () => new Date().toISOString().slice(0, 10);
-const CHAT_KEEP = 6; // чат помнит последние 3 вопроса и 3 ответа
+const CHAT_KEEP = 12; // чат помнит последние 6 вопросов и 6 ответов (ответы в памяти — укороченные, чтобы беречь лимит)
+const KEEP_ANSWER = 600;
+// слова запроса, которые не название предмета («расскажи 11 тему по огп коротко» → только «огп»)
+const STOP = new Set(['расскажи', 'расскажите', 'коротко', 'кратко', 'подробно', 'объясни', 'ответь', 'ответить', 'вопросы', 'вопрос', 'реши', 'решить', 'тему', 'тема', 'темы', 'про', 'что', 'это', 'как', 'для', 'мне', 'нам', 'из', 'по', 'на', 'в', 'и', 'о', 'об']);
 const CHAT_IDLE = 30 * 60 * 1000; // через 30 минут тишины чат сам заканчивается
 const END_CHAT = () => kb([[btn('⏹ Закончить чат', 'ai:end')]]);
 const SYSTEM = 'Ты — помощник школьника из Узбекистана. Отвечай по-русски, просто и по делу, без воды. '
   + 'Не выдумывай факты: если чего-то не знаешь или этого нет в тексте — так и скажи. '
-  + 'Ботом пользуются школьники, в том числе младшие: никакого контента 18+ и помощи в нарушении правил — вежливо откажи.';
+  + 'Ботом пользуются школьники, в том числе младшие: никакого контента 18+ и помощи в нарушении правил — вежливо откажи. '
+  + 'Отвечай коротко (до 150 слов), если не просят подробно: лимит запросов маленький.';
 
 // Ответ модели → HTML для Telegram: **жирный**, списки, заголовки
 export function aiHtml(text) {
@@ -54,9 +57,50 @@ export const aiMethods = {
 
   async aiModel() { return (await this.settings()).aiModel === 'smart' ? 'smart' : 'fast'; },
 
+  // Учебники ученика: чтобы ИИ знал, что «ОГП» — это «Основы государства и права», а не ОГЭ
+  async aiSystem() {
+    if (this.lite || !this.books) return SYSTEM;
+    const books = (await this.books().catch(() => [])).filter((b) => b.kind !== 'collection' && b.target?.name);
+    if (!books.length) return SYSTEM;
+    return `${SYSTEM} Учебники ученика (сокращение предмета — книга): ${books.map((b) => `${b.target.name} — «${prettyName(b.name)}»`).join('; ')}.`;
+  },
+
+  // «расскажи 11 тему по огп» → текст этой темы из учебника (если по словам понятно, какая книга)
+  async aiBookContext(text) {
+    if (this.lite || !this.books) return null;
+    const t = String(text)
+      .replace(/(\d+)\s*-?(?:ю|ую|ая|я|й)?\s+тем[аеуыо]?(?![а-яё])/gi, 'п$1')
+      .replace(/(?<![а-яё])тем[аеуыо]?\s*№?\s*(\d+)/gi, 'п$1')
+      .replace(/(?<![а-яё])параграф[а-яё]*\s*№?\s*(\d+)/gi, 'п$1');
+    const P = parseBookText(t);
+    const q = P?.qs?.find((x) => x.para || x.from || x.chapter);
+    if (!q) return null;
+    const words = P.words.map((x) => x.w).filter((w) => w.length >= 2 && !STOP.has(w));
+    if (!words.length) return null;
+    const books = (await this.books()).filter((b) => b.kind !== 'collection');
+    const m = this.matchTargets(await this.bookTargets(), words);
+    const list = m.hits.flatMap((h) => books.filter((b) => b.target?.type === h.type && String(b.target.id) === String(h.id)));
+    if (list.length !== 1) return null;
+    const bt = await this.bookText(list[0], q, 6000).catch(() => ({ error: true }));
+    if (bt.error) return null;
+    return { name: list[0].target?.name || list[0].name, title: bt.title, text: bt.text };
+  },
+
+  // Вопрос + (если есть) текст темы учебника → сообщение для ИИ
+  async aiPrompt(q) {
+    const ctx = await this.aiBookContext(q);
+    if (!ctx) return { content: q, head: '' };
+    return {
+      content: `${q}\n\nНиже — текст учебника «${ctx.name}» (${ctx.title}). Отвечай по нему. Если просят ответить на вопросы — `
+        + `найди блок «Вопросы и задания» (обычно в конце темы) и ответь на каждый коротко.\n\nТЕКСТ:\n${ctx.text}`,
+      head: `📚 <i>по учебнику: ${esc(ctx.name)} · ${esc(ctx.title)}</i>\n\n`,
+    };
+  },
+
   // → { text, model, left } | { limit: true, model }
-  async aiAsk(user, { max = 700, model, system = SYSTEM, history = [] } = {}) {
+  async aiAsk(user, { max = 700, model, system, history = [] } = {}) {
     if (!this.env.AI) throw new Error('ИИ не подключён');
+    system ||= await this.aiSystem();
     const m = model || (await this.aiModel());
     const q = await this.aiQuota('take', m);
     if (!q.ok) return { limit: true, model: m, left: q };
@@ -109,17 +153,19 @@ export const aiMethods = {
     if (!prev) return false;
     this.keepMsg = true;
     await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
-    const r = await this.aiAsk(text.slice(0, 1500), { max: 700, history: [{ role: 'user', content: prev.q }, { role: 'assistant', content: prev.a }] }).catch((e) => ({ error: e }));
+    const p = await this.aiPrompt(text.slice(0, 1500));
+    const r = await this.aiAsk(p.content, { max: 700, history: [{ role: 'user', content: prev.q }, { role: 'assistant', content: prev.a }] }).catch((e) => ({ error: e }));
     if (r.error) return void await this.reply(this.aiErr(r.error)) || true;
     if (r.limit) return void await this.reply(await this.aiLimitText(r)) || true;
-    await this.aiSend(aiHtml(r.text) + this.aiFoot(r), r, text);
+    await this.aiSend(p.head + aiHtml(r.text) + this.aiFoot(r), r, text);
     return true;
   },
 
   // ---------------- чат с ИИ ----------------
   async aiChatStart() {
     await this.s.put('state', { step: 'ai_chat', hist: [], at: Date.now() });
-    const res = await this.reply('💬 <b>Чат с ИИ</b>\n\nПиши вопросы подряд — я помню последние 3 вопроса и ответа. '
+    const res = await this.reply('💬 <b>Чат с ИИ</b>\n\nПиши вопросы подряд — я помню последние 6 вопросов и ответов. '
+      + 'Можно про учебник: <code>расскажи 11 тему по огп</code>. '
       + 'Закончить — «⏹ Закончить чат» или любая кнопка внизу.', END_CHAT());
     const id = res?.result?.message_id;
     if (id && this.tg.rec) this.tg.rec.ids = this.tg.rec.ids.filter((x) => x !== id);
@@ -136,12 +182,14 @@ export const aiMethods = {
     this.keepMsg = true;
     await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
     const q = text.slice(0, 1500);
-    const r = await this.aiAsk(q, { max: 700, history: state.hist || [] }).catch((e) => ({ error: e }));
+    const p = await this.aiPrompt(q);
+    const r = await this.aiAsk(p.content, { max: 700, history: state.hist || [] }).catch((e) => ({ error: e }));
     if (r.error) { await this.reply(this.aiErr(r.error)); return true; }
     if (r.limit) { await this.reply(await this.aiLimitText(r)); return true; }
     if (state.lastId) await this.tg.call('editMessageReplyMarkup', { chat_id: this.owner, message_id: state.lastId, reply_markup: { inline_keyboard: [] } }).catch(() => {});
-    const id = await this.aiSend(aiHtml(r.text) + this.aiFoot(r), r, q, END_CHAT());
-    const hist = [...(state.hist || []), { role: 'user', content: q }, { role: 'assistant', content: String(r.text).slice(0, 2500) }].slice(-CHAT_KEEP);
+    const id = await this.aiSend(p.head + aiHtml(r.text) + this.aiFoot(r), r, q, END_CHAT());
+    // в памяти — сам вопрос (без текста учебника) и укороченный ответ: так влезает больше и тратится меньше
+    const hist = [...(state.hist || []), { role: 'user', content: q }, { role: 'assistant', content: String(r.text).slice(0, KEEP_ANSWER) }].slice(-CHAT_KEEP);
     await this.s.put('state', { step: 'ai_chat', hist, at: Date.now(), lastId: id || state.lastId });
     return true;
   },
@@ -152,25 +200,15 @@ export const aiMethods = {
       + `${r.left?.[other] ? ` У «${AI_MODELS[other].name}» осталось ${r.left[other]} — переключи в 🤖 ИИ.` : ' Новые будут после 05:00.'}`;
   },
 
-  // «вопрос: …», «кратко п24 рус», «ответь на вопросы п24 рус», «реши №5 стр 51 алг», «объясни дроби», «почему …?»
+  // ИИ — только когда позвали: «вопрос: …» / «ии …» (разовый), «кратко п24 рус» (пересказ темы).
+  // Обычный текст ИИ не трогает — он не мешает поиску, книгам и датам и не тратит лимит.
   parseAi(text) {
     const t = String(text || '').trim();
     let m = t.match(/^(?:вопрос|спроси|ии|ai)\s*[:,—-]?\s+([\s\S]{3,})$/i);
     if (m) return { kind: 'ask', q: m[1].slice(0, 1500) };
     m = t.match(/^(?:кратко|перескажи|пересказ|конспект|summary)\s*[:,—-]?\s+(.+)$/i);
     if (m && parseBookText(m[1])) return { kind: 'sum', ref: m[1] };
-    if (TASK.test(t)) {
-      // задание по учебнику: в тексте есть страница/параграф/номер
-      if (!this.lite && parseBookText(t)?.qs.some((q) => q.para || q.from || q.chapter)) return { kind: 'book', ref: t, q: t.slice(0, 600) };
-      return { kind: 'ask', q: t.slice(0, 1500) };
-    }
     return null;
-  },
-
-  // Не команда и не запрос к книге — похоже на вопрос или задание → ИИ
-  looksLikeQuestion(text) {
-    const t = String(text || '').trim();
-    return t.length >= 8 && t.length <= 1500 && (/\?\s*$/.test(t) || t.split(/\s+/).length >= 3);
   },
 
   async onAiText(text) {
@@ -179,33 +217,19 @@ export const aiMethods = {
     if (!this.env.AI) return void await this.reply('🤖 ИИ пока не подключён.') || true;
     await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
     if (p.kind === 'ask') {
-      const r = await this.aiAsk(p.q, { max: 600 }).catch((e) => ({ error: e }));
+      const pr = await this.aiPrompt(p.q);
+      const r = await this.aiAsk(pr.content, { max: 600 }).catch((e) => ({ error: e }));
       if (r.error) return void await this.reply(this.aiErr(r.error)) || true;
       if (r.limit) return void await this.reply(await this.aiLimitText(r)) || true;
-      await this.aiSend(aiHtml(r.text) + this.aiFoot(r), r, p.q);
+      await this.aiSend(pr.head + aiHtml(r.text) + this.aiFoot(r), r, p.q);
       return true;
     }
     if (this.lite) return void await this.reply('📚 Пересказ работает по книгам, а книги есть только у владельца бота.') || true;
-    if (p.kind === 'book') {
-      await this.s.put('aitask', { q: p.q, at: Date.now() });
-      const got = await this.aiBookRef(p.ref, 'aib');
-      if (!got) return false;
-      if (!got.asked) await this.aiBookTask(got.book, got.q, p.q);
-      return true;
-    }
     const got = await this.aiBookRef(p.ref, 'ais');
     if (!got) return false;
     if (got.asked) return true;
     await this.aiSummary(got.book, got.q);
     return true;
-  },
-
-  async aiAnswer(q) {
-    await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
-    const r = await this.aiAsk(q, { max: 700 }).catch((e) => ({ error: e }));
-    if (r.error) return void await this.reply(this.aiErr(r.error));
-    if (r.limit) return void await this.reply(await this.aiLimitText(r));
-    await this.aiSend(aiHtml(r.text) + this.aiFoot(r), r, q);
   },
 
   // Задание по теме учебника: «ответь на вопросы п24 рус», «реши №3 стр 51 алг»
@@ -273,10 +297,11 @@ export const aiMethods = {
     const mark = (x) => `${m === x ? '✅ ' : ''}${AI_MODELS[x].name} · ${q[x]}`;
     const text = `🤖 <b>ИИ</b>\n\n<b>Быстрая</b> — отвечает быстро, ${AI_MODELS.fast.limit} запросов в день.\n<b>Умная</b> — точнее и лучше пишет по-русски, ${AI_MODELS.smart.limit} в день.\n`
       + `Сегодня осталось: быстрая ${q.fast}, умная ${q.smart} (лимит общий на всех, новые — в 05:00).\n\n`
-      + 'Как пользоваться:\n• просто напиши вопрос или задание — разовый ответ\n'
+      + 'ИИ отвечает, только когда ты его позвал:\n• «💬 Чат с ИИ» — разговор, помнит последние 6 вопросов и ответов\n'
+      + '• <code>вопрос: почему небо голубое</code> — один ответ\n'
       + '• ответь (свайп) на сообщение ИИ — ещё вопрос по тому же ответу\n'
-      + '• «💬 Чат с ИИ» — помнит последние 3 вопроса и ответа\n'
-      + `${this.lite ? '' : '• <code>кратко п24 рус</code> — пересказ темы из книги\n'}• <code>слова п5 англ</code> — слова из темы в тренажёр`;
+      + `${this.lite ? '' : '• про учебник: <code>расскажи 11 тему по огп</code> — ИИ читает эту тему\n'}`
+      + `${this.lite ? '' : '• <code>кратко п24 рус</code> — пересказ темы из книги'}`;
     return { text, markup: kb([[btn(mark('fast'), 'ai:m:fast'), btn(mark('smart'), 'ai:m:smart')], [btn('💬 Чат с ИИ', 'ai:chat')], [btn('◀ Учёба', 'lv:study')]]) };
   },
 

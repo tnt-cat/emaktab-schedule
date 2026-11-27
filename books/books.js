@@ -182,7 +182,7 @@ export function qDecode(code) {
 }
 
 // «всемирная_история_10_класс.pdf» → «Всемирная история 10 класс»
-const prettyName = (n) => { const t = String(n || '').replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : 'Книга'; };
+export const prettyName = (n) => { const t = String(n || '').replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : 'Книга'; };
 const bookIc = (b) => (b.kind === 'collection' ? '📸' : (b.target?.type === 's' && subjIc(b.target.name)) || '📚');
 const bookTitle = (b) => esc(b.target?.name || prettyName(b.name));
 const plural = (n, one, few, many) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many; };

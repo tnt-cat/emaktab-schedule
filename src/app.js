@@ -101,7 +101,7 @@ export const APP_HTML = `<!DOCTYPE html>
 <body class="t-dark">
 <div id="pinScr" class="screen pin hide">
   <div class="top" style="align-self:stretch"><button class="tt" type="button" aria-label="Сменить тему">TOGGLE</button></div>
-  <div class="badge"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="var(--icon)" stroke-width="2" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><rect x="9" y="10" width="6" height="5" rx="1"/><path d="M10 10V8.5a2 2 0 0 1 4 0V10"/></svg></div>
+  <div class="badge"><svg width="48" height="48" viewBox="0 0 48 48" aria-hidden="true"><path d="M15 22v-6a9 9 0 0 1 18 0v6" fill="none" stroke="var(--icon)" stroke-width="4" stroke-linecap="round"/><rect x="8" y="20" width="32" height="24" rx="7" fill="var(--accent)"/><g fill="#fff"><circle cx="17" cy="28" r="2.2"/><circle cx="24" cy="28" r="2.2"/><circle cx="31" cy="28" r="2.2"/><circle cx="17" cy="36" r="2.2"/><circle cx="24" cy="36" r="2.2"/><circle cx="31" cy="36" r="2.2"/></g></svg></div>
   <h1 id="pinTitle">Пульт</h1>
   <span class="sub" id="pinSub">Введи PIN</span>
   <div class="dots" id="dots" aria-live="polite"></div>
@@ -112,7 +112,7 @@ export const APP_HTML = `<!DOCTYPE html>
 <form id="loginScr" class="screen hide" autocomplete="on">
   <div class="top"><button class="tt" type="button" aria-label="Сменить тему">TOGGLE</button></div>
   <div class="head">
-    <div class="badge"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="var(--icon)" stroke-width="2" aria-hidden="true"><path d="M3 10l9-5 9 5-9 5z"/><path d="M7 12v5c3 2 7 2 10 0v-5"/></svg></div>
+    <div class="badge"><svg width="40" height="40" viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="9" width="38" height="34" rx="8" fill="var(--accent)"/><path d="M5 17a8 8 0 0 1 8-8h22a8 8 0 0 1 8 8v3H5z" fill="#000" opacity=".2"/><rect x="14" y="4" width="5" height="10" rx="2.5" fill="var(--icon)"/><rect x="29" y="4" width="5" height="10" rx="2.5" fill="var(--icon)"/><rect x="10" y="23" width="28" height="15" rx="4" fill="var(--card)"/><path d="M17 30.5l4.5 4.5 9-9" fill="none" stroke="var(--accent)" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
     <div><b>Вход в eMaktab</b><span class="sub" style="font-size:14px">чтобы бот видел твой дневник</span></div>
   </div>
   <div class="card">

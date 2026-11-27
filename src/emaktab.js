@@ -340,7 +340,7 @@ export function parseMark5(raw) {
 }
 
 export function compactQuarter(json, { five = false } = {}) {
-  json = { ...json, subjects: (json.subjects || []).filter((s) => !isHiddenSubject(s.name)) };
+  json = { ...(json || {}), subjects: (json?.subjects || []).filter((s) => !isHiddenSubject(s.name)) };
   if (five) return compactQuarter5(json);
   const subjects = (json.subjects || []).map((s) => {
     const marks = [];

@@ -149,6 +149,7 @@ export const gradeMethods = {
     const current = await this.currentNumber();
     const n = number === '' || number === undefined ? current : Number(number);
     const q = await this.quarterByNumber(n);
+    if (!q) return { html: `<h2>📝 Оценки · ${n + 1} четверть</h2><p>Этой четверти в дневнике нет.</p>`, markup: kb([this.quarterTabs('gl:', n, current), [btn('◀ Профиль', 'pf')]]) };
     const subj = [...q.subjects].sort((a, b) => subjName(a.name).localeCompare(subjName(b.name), 'ru'));
     const rows = [];
     for (let i = 0; i < subj.length; i += 2) {
@@ -163,7 +164,7 @@ export const gradeMethods = {
     const current = await this.currentNumber();
     const n = Number(number);
     const q = await this.quarterByNumber(n);
-    const s = q.subjects.find((x) => x.id === subjId);
+    const s = q?.subjects.find((x) => x.id === subjId);
     if (!s) return { html: '<p>Предмет не найден</p>', markup: kb([[btn('◀ Предметы', `gl:${n}`)]]) };
     let h = `<h2>${subjIc(s.name) || '📝'} ${esc(subjName(s.name))}${s.half ? ' <i>(полугодие)</i>' : ''}</h2>`;
     if (s.marks.length) {

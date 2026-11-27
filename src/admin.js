@@ -634,7 +634,7 @@ export const adminMethods = {
       }
       case 'wipeq':
         if (!owner) return deny();
-        return show(`🧹 Стереть все данные ${nameOf(users[a])} в боте? Домашка, допы, проекты, слова, вход в eMaktab и настройки удалятся. Доступ останется.`,
+        return show(`🧹 Стереть все данные ${nameOf(users[a])} в боте? Домашка, допы, проекты, вход в eMaktab и настройки удалятся. Доступ останется.`,
           [[btn('Да, стереть', `ap:wipe:${a}`), btn('Отмена', `ap:u:${a}`)]]);
       case 'wipe': {
         if (!owner || !users[a]) return deny();

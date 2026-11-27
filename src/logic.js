@@ -10,7 +10,6 @@ import { searchMethods } from './search.js';
 import { uiMethods, NEW_BTN } from './ui.js';
 import { adminMethods } from './admin.js';
 import { aiMethods } from './ai.js';
-import { wordMethods, parseWordLines } from './words.js';
 import { examMethods } from './exams.js';
 import { testMethods } from './checks.js';
 import { sandboxMethods, SANDBOX_EXIT } from './sandbox.js';
@@ -53,7 +52,6 @@ const HELP = [
   '⚙️ Настройки — домашка с сайта по предметам, проекты, допы, хобби, напоминания, книги.',
   '🔎 <code>когда русский</code> — ближайшие уроки по предмету, допы и хобби.',
   '🔎 <code>найди клетка</code> — поиск слова в книгах.',
-  '🔤 <code>слова: apple — яблоко</code> — тренажёр слов (карточки, тест, на слух).',
   '📝 <code>хим соч 20.12</code> — напомню о СОР/СОЧ (из дневника нахожу сам).',
   '🤖 Спроси или дай задание: <code>почему небо голубое?</code>, <code>ответь на вопросы п24 рус</code>, <code>кратко п24 рус</code>.',
   '',
@@ -319,10 +317,14 @@ export class BotLogic {
   }
 
   async fetchQuarter(ctx, periodId) {
-    const json = await this.withSession(() => this.em.api(
+    const get = () => this.withSession(() => this.em.api(
       `/api/v2/marks/school/${ctx.schoolId}/person/${ctx.personId}`,
       { groupId: ctx.groupId, periodId },
     ));
+    // сайт иногда отвечает пустотой (была ошибка «Cannot read properties of null») — ещё раз, потом понятная ошибка
+    let json = await get();
+    if (!json) json = await get();
+    if (!json) throw new Error('eMaktab не прислал оценки этой четверти — попробуй через минуту');
     return compactQuarter(json, { five: isPrimary(ctx.className) });
   }
 
@@ -953,14 +955,6 @@ export class BotLogic {
       return void await this.reply('Записал текст. Теперь выбери предмет выше 👆');
     }
     if (state && !isMenu && /^(pj|dp|rm)_/.test(state.step) && await this.onTaskText(state, text)) return;
-    if (state?.step === 'wd_type' && !isMenu && await this.onWordsAnswer(text)) return;
-    if (state?.step === 'wd_add' && !isMenu) {
-      const list = parseWordLines(text);
-      if (!list.length) return void await this.reply('Не понял. Пришли так: <code>apple — яблоко</code>, каждое слово с новой строки.');
-      await this.s.delete('state');
-      const n = await this.addWords(list);
-      return void await this.reply(`🔤 Добавил слов: ${n}.`, kb([[btn('▶️ Учить', 'wd:go'), btn('🔤 Слова', 'wd:')]]));
-    }
     if (state?.step === 'sr_add' && !isMenu) return void await this.onExamText(text, { fromState: true });
 
     const today = todayISO();
@@ -1043,12 +1037,10 @@ export class BotLogic {
       return void await this.reply(sc.text, sc.markup || undefined);
     }
     if (await this.onAiText(text)) return;
-    if (await this.onWordsText(text)) return;
     if (await this.onExamText(text)) return;
     if (await this.onBookQuery(text)) return;
     const iso = parseDateQuery(text, today);
     if (iso) return this.showDay(iso);
-    if (this.env.AI && this.looksLikeQuestion(text)) return this.aiAnswer(text); // похоже на вопрос или задание — отвечает ИИ
     await this.reply(`Не понял 🤔\n\n${this.help()}`);
   }
 
@@ -1193,7 +1185,7 @@ export class BotLogic {
       default: {
         const r = (await this.onTaskCallback(kind, a, b, msgId)) || (await this.onGradeCallback(kind, a, b, msgId))
           || (await this.onSearchCallback(kind, a, b)) || (await this.onUiCallback(kind, a, b, msgId))
-          || (await this.onWordsCallback(kind, a, b, msgId)) || (await this.onAiCallback(kind, a, b, msgId)) || (await this.onExamCallback(kind, a, b, msgId))
+          || (await this.onAiCallback(kind, a, b, msgId)) || (await this.onExamCallback(kind, a, b, msgId))
           || (await this.onBookCallback(kind, a, b, c, msgId));
         if (typeof r === 'string') toast = r;
       }
@@ -1381,4 +1373,4 @@ export class BotLogic {
   }
 }
 
-Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, findMethods, adminMethods, searchMethods, uiMethods, aiMethods, wordMethods, examMethods, testMethods, sandboxMethods);
+Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, findMethods, adminMethods, searchMethods, uiMethods, aiMethods, examMethods, testMethods, sandboxMethods);

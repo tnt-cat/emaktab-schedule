@@ -66,7 +66,7 @@ export const taskMethods = {
         this.lite ? [btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se'), ...(this.env.MODE === 'full' ? [btn('🔑 Вход в eMaktab', 'cred')] : [])]
           : [btn('📚 Книги', 'sm:bk'), btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se')],
         [btn(`🗜 Сжатие оценок: ${{ a: 'стопкой', b: 'точками' }[st.pack] || 'выкл'}`, 'spk')],
-        [btn('🔤 Слова', 'wd:'), btn('📝 СОР/СОЧ', 'sr:'), ...(this.env.AI ? [btn('🤖 ИИ', 'ai:')] : [])],
+        [btn('📝 СОР/СОЧ', 'sr:'), ...(this.env.AI ? [btn('🤖 ИИ', 'ai:')] : [])],
         ...(this.wipeHook ? [[btn('🗑 Удалить мои данные', 'wq')]] : []),
       ]),
     };
@@ -768,17 +768,15 @@ export const taskMethods = {
     }
     const ex = await this.examsSoon(today).catch(() => []);
     h += this.examsHtml(ex, today);
-    const wd = await this.wordsDue().catch(() => 0);
-    if (wd) h += `<p>🔤 <b>Слова:</b> ${wd} на повторение</p>`;
     if (missed.length) h += `<h3>❌ Пропустил</h3><ul>${missed.map((m) => `<li>${m}</li>`).join('')}</ul>`;
-    if (!n && !missed.length && !ex.length && !wd) h += '<p>🎉 На сегодня ничего не нужно</p>';
+    if (!n && !missed.length && !ex.length) h += '<p>🎉 На сегодня ничего не нужно</p>';
     // кнопки: номер → открыть пункт (посмотреть, начать, отметить)
     const IC = { hw: '📖', pj: '📂', dp: '🎓', rm: '⏰' };
     const buttons = [...num].map(([i, x]) => btn(`${IC[x.kind] || '📌'} ${i}`,
       x.kind === 'hw' ? `hi:${x.key}:a:` : x.kind === 'pj' ? `pc:${x.key}` : x.kind === 'dp' ? `dc:${x.key}` : `dg:${x.kind}|${x.key}`));
     const rows = [];
     for (let i = 0; i < buttons.length; i += 6) rows.push(buttons.slice(i, i + 6));
-    if (wd || ex.length) rows.push([...(wd ? [btn(`🔤 Повторить слова (${wd})`, 'wd:go')] : []), ...(ex.length ? [btn('📝 Контрольные', 'sr:')] : [])]);
+    if (ex.length) rows.push([btn('📝 Контрольные', 'sr:')]);
     return { html: h, markup: rows.length ? kb(rows) : undefined, count: n };
   },
 
