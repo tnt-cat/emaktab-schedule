@@ -44,7 +44,8 @@ export const APP_HTML = `<!DOCTYPE html>
   html, body { height: 100%; }
   body { margin: 0; font: 16px/1.4 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
   ::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
-  .t-dark { --bg:#0f1722; --card:#182533; --field:#0f1722; --line:#2b3a4a; --text:#e9eef3; --muted:#8ea0b4; --accent:#3d7be3; --icon:#6ea8ff; --key:#1d2b3b; --soft:#22344a; --warn:#e0a458; --bad:#ff7a7a; --good:#5fd38a; }
+  /* тёмная — серая, как «Soft dark» в GitHub (без синего); главная кнопка зелёная, как у GitHub */
+  .t-dark { --bg:#22272e; --card:#2d333b; --field:#1c2128; --line:#444c56; --text:#cdd9e5; --muted:#768390; --accent:#347d39; --icon:#adbac7; --key:#373e47; --soft:#373e47; --warn:#c69026; --bad:#e5534b; --good:#57ab5a; }
   .t-light { --bg:#eef3fb; --card:#ffffff; --field:#f4f7fc; --line:#c9d5ea; --text:#14203a; --muted:#4d5b78; --accent:#3d7be3; --icon:#2f66c8; --key:#dfe8fb; --soft:#dfe8fb; --warn:#8a5300; --bad:#c62828; --good:#1e7d3c; }
   .screen { min-height: 100%; display: flex; flex-direction: column; padding: 16px 20px 28px; gap: 18px; max-width: 480px; margin: 0 auto; }
   .top { display: flex; justify-content: flex-end; }

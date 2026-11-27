@@ -296,6 +296,11 @@ function allYears(ctx, cur, curGroup, curHist) {
   return out.sort((a, b) => (b.year ?? 0) - (a.year ?? 0) || (parseInt(b.name, 10) || 0) - (parseInt(a.name, 10) || 0));
 }
 
+// Предметы, которых в боте нет совсем: ни в расписании, ни в оценках, ни в таблицах (владелец: «Факультатив удалить везде»)
+export const isHiddenSubject = (name) => /факультатив/i.test(String(name || ''));
+export const dropHiddenDays = (days) => Object.fromEntries(Object.entries(days || {})
+  .map(([iso, d]) => [iso, d?.lessons ? { ...d, lessons: d.lessons.filter((l) => !isHiddenSubject(l.subj)) } : d]));
+
 // Ответ /api/v2/marks/diary → { 'YYYY-MM-DD': { lessons: [...], sor } }
 export function compactDiary(json) {
   const hm = (h, m) => `${String(h ?? '').padStart(2, '0')}:${m ?? '00'}`;
@@ -303,7 +308,7 @@ export function compactDiary(json) {
   for (const d of json.days || []) {
     out[isoFromUnix(+d.date)] = {
       sor: (d.sorSochs || []).length,
-      lessons: (d.lessons || []).map((l) => ({
+      lessons: (d.lessons || []).filter((l) => !isHiddenSubject(l.subject?.name)).map((l) => ({
         id: String(l.id || ''),
         n: l.number,
         subj: l.subject?.name || '?',
@@ -335,6 +340,7 @@ export function parseMark5(raw) {
 }
 
 export function compactQuarter(json, { five = false } = {}) {
+  json = { ...json, subjects: (json.subjects || []).filter((s) => !isHiddenSubject(s.name)) };
   if (five) return compactQuarter5(json);
   const subjects = (json.subjects || []).map((s) => {
     const marks = [];

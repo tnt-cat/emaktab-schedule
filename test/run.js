@@ -49,8 +49,9 @@ http.createServer((req, res) => {
         const ui = payload.name.startsWith('ui_');
         return send(200, { ok: true, result: { stickers: Array.from({ length: ui ? 57 : 182 }, (_, i) => ({ custom_emoji_id: `${ui ? 'U' : 'E'}${i}` })) } }, 'application/json');
       }
-      server.calls.push({ method, payload });
-      return send(200, { ok: true, result: { message_id: ++server.msgId } }, 'application/json');
+      const id = ++server.msgId;
+      server.calls.push({ method, payload, result_id: id });
+      return send(200, { ok: true, result: { message_id: id } }, 'application/json');
     }
     // ---- login.emaktab ----
     if (host === '127.0.0.1') {
@@ -184,7 +185,7 @@ check('Профиль: имя и класс', /Ivan Ivanov/.test(text(c[0])) && 
 check('Профиль: лучший/слабый по полугодовым', /Истор\.Узб\.\* — 56|Истор\.Узб\. — 56/.test(text(c[0])) && /Слабее всего<\/td><td>Рус\.яз — 27/.test(text(c[0])) && /До конца четверти/.test(text(c[0])));
 check('Профиль: «По причине (П)» без переноса', text(c[0]).includes('По\u00a0причине\u00a0(П)</td><td>0'));
 check('Профиль: «Мало оценок» сворачивается', /<details><summary>⚠️ Мало оценок \(\d+\)<\/summary><p>Нужно минимум 4 оценки для четвертной/.test(text(c[0])) && text(c[0]).includes('<td>🔤 Анг.яз</td><td>ещё 3') && text(c[0]).includes('<td>🤲 Воспитание*</td><td>ещё 1'));
-check('Профиль: все 19 предметов списком, Информатика сокращена', ((text(c[0]).split('Оценки и баллы</summary><ul>')[1] || '').match(/<li>/g) || []).length === 19 && text(c[0]).includes('<li><b>💻 Информатика</b> — 4 10</li>'));
+check('Профиль: все 18 предметов списком (без Факультатива), Информатика сокращена', ((text(c[0]).split('Оценки и баллы</summary><ul>')[1] || '').match(/<li>/g) || []).length === 18 && !/Факультатив/i.test(text(c[0])) && text(c[0]).includes('<li><b>💻 Информатика</b> — 4 10</li>'));
 check('Профиль: полугодовые с баллами сайта', text(c[0]).includes('<li><b>🔠 Рус.яз*</b> · <b>27</b> б. — 7 6 6 27/50</li>'));
 
 // ---------- домашка ----------
@@ -418,7 +419,7 @@ await bot.handleUpdate(msg('📖 Домашка')); c = take();
 check('Иконки: после выбора способа 3 — в таблицах с неразрывным пробелом', /<table bordered>.*tg-emoji>\u00a0.*<\/table>/s.test(text(c[0])));
 await bot.handleUpdate(msg('👤 Профиль')); c = take();
 const pt = (text(c[0]).split('Оценки и баллы</summary>')[1] || '');
-check('Профиль: при рабочем способе оценки таблицей со значками', pt.startsWith('<table bordered><tr><th>Предмет</th><th>Б.</th><th>Оценки</th></tr>') && (pt.match(/<tr>/g) || []).length === 20 && /<td><b>(?:[^<\s]+\s|<tg-emoji[^>]*>[^<]*<\/tg-emoji>\S*\s?)?Рус\.яз\*<\/b><\/td><td>27<\/td><td><tg-emoji/.test(pt) && pt.includes('</tg-emoji>\u00a0'));
+check('Профиль: при рабочем способе оценки таблицей со значками', pt.startsWith('<table bordered><tr><th>Предмет</th><th>Б.</th><th>Оценки</th></tr>') && (pt.match(/<tr>/g) || []).length === 19 && /<td><b>(?:[^<\s]+\s|<tg-emoji[^>]*>[^<]*<\/tg-emoji>\S*\s?)?Рус\.яз\*<\/b><\/td><td>27<\/td><td><tg-emoji/.test(pt) && pt.includes('</tg-emoji>\u00a0'));
 await bot.handleUpdate(cb('et:0')); take();
 await bot.handleUpdate(msg('⚙️ Настройки')); c = take();
 check('Настройки: переключатель значков', kbOf(c[0]).some((b) => b.callback_data === 'se' && /: вкл/.test(b.text)));
@@ -986,6 +987,19 @@ take();
   bot.loadEmoji = ol;
 }
 
+// Факультатив: нет нигде — ни в расписании, ни в оценках; старый снимок с ним — не «изменение расписания»
+{
+  const { compactDiary, compactQuarter, dropHiddenDays } = await import('../src/emaktab.js');
+  const raw = JSON.parse(fs.readFileSync(new URL('./fixtures/diary_long.json', import.meta.url)));
+  const days = compactDiary(raw);
+  const all = Object.values(days).flatMap((d) => d.lessons);
+  check('Факультатив: в расписании его нет', all.length > 0 && !all.some((l) => /факультатив/i.test(l.subj)));
+  const q = compactQuarter(JSON.parse(fs.readFileSync(new URL('./fixtures/quarter_1.json', import.meta.url))));
+  check('Факультатив: в оценках его нет', q.subjects.length > 0 && !q.subjects.some((x) => /факультатив/i.test(x.name)));
+  const old = { '2026-11-16': { lessons: [{ n: 1, subj: 'Факультатив', subjId: 9 }, { n: 2, subj: 'Алгебра', subjId: 1 }] } };
+  check('Факультатив: сохранённая раньше неделя показывается без него', dropHiddenDays(old)['2026-11-16'].lessons.map((l) => l.subj).join() === 'Алгебра');
+}
+
 // чистый чат: новая команда убирает прошлые ответы и само сообщение
 await storage.put('settings', { ...(await bot.settings()), cleanChat: true });
 await storage.put('screens', []);
@@ -994,8 +1008,8 @@ const helpId = c.find((x) => x.method === 'sendMessage')?.result_id;
 const scr1 = await storage.get('screens');
 check('Чистый чат: ответ бота запомнен', scr1.length === 1);
 await bot.handleUpdate({ message: { message_id: 902, chat: { id: 42 }, text: '/settings' } }); c = take();
-const del = c.find((x) => x.method === 'deleteMessages');
-check('Чистый чат: прошлый ответ и моя команда удалены', del && del.payload.message_ids.includes(scr1[0]) && del.payload.message_ids.includes(902));
+const delIds = c.filter((x) => x.method === 'deleteMessages').flatMap((x) => x.payload.message_ids);
+check('Чистый чат: прошлый ответ и моя команда удалены', delIds.includes(scr1[0]) && delIds.includes(902));
 // /start: приветствие с нижними кнопками чистый чат не трогает (иначе кнопки пропадают)
 await bot.handleUpdate({ message: { message_id: 903, chat: { id: 42 }, text: '/start' } }); c = take();
 const welcomeId = c.some((x) => x.method === 'sendMessage' && x.payload.reply_markup?.keyboard) && await storage.get('kbMsg');
@@ -1200,7 +1214,8 @@ check('Без сайта: можно записать своё задание', 
   const calls = [];
   bot.env.AI = { run: async (model, input) => { calls.push({ model, input }); return model.includes('aura') ? { audio: btoa('MP3') } : model.includes('qwen') ? { choices: [{ message: { content: '<think>хм</think>**Главное:** клетка — основа жизни' } }] } : { response: '- пункт один\n- пункт два' }; } };
   await bot.handleUpdate(msg('вопрос: что такое клетка')); c = take();
-  check('ИИ: «вопрос:» → ответ без «размышлений», жирный, остаток лимита', /<b>Главное:<\/b> клетка/.test(text(ans(c))) && !/think|хм/.test(text(ans(c))) && /Быстрая · осталось сегодня: 99/.test(text(ans(c))) && calls[0].model.includes('qwen'));
+  check('ИИ: «вопрос:» → ответ без «размышлений», жирный, остаток лимита', /<b>Главное:<\/b> клетка/.test(text(ans(c))) && !/think|хм/.test(text(ans(c))) && /Быстрая · осталось сегодня: 39/.test(text(ans(c))) && calls[0].model.includes('qwen3.8')
+    && calls[0].input.chat_template_kwargs?.enable_thinking === false);
   await bot.handleUpdate(cb('ai:m:smart')); c = take();
   check('ИИ: выбор модели «Умная»', (await bot.settings()).aiModel === 'smart' && c.some((x) => /✅ Умная · 20/.test(JSON.stringify(x.payload.reply_markup || {}))));
   await bot.handleUpdate(msg('ии объясни дроби')); c = take();
@@ -1220,6 +1235,40 @@ check('Без сайта: можно записать своё задание', 
   const before = (await storage.get('aiq')).fast;
   await bot.handleUpdate(msg('вопрос: тест')); c = take();
   check('ИИ: ошибка — запрос не списан', /не ответил/.test(text(ans(c))) && (await storage.get('aiq')).fast === before);
+  // модель не приняла «без размышлений» — спрашиваем без параметра
+  const seen = [];
+  bot.env.AI.run = async (model, input) => { seen.push(input); if (input.chat_template_kwargs) throw new Error('bad input'); return { response: 'ответ без параметра' }; };
+  await bot.handleUpdate(msg('вопрос: тест 2')); c = take();
+  check('ИИ: не принял параметр — второй запрос без него', /ответ без параметра/.test(text(ans(c))) && seen.length === 2 && !seen[1].chat_template_kwargs);
+  // разовый вопрос остаётся в чате, на ответ можно ответить свайпом
+  const turns = [];
+  bot.env.AI.run = async (model, input) => { turns.push(input.messages); return { response: `ответ ${turns.length}` }; };
+  const cleanWas = (await bot.settings()).cleanChat;
+  await storage.put('settings', { ...(await bot.settings()), cleanChat: true });
+  await bot.handleUpdate({ message: { message_id: 7101, chat: { id: 42 }, text: 'почему небо голубое?' } }); c = take();
+  const a1 = ans(c)?.result_id;
+  check('ИИ: вопрос и ответ не убираются «чистым чатом»', !!a1 && !c.some((x) => x.method === 'deleteMessages' && x.payload.message_ids.includes(7101)) && !((await storage.get('screens')) || []).includes(a1));
+  await bot.handleUpdate({ message: { message_id: 7102, chat: { id: 42 }, text: 'а подробнее', reply_to_message: { message_id: a1 } } }); c = take();
+  const t2 = turns.at(-1);
+  check('ИИ: ответ на сообщение ИИ — помнит только тот вопрос и ответ', t2.length === 4 && t2[1].content === 'почему небо голубое?' && t2[2].content === 'ответ 1' && t2[3].content === 'а подробнее');
+  // чат: помнит последние 3 вопроса и ответа, кнопка «Закончить чат»
+  await bot.handleUpdate(cb('ai:chat')); c = take();
+  check('ИИ: «💬 Чат с ИИ» → режим чата и кнопка «Закончить»', (await storage.get('state'))?.step === 'ai_chat' && c.some((x) => /Чат с ИИ/.test(text(x)) && kbOf(x).some((b) => b.callback_data === 'ai:end')));
+  for (const q of ['один', 'два', 'три', 'четыре']) { await bot.handleUpdate(msg(`вопрос номер ${q}`)); c = take(); }
+  const t4 = turns.at(-1);
+  check('ИИ: чат помнит только последние 3 вопроса и ответа', t4.length === 8 && t4[1].content === 'вопрос номер один' && t4.at(-1).content === 'вопрос номер четыре');
+  check('ИИ: в чате «Закончить» только у последнего ответа', c.some((x) => x.method === 'editMessageReplyMarkup') && kbOf(ans(c)).some((b) => b.callback_data === 'ai:end'));
+  await bot.handleUpdate(cb('ai:end')); c = take();
+  check('ИИ: «Закончить чат» — режим выключен', !(await storage.get('state')));
+  await bot.handleUpdate(cb('ai:chat')); take();
+  await storage.put('state', { ...(await storage.get('state')), at: Date.now() - 31 * 60 * 1000 });
+  const nt = turns.length;
+  await bot.handleUpdate(msg('11.02')); c = take();
+  check('ИИ: после 30 минут тишины чат сам заканчивается', turns.length === nt && !(await storage.get('state')));
+  await bot.handleUpdate(cb('ai:chat')); take();
+  await bot.handleUpdate(msg('📆 Сегодня')); take();
+  check('ИИ: нижняя кнопка заканчивает чат', (await storage.get('state'))?.step !== 'ai_chat' && turns.length === nt);
+  await storage.put('settings', { ...(await bot.settings()), cleanChat: cleanWas });
   delete bot.env.AI;
 }
 
@@ -1304,10 +1353,16 @@ check('Без сайта: можно записать своё задание', 
   await bot.handleUpdate(msg('/test')); c = take();
   const tm = c.find((x) => /Проверка/.test(text(x)));
   const tmId = (await storage.get('tstMsg'));
-  check('/test: меню разделами — проверка, функции (демо), мини-апп (дизайн), общий коммент', tm && kbOf(tm).some((b) => b.callback_data === 'tst:on') && kbOf(tm).some((b) => b.web_app?.url.includes('d=1'))
-    && kbOf(tm).some((b) => /мини-апп/.test(b.text)) && kbOf(tm).some((b) => b.callback_data === 'tst:gc') && !!tmId);
+  check('/test: разделы «функции · демо» и «мини-апп · дизайн» свёрнуты', tm && kbOf(tm).some((b) => b.callback_data === 'tst:sec:demo') && kbOf(tm).some((b) => b.callback_data === 'tst:sec:web')
+    && !kbOf(tm).some((b) => b.callback_data === 'tst:on') && !kbOf(tm).some((b) => b.web_app) && kbOf(tm).some((b) => b.callback_data === 'tst:gc') && !!tmId);
   const tcb = (d) => ({ callback_query: { id: 'q', data: d, message: { message_id: tmId, chat: { id: 42 } } } });
   const ed = (c) => c.filter((x) => x.method === 'editMessageText' && x.payload.message_id === tmId);
+  await bot.handleUpdate(tcb('tst:sec:demo')); c = take();
+  await bot.handleUpdate(tcb('tst:sec:web')); c = take();
+  const opened = ed(c).at(-1);
+  check('/test: нажал на заголовок — кнопки раздела появились', opened && kbOf(opened).some((b) => b.callback_data === 'tst:on') && kbOf(opened).some((b) => b.web_app?.url.includes('d=1')));
+  await bot.handleUpdate(tcb('tst:sec:web')); c = take();
+  check('/test: ещё раз — раздел спрятан', !kbOf(ed(c).at(-1)).some((b) => b.web_app) && kbOf(ed(c).at(-1)).some((b) => b.callback_data === 'tst:on'));
   await storage.put('settings', { ...(await bot.settings()), emojiTables: 2 });
   await bot.handleUpdate(tcb('tst:on')); c = take();
   check('Демо: значки в таблицах — как у владельца', (await sb.s.get('ownerTables')) === 2);
@@ -1324,7 +1379,7 @@ check('Без сайта: можно записать своё задание', 
   check('Демо: «Поменять расписание» → сообщение об изменении', c.some((x) => /Расписание обновилось/.test(text(x))));
   await bot.handleUpdate(tcb('tst:list')); c = take();
   check('Что проверить: тот же месседж меняется, демо-сообщения убраны', ed(c).some((x) => /Что проверить/.test(text(x))) && c.some((x) => x.method === 'deleteMessages'));
-  await bot.handleUpdate(tcb('tst:i:fastpin')); c = take();
+  await bot.handleUpdate(tcb('tst:i:dark')); c = take();
   const itp = ed(c)[0];
   check('Пункт про PIN: сразу кнопка, открывающая окно PIN', kbOf(itp).some((b) => b.web_app?.url.includes('m=pin')));
   await bot.handleUpdate(tcb('tst:i:digest')); c = take();

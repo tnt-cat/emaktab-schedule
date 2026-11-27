@@ -1,5 +1,5 @@
 // Логика бота: команды, кнопки, расписание, домашка, профиль, проверка изменений.
-import { Emaktab, NeedLogin, compactDiary, compactQuarter, isPrimary } from './emaktab.js';
+import { Emaktab, NeedLogin, compactDiary, compactQuarter, isPrimary, isHiddenSubject, dropHiddenDays } from './emaktab.js';
 import { Telegram } from './telegram.js';
 import { decorateMarkup, withTableMode } from './emoji.js';
 import { taskMethods } from './tasks.js';
@@ -296,12 +296,12 @@ export class BotLogic {
   async getWeek(monday) {
     if (this.nosite) return { days: {}, stale: false };
     const cached = await this.s.get(`week:${monday}`);
-    if (cached && Date.now() - cached.at < WEEK_FRESH) return { days: cached.days, stale: false };
+    if (cached && Date.now() - cached.at < WEEK_FRESH) return { days: dropHiddenDays(cached.days), stale: false };
     try {
       await this.fetchRange(monday, addDays(monday, 6));
-      return { days: (await this.s.get(`week:${monday}`)).days, stale: false };
+      return { days: dropHiddenDays((await this.s.get(`week:${monday}`)).days), stale: false };
     } catch (e) {
-      if (cached && (e instanceof AuthBlocked || e instanceof NeedLogin)) return { days: cached.days, stale: true };
+      if (cached && (e instanceof AuthBlocked || e instanceof NeedLogin)) return { days: dropHiddenDays(cached.days), stale: true };
       throw e;
     }
   }
@@ -654,10 +654,12 @@ export class BotLogic {
       const weekHasData = Object.keys(days).some((d) => d >= wkMon && d <= addDays(wkMon, 6));
       if (!weekHasData) continue;
       const day = days[iso] || { lessons: [] };
-      const sig = JSON.stringify(day.lessons.map((l) => [l.n, l.subjId, l.canceled]));
+      const sigOf = (lessons) => JSON.stringify(lessons.filter((l) => !isHiddenSubject(l.subj)).map((l) => [l.n, l.subjId, l.canceled]));
+      const sig = sigOf(day.lessons);
       const prev = await this.s.get(`snap:${iso}`);
       await this.s.put(`snap:${iso}`, { sig, day });
-      if (!prev || prev.sig === sig) continue;
+      // сравниваем без скрытых предметов: старый снимок мог быть с Факультативом — это не изменение расписания
+      if (!prev || sigOf(prev.day?.lessons || []) === sig) continue;
       changed++;
       await this.s.put(`old:${iso}`, prev.day);
       if (notify) {
@@ -799,11 +801,13 @@ export class BotLogic {
     if (clean) {
       if (u.message?.text) {
         const prev = (await this.s.get('screens')) || [];
-        await this.tg.deleteMany(this.owner, [...prev, u.message.message_id]);
+        if (prev.length) await this.tg.deleteMany(this.owner, prev);
         await this.s.put('screens', []);
       }
       this.tg.rec = { chat: this.owner, ids: [] };
     }
+    this.keepMsg = false; // вопрос к ИИ остаётся в чате (сообщение с командой убираем после ответа)
+    this.replyTo = u.message?.reply_to_message?.message_id || null;
     try {
       await this.loadEmoji();
       if (u.callback_query) await this.onCallback(u.callback_query);
@@ -820,6 +824,7 @@ export class BotLogic {
         await this.tg.send(this.owner, `⚠️ Ошибка: ${esc(String(e.message || e).slice(0, 300))}`);
       }
     } finally {
+      if (clean && u.message?.text && !this.keepMsg) await this.tg.deleteMany(this.owner, [u.message.message_id]).catch(() => {});
       if (clean && this.tg.rec) {
         const ids = this.tg.rec.ids;
         this.tg.rec = null;
@@ -928,6 +933,8 @@ export class BotLogic {
       const cap = await this.s.get('captcha');
       if (cap && Date.now() - cap.at < 10 * 60 * 1000 && await this.solveCaptcha(text)) return;
     }
+    if (!isMenu && this.replyTo && (await this.aiFollowText(text))) return; // ответ на сообщение ИИ
+    if (state?.step === 'ai_chat' && !isMenu && (await this.aiChatText(state, text))) return;
     if (state?.step === 'bk_icon' && !isMenu) return this.onIconName(state, text);
     if (state?.step === 'hw_edit' && !isMenu) {
       await this.s.delete('state');

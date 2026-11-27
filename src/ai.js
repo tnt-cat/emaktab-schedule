@@ -1,4 +1,6 @@
 // ИИ на бесплатном Cloudflare Workers AI: «кратко п24 рус», «вопрос: …», слова из параграфа.
+// Разовый вопрос; ответ на сообщение ИИ (свайп «ответить») — ещё один разовый вопрос с этим ответом в памяти;
+// «💬 Чат с ИИ» — помнит последние 3 вопроса и ответа, пока не нажмёшь «⏹ Закончить чат» или нижнюю кнопку.
 // Лимит общий на всех пользователей бота и сбрасывается в 00:00 UTC (как и бесплатные «нейроны» Cloudflare).
 import { esc } from './render.js';
 import { parseBookText, qCode, qDecode } from '../books/books.js';
@@ -7,13 +9,19 @@ const kb = (rows) => ({ inline_keyboard: rows });
 const btn = (text, data) => ({ text, callback_data: data });
 
 export const AI_MODELS = {
-  fast: { id: '@cf/qwen/qwen3-30b-a3b-fp8', name: 'Быстрая', limit: 100, think: '/no_think' },
+  // Qwen 3.8 дороже прежней Qwen 3 (её Cloudflare отключил 20.11.2026): бесплатных «нейронов» хватает примерно на 40 ответов.
+  // Размышления выключаем — иначе они съедают лимит; если модель не поймёт параметр, спрашиваем без него.
+  fast: { id: '@cf/qwen/qwen3.8-27b', name: 'Быстрая', limit: 40, extra: { chat_template_kwargs: { enable_thinking: false } } },
   smart: { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', name: 'Умная', limit: 20 },
 };
 const TASK = /^(?:ответь|ответить|ответы|реши|решить|решение|объясни|объяснить|выполни|сделай|напиши|составь|переведи|перевод|помоги|придумай|посчитай|вычисли|докажи|сравни|опиши|расскажи|что такое|что значит|кто так(?:ой|ая|ие)|почему|зачем|сколько|чем отличается|в чём|в чем)(?![а-яё])/i;
 const utcDay = () => new Date().toISOString().slice(0, 10);
+const CHAT_KEEP = 6; // чат помнит последние 3 вопроса и 3 ответа
+const CHAT_IDLE = 30 * 60 * 1000; // через 30 минут тишины чат сам заканчивается
+const END_CHAT = () => kb([[btn('⏹ Закончить чат', 'ai:end')]]);
 const SYSTEM = 'Ты — помощник школьника из Узбекистана. Отвечай по-русски, просто и по делу, без воды. '
-  + 'Не выдумывай факты: если чего-то не знаешь или этого нет в тексте — так и скажи.';
+  + 'Не выдумывай факты: если чего-то не знаешь или этого нет в тексте — так и скажи. '
+  + 'Ботом пользуются школьники, в том числе младшие: никакого контента 18+ и помощи в нарушении правил — вежливо откажи.';
 
 // Ответ модели → HTML для Telegram: **жирный**, списки, заголовки
 export function aiHtml(text) {
@@ -47,17 +55,22 @@ export const aiMethods = {
   async aiModel() { return (await this.settings()).aiModel === 'smart' ? 'smart' : 'fast'; },
 
   // → { text, model, left } | { limit: true, model }
-  async aiAsk(user, { max = 700, model, system = SYSTEM } = {}) {
+  async aiAsk(user, { max = 700, model, system = SYSTEM, history = [] } = {}) {
     if (!this.env.AI) throw new Error('ИИ не подключён');
     const m = model || (await this.aiModel());
     const q = await this.aiQuota('take', m);
     if (!q.ok) return { limit: true, model: m, left: q };
     try {
       const M = AI_MODELS[m];
-      const r = await this.env.AI.run(M.id, {
-        messages: [{ role: 'system', content: system }, { role: 'user', content: M.think ? `${user}\n\n${M.think}` : user }],
-        max_tokens: max, temperature: 0.3,
-      });
+      const messages = [{ role: 'system', content: system }, ...history, { role: 'user', content: user }];
+      const run = (extra) => this.env.AI.run(M.id, { messages, max_tokens: max, temperature: 0.3, ...extra });
+      let r;
+      try {
+        r = await run(M.extra || {});
+      } catch (e) {
+        if (!M.extra || /5028|deprecat/i.test(String(e.message || e))) throw e;
+        r = await run({}); // модель не приняла доп. параметр — ещё раз без него
+      }
       let text = r?.response ?? r?.choices?.[0]?.message?.content ?? r?.result?.response ?? '';
       if (typeof text !== 'string') text = JSON.stringify(text);
       text = text.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/^[\s\S]*?<\/think>/, '').trim();
@@ -70,6 +83,68 @@ export const aiMethods = {
   },
 
   aiFoot(r) { return `\n\n<i>🤖 ${AI_MODELS[r.model].name} · осталось сегодня: ${r.left}</i>`; },
+
+  // Ответ ИИ: «чистый чат» его не убирает (на него можно ответить свайпом), вопрос тоже остаётся в чате
+  async aiSend(html, r, q, markup) {
+    const res = await this.tg.send(this.owner, html, markup ? { reply_markup: markup } : {});
+    const id = res?.result?.message_id;
+    if (id) {
+      if (this.tg.rec) this.tg.rec.ids = this.tg.rec.ids.filter((x) => x !== id);
+      const map = (await this.s.get('aimsgs')) || {};
+      map[id] = { q: String(q).slice(0, 1500), a: String(r.text).slice(0, 2500) };
+      const keys = Object.keys(map);
+      for (const k of keys.slice(0, Math.max(0, keys.length - 20))) delete map[k];
+      await this.s.put('aimsgs', map);
+    }
+    this.keepMsg = true;
+    return id;
+  },
+
+  aiErr(e) { return `⚠️ ИИ не ответил: ${esc(String(e.message || e).slice(0, 150))}`; },
+
+  // Ответ (свайп) на сообщение ИИ — разовый вопрос, ИИ видит только тот вопрос и ответ
+  async aiFollowText(text) {
+    if (!this.replyTo || !this.env.AI) return false;
+    const prev = ((await this.s.get('aimsgs')) || {})[this.replyTo];
+    if (!prev) return false;
+    this.keepMsg = true;
+    await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
+    const r = await this.aiAsk(text.slice(0, 1500), { max: 700, history: [{ role: 'user', content: prev.q }, { role: 'assistant', content: prev.a }] }).catch((e) => ({ error: e }));
+    if (r.error) return void await this.reply(this.aiErr(r.error)) || true;
+    if (r.limit) return void await this.reply(await this.aiLimitText(r)) || true;
+    await this.aiSend(aiHtml(r.text) + this.aiFoot(r), r, text);
+    return true;
+  },
+
+  // ---------------- чат с ИИ ----------------
+  async aiChatStart() {
+    await this.s.put('state', { step: 'ai_chat', hist: [], at: Date.now() });
+    const res = await this.reply('💬 <b>Чат с ИИ</b>\n\nПиши вопросы подряд — я помню последние 3 вопроса и ответа. '
+      + 'Закончить — «⏹ Закончить чат» или любая кнопка внизу.', END_CHAT());
+    const id = res?.result?.message_id;
+    if (id && this.tg.rec) this.tg.rec.ids = this.tg.rec.ids.filter((x) => x !== id);
+    if (id) await this.s.put('state', { step: 'ai_chat', hist: [], at: Date.now(), lastId: id });
+  },
+
+  // → true, если сообщение ушло в чат; false — чат уже закончился (долго молчал)
+  async aiChatText(state, text) {
+    if (Date.now() - (state.at || 0) > CHAT_IDLE) {
+      await this.s.delete('state');
+      if (state.lastId) await this.tg.call('editMessageReplyMarkup', { chat_id: this.owner, message_id: state.lastId, reply_markup: { inline_keyboard: [] } }).catch(() => {});
+      return false;
+    }
+    this.keepMsg = true;
+    await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
+    const q = text.slice(0, 1500);
+    const r = await this.aiAsk(q, { max: 700, history: state.hist || [] }).catch((e) => ({ error: e }));
+    if (r.error) { await this.reply(this.aiErr(r.error)); return true; }
+    if (r.limit) { await this.reply(await this.aiLimitText(r)); return true; }
+    if (state.lastId) await this.tg.call('editMessageReplyMarkup', { chat_id: this.owner, message_id: state.lastId, reply_markup: { inline_keyboard: [] } }).catch(() => {});
+    const id = await this.aiSend(aiHtml(r.text) + this.aiFoot(r), r, q, END_CHAT());
+    const hist = [...(state.hist || []), { role: 'user', content: q }, { role: 'assistant', content: String(r.text).slice(0, 2500) }].slice(-CHAT_KEEP);
+    await this.s.put('state', { step: 'ai_chat', hist, at: Date.now(), lastId: id || state.lastId });
+    return true;
+  },
 
   async aiLimitText(r) {
     const other = r.model === 'fast' ? 'smart' : 'fast';
@@ -105,9 +180,9 @@ export const aiMethods = {
     await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
     if (p.kind === 'ask') {
       const r = await this.aiAsk(p.q, { max: 600 }).catch((e) => ({ error: e }));
-      if (r.error) return void await this.reply(`⚠️ ИИ не ответил: ${esc(String(r.error.message || r.error).slice(0, 150))}`) || true;
+      if (r.error) return void await this.reply(this.aiErr(r.error)) || true;
       if (r.limit) return void await this.reply(await this.aiLimitText(r)) || true;
-      await this.reply(aiHtml(r.text) + this.aiFoot(r));
+      await this.aiSend(aiHtml(r.text) + this.aiFoot(r), r, p.q);
       return true;
     }
     if (this.lite) return void await this.reply('📚 Пересказ работает по книгам, а книги есть только у владельца бота.') || true;
@@ -128,9 +203,9 @@ export const aiMethods = {
   async aiAnswer(q) {
     await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
     const r = await this.aiAsk(q, { max: 700 }).catch((e) => ({ error: e }));
-    if (r.error) return void await this.reply(`⚠️ ИИ не ответил: ${esc(String(r.error.message || r.error).slice(0, 150))}`);
+    if (r.error) return void await this.reply(this.aiErr(r.error));
     if (r.limit) return void await this.reply(await this.aiLimitText(r));
-    await this.reply(aiHtml(r.text) + this.aiFoot(r));
+    await this.aiSend(aiHtml(r.text) + this.aiFoot(r), r, q);
   },
 
   // Задание по теме учебника: «ответь на вопросы п24 рус», «реши №3 стр 51 алг»
@@ -198,12 +273,25 @@ export const aiMethods = {
     const mark = (x) => `${m === x ? '✅ ' : ''}${AI_MODELS[x].name} · ${q[x]}`;
     const text = `🤖 <b>ИИ</b>\n\n<b>Быстрая</b> — отвечает быстро, ${AI_MODELS.fast.limit} запросов в день.\n<b>Умная</b> — точнее и лучше пишет по-русски, ${AI_MODELS.smart.limit} в день.\n`
       + `Сегодня осталось: быстрая ${q.fast}, умная ${q.smart} (лимит общий на всех, новые — в 05:00).\n\n`
-      + 'Как пользоваться:\n• <code>вопрос: почему небо голубое</code>\n'
+      + 'Как пользоваться:\n• просто напиши вопрос или задание — разовый ответ\n'
+      + '• ответь (свайп) на сообщение ИИ — ещё вопрос по тому же ответу\n'
+      + '• «💬 Чат с ИИ» — помнит последние 3 вопроса и ответа\n'
       + `${this.lite ? '' : '• <code>кратко п24 рус</code> — пересказ темы из книги\n'}• <code>слова п5 англ</code> — слова из темы в тренажёр`;
-    return { text, markup: kb([[btn(mark('fast'), 'ai:m:fast'), btn(mark('smart'), 'ai:m:smart')], [btn('◀ Учёба', 'lv:study')]]) };
+    return { text, markup: kb([[btn(mark('fast'), 'ai:m:fast'), btn(mark('smart'), 'ai:m:smart')], [btn('💬 Чат с ИИ', 'ai:chat')], [btn('◀ Учёба', 'lv:study')]]) };
   },
 
   async onAiCallback(kind, a, b, msgId) {
+    if (kind === 'ai' && a === 'chat') {
+      if (!this.env.AI) return 'ИИ не подключён';
+      await this.aiChatStart();
+      return true;
+    }
+    if (kind === 'ai' && a === 'end') {
+      const st = await this.s.get('state');
+      if (st?.step === 'ai_chat') await this.s.delete('state');
+      if (msgId) await this.tg.call('editMessageReplyMarkup', { chat_id: this.owner, message_id: msgId, reply_markup: { inline_keyboard: [] } }).catch(() => {});
+      return st?.step === 'ai_chat' ? 'Чат закончен' : 'Чат уже закончен';
+    }
     if (kind === 'ai') {
       if (a === 'm' && AI_MODELS[b]) await this.s.put('settings', { ...(await this.settings()), aiModel: b });
       const sc = await this.aiScreen();

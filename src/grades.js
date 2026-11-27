@@ -3,7 +3,7 @@ import { markHtml, chip, chip5 } from './emoji.js';
 import { subjIc, subjLabel } from './render.js';
 import { esc, subjName } from './render.js';
 import { todayISO, addDays, ddmm, MONTHS_GEN } from './time.js';
-import { compactQuarter, isPrimary } from './emaktab.js';
+import { compactQuarter, isPrimary, isHiddenSubject } from './emaktab.js';
 import { xlsx } from './xlsx.js';
 
 const kb = (rows) => ({ inline_keyboard: rows });
@@ -48,7 +48,8 @@ export const gradeMethods = {
     const key = `q${PARSER}:${period.id}`;
     const cached = await this.s.get(key);
     const fresh = period.isDefault ? 2 * HOUR : 24 * HOUR;
-    if (!force && cached && Date.now() - cached.at < fresh) return cached.q;
+    const visible = (q) => (q?.subjects ? { ...q, subjects: q.subjects.filter((x) => !isHiddenSubject(x.name)) } : q); // сохранённое раньше — без скрытых предметов
+    if (!force && cached && Date.now() - cached.at < fresh) return visible(cached.q);
     try {
       let q = await this.fetchQuarter(ctx, period.id);
       if (number % 2 === 1 && q.subjects.some((s) => s.half)) {
@@ -58,7 +59,7 @@ export const gradeMethods = {
       await this.s.put(key, { at: Date.now(), q });
       return q;
     } catch (e) {
-      if (cached) return cached.q;
+      if (cached) return visible(cached.q);
       throw e;
     }
   },

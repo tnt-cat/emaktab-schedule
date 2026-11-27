@@ -14,22 +14,16 @@ const b64 = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
 // run — что откроет кнопка «▶️ Проверить» в пункте:
 //   demo: текст, который «нажмётся» в демо; op: действие демо; web: окна мини-аппа; main: экран твоего бота
 export const CHECKS = {
-  ver: '27.11-d',
+  ver: '28.11',
   items: [
-    ['toggle', 'Окна PIN и входа: в светлой теме кнопка — луна, в тёмной — солнце (а не точка). Смена темы — кругом от кнопки.', { web: ['pin', 'login'] }],
-    ['fastpin', 'PIN: быстро жми цифры несколькими пальцами — засчитываются все.', { web: ['pin'] }],
-    ['testui', '/test: меню остаётся на месте, а подсказки и твои комментарии сразу исчезают из чата.', null],
-    ['general', '/test → «💬 Общий комментарий» — коммент не к пункту, а ко всему.', null],
+    ['aiq', 'ИИ «Быстрая» (теперь Qwen 3.8, 40 в день) снова отвечает.', { demo: 'почему небо голубое?' }],
+    ['aireply', 'Ответь (свайп) на сообщение ИИ — он помнит тот ответ; вопрос и ответ не пропадают из чата.', null],
+    ['aichat', '🤖 ИИ → «💬 Чат с ИИ»: помнит последние 3 вопроса, «⏹ Закончить чат» и нижние кнопки его заканчивают.', { main: 'ai' }],
+    ['tstsec', '/test: «функции · демо» и «мини-апп · дизайн» свёрнуты, открываются нажатием на заголовок.', null],
+    ['dark', 'Окна PIN и входа: тёмная тема серая, как «Soft dark» в GitHub, без синего.', { web: ['pin', 'login'] }],
+    ['fak', 'Факультатива нет нигде: профиль, оценки, неделя, день.', { main: 'profile' }],
     ['demo', 'Демо: кнопки внизу убирают прошлые ответы; при выходе всё демо исчезает из чата.', { demo: '📆 Сегодня' }],
-    ['demoemoji', 'Демо: в таблицах такие же значки, как у тебя (предметы, оценки).', { demo: '🏫 Школа' }],
     ['digest', 'Сводка: кнопки «📖 1», «📖 2»… открывают задание (посмотреть, ▶️ Начать, ✅ Готово).', { op: 'digest' }],
-    ['marks', 'Профиль: в конце таблицы оценки — значками или цифрами, без цветных квадратиков.', { main: 'profile' }],
-    ['mark', 'Новая оценка приходит уведомлением.', { op: 'mark' }],
-    ['sched', 'Изменение расписания приходит сообщением.', { op: 'sched' }],
-    ['words', 'Слова: добавились 4 слова → ▶️ Учить — тест, написать, собери, 🔊 на слух.', { demo: 'слова: apple — яблоко; cat — кошка; dog — собака; sun — солнце' }],
-    ['ai', 'ИИ отвечает без «вопрос:».', { demo: 'почему небо голубое?' }],
-    ['mem', 'Пульт → 💾 Память открывается; главный экран блоками.', { main: 'pult' }],
-    ['grant', 'Пульт: выдать доступ новому человеку → бот сразу спрашивает срок.', { main: 'pult' }],
   ],
 };
 const ST = { ok: '✅', bad: '❌' };
@@ -59,14 +53,18 @@ export const testMethods = {
       + line('📋', `Версия ${esc(CHECKS.ver)}`, st)
       + (sb.all ? line('📚', `Книги ${esc(BOOK_CHECKS.ver)}`, sb) : '')
       + `🎭 Демо (придуманный дневник, твои данные не трогаются): ${on ? '🟢 <b>включено</b>' : '⚪️ выключено'}`;
-    const head = (t) => [btn(`— ${t} —`, 'tst:noop')];
+    // разделы свёрнуты: нажал на заголовок — открылись кнопки раздела, ещё раз — спрятались
+    const open = (await this.s.get('tstOpen')) || {};
+    const head = (t, key) => [btn(`${open[key] ? '▾' : '▸'} ${t}`, `tst:sec:${key}`)];
     const rows = [[btn(`📋 Что проверить${st.left ? ` (${st.left})` : ''}`, 'tst:list'), ...(sb.all ? [btn(`📚 Книги${sb.left ? ` (${sb.left})` : ''}`, 'tst:list:books')] : [])],
       [btn('💬 Общий комментарий', 'tst:gc')]];
-    rows.push(head('функции · демо'));
-    rows.push([on ? btn('⏹ Выйти из демо', 'tst:off') : btn('▶️ Войти в демо', 'tst:on'), btn('♻️ Сбросить демо', 'tst:reset')]);
-    rows.push([btn('📝 Новая оценка', 'tst:mark'), btn('📅 Расписание', 'tst:sched'), btn('🔔 Сводка', 'tst:digest')]);
+    rows.push(head('функции · демо', 'demo'));
+    if (open.demo) {
+      rows.push([on ? btn('⏹ Выйти из демо', 'tst:off') : btn('▶️ Войти в демо', 'tst:on'), btn('♻️ Сбросить демо', 'tst:reset')]);
+      rows.push([btn('📝 Новая оценка', 'tst:mark'), btn('📅 Расписание', 'tst:sched'), btn('🔔 Сводка', 'tst:digest')]);
+    }
     const web = await this.webRow(['pin', 'login']);
-    if (web) rows.push(head('мини-апп · дизайн'), web);
+    if (web) { rows.push(head('мини-апп · дизайн', 'web')); if (open.web) rows.push(web); }
     return { text, markup: kb(rows) };
   },
 
@@ -199,6 +197,7 @@ export const testMethods = {
       if (run.main === 'books') { const sc = await this.booksMenu(); await this.tg.send(this.owner, sc.text, { reply_markup: sc.markup }); }
       else if (run.main === 'profile') await this.tg.sendRich(this.owner, await this.profileScreen(), { reply_markup: this.profileMarkup() });
       else if (run.say) { this.msgId = 0; await this.onText(run.say); } // как будто ты написал это своему боту
+      else if (run.main === 'ai') { const sc = await this.aiScreen(); await this.tg.send(this.owner, sc.text, { reply_markup: sc.markup }); }
       else if (run.main === 'pult') await this.onAdmin({ message: { message_id: 0, chat: { id: Number(this.owner) }, text: '/pult' } }, this.owner);
     } finally {
       const ids = this.tg.rec.ids;
@@ -230,8 +229,13 @@ export const testMethods = {
     try {
       if (u.message) await this.tg.deleteMany(this.owner, [u.message.message_id]).catch(() => {});
       if (act !== 'comment' && wait && act !== 'noop') await this.s.delete('tstwait');
-      if (act === 'noop') {
-        // заголовок раздела
+      if (act === 'sec') { // открыть / спрятать раздел
+        const open = (await this.s.get('tstOpen')) || {};
+        open[arg] = !open[arg];
+        await this.s.put('tstOpen', open);
+        await show(await this.testScreen());
+      } else if (act === 'noop') {
+        // старый заголовок раздела
       } else if (act === 'new') { // /test — новое меню внизу чата, старое убрать
         if (msgId) await this.tg.deleteMany(this.owner, [msgId]);
         msgId = null;
