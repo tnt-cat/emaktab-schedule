@@ -50,11 +50,11 @@ export const APP_HTML = `<!DOCTYPE html>
   .top { display: flex; justify-content: flex-end; }
   .tt { width: 44px; height: 44px; border-radius: 22px; border: 0; background: var(--card); color: var(--text); display: flex; align-items: center; justify-content: center; cursor: pointer; transition: transform .15s; }
   .tt:active { transform: scale(.9); }
-  .tt .sun, .tt .rays { transform-origin: 12px 12px; transition: transform .55s cubic-bezier(.4,0,.2,1), opacity .35s; }
-  .tt .cut { transform: translate(9px,-9px); transition: transform .55s cubic-bezier(.4,0,.2,1); }
-  .t-light .tt .sun { transform: scale(1.55); }
-  .t-light .tt .cut { transform: translate(0,0); }
-  .t-light .tt .rays { opacity: 0; transform: rotate(-90deg) scale(.4); }
+  .tt { position: relative; }
+  .tt svg { position: absolute; left: 10px; top: 10px; transition: transform .5s cubic-bezier(.4,0,.2,1), opacity .35s; }
+  .tt .moon { opacity: 0; transform: rotate(-90deg) scale(.5); }
+  .t-light .tt .sun { opacity: 0; transform: rotate(90deg) scale(.5); }
+  .t-light .tt .moon { opacity: 1; transform: none; }
   .badge { width: 72px; height: 72px; border-radius: 22px; background: var(--soft); display: flex; align-items: center; justify-content: center; }
   .hide { display: none !important; }
   /* PIN */
@@ -69,8 +69,9 @@ export const APP_HTML = `<!DOCTYPE html>
   .msg { font-size: 14px; min-height: 20px; text-align: center; color: var(--warn); }
   .msg.bad { color: var(--bad); } .msg.good { color: var(--good); }
   .pad { display: grid; grid-template-columns: repeat(3, 76px); gap: 14px 26px; justify-content: center; margin-top: auto; }
-  .key { width: 76px; height: 76px; border: 0; border-radius: 38px; background: var(--key); color: var(--text); font: 500 28px system-ui, sans-serif; cursor: pointer; transition: transform .08s, filter .15s; }
-  .key:active { transform: scale(.92); filter: brightness(1.15); }
+  .pad { touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+  .key { width: 76px; height: 76px; border: 0; border-radius: 38px; background: var(--key); color: var(--text); font: 500 28px system-ui, sans-serif; cursor: pointer; transition: transform .08s, filter .15s; touch-action: manipulation; }
+  .key.down, .key:active { transform: scale(.92); filter: brightness(1.15); }
   .key.ghost { background: transparent; color: var(--muted); display: flex; align-items: center; justify-content: center; }
   .key.ok { background: var(--accent); color: #fff; display: flex; align-items: center; justify-content: center; }
   .key:disabled { opacity: .35; }
@@ -130,9 +131,9 @@ export const APP_HTML = `<!DOCTYPE html>
 <div id="out" class="screen hide"><div class="msg bad" id="outMsg" style="margin-top:40px"></div></div>
 <script src="/app.js"></script>
 </body>
-</html>`.replaceAll('TOGGLE', '<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><mask id="mk"><rect width="24" height="24" fill="#fff"/><circle class="cut" cx="17" cy="7" r="5" fill="#000"/></mask>'
-  + '<circle class="sun" cx="12" cy="12" r="4.5" fill="currentColor" mask="url(#mk)"/><g class="rays" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none">'
-  + '<path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></g></svg>');
+</html>`.replaceAll('TOGGLE', '<svg class="sun" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/>'
+  + '<path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>'
+  + '<svg class="moon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1z" fill="currentColor"/></svg>');
 
 export const APP_JS = `(function () {
   var tg = window.Telegram && window.Telegram.WebApp;
@@ -211,7 +212,13 @@ export const APP_JS = `(function () {
       if (k === 'ok') { b.className = 'key ok'; b.setAttribute('aria-label', 'Готово'); b.innerHTML = '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>'; okBtn = b; }
       else if (k === 'del') { b.className = 'key ghost'; b.setAttribute('aria-label', 'Стереть'); b.innerHTML = '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 5h11v14H9l-6-7z"/><path d="M13 10l4 4M17 10l-4 4"/></svg>'; }
       else { b.className = 'key'; b.textContent = k; }
-      b.addEventListener('click', function () { press(k); });
+      // pointerdown — каждое касание сразу, даже если жмёшь быстро несколькими пальцами
+      b.addEventListener('pointerdown', function (e) {
+        e.preventDefault();
+        b.classList.add('down'); setTimeout(function () { b.classList.remove('down'); }, 120);
+        press(k);
+      });
+      b.addEventListener('click', function (e) { if (e.detail === 0) press(k); }); // Enter/пробел с клавиатуры
       pad.appendChild(b);
     });
     function press(k) {

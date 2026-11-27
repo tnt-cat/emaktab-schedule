@@ -204,6 +204,7 @@ export class Bot extends DurableObject {
     if (op === 'update') return this.logic.handleUpdate(arg);
     if (op === 'enter') return this.logic.sandboxEnter(arg);
     if (op === 'cleanup') return this.logic.sandboxCleanup();
+    if (op === 'clear') return this.logic.sandboxCleanup({ keepKeyboard: true });
     return this.logic.sandboxAction(op);
   }
   // один дневник eMaktab — один человек

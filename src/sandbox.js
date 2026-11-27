@@ -108,9 +108,7 @@ export const sandboxMethods = {
       await this.check({ notify: false }).catch((e) => console.log('demo check', e));
       await this.s.put('demo:ready', true);
     }
-    await this.sendKeyboard('🧪 <b>Демо-режим</b>\n\nЭто бот с ненастоящим дневником: всё можно нажимать и писать — твои данные и вход в eMaktab не трогаются. '
-      + `Слова, домашка, СОР — всё своё, демо.\n\nВыход — кнопка «${SANDBOX_EXIT}» или /test.`);
-    await this.showDay(todayISO());
+    await this.sendKeyboard(`🎭 <b>Демо</b> — придуманный дневник, твои данные не трогаются. Выход — «${SANDBOX_EXIT}».`);
   },
 
   async sandboxAction(op) {
@@ -141,11 +139,12 @@ export const sandboxMethods = {
   },
 
   // Выход из демо: убрать из чата всё, что прислал демо-бот
-  async sandboxCleanup() {
-    const ids = (await this.s.get('demo:sent')) || [];
+  async sandboxCleanup({ keepKeyboard = false } = {}) {
+    const kbId = await this.s.get('kbMsg');
+    const ids = ((await this.s.get('demo:sent')) || []).filter((id) => !(keepKeyboard && id === kbId));
     await this.tg.deleteMany(this.owner, ids);
-    await this.s.put('demo:sent', []);
+    await this.s.put('demo:sent', keepKeyboard && kbId ? [kbId] : []);
     await this.s.put('screens', []);
-    await this.s.delete('kbMsg');
+    if (!keepKeyboard) await this.s.delete('kbMsg');
   },
 };
