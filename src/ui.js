@@ -45,9 +45,10 @@ export const uiMethods = {
     return true;
   },
 
-  // «Учёба»: книги, ИИ, контрольные — одним коротким меню (тренажёр слов убран — будет мини-приложением)
+  // «Учёба»: слова (мини-приложение), книги, ИИ, контрольные — одним коротким меню
   async studyScreen() {
-    const rows = [[btn('📝 СОР / СОЧ', 'sr:')]];
+    const base = this.env.APP_URL || (await this.s.get('origin'));
+    const rows = [[...(base ? [{ text: '🔤 Слова', web_app: { url: `${base.replace(/\/$/, '')}/words` } }] : []), btn('📝 СОР / СОЧ', 'sr:')]];
     if (!this.lite) rows.push([btn('📚 Книги', 'sm:bk'), ...(this.env.AI ? [btn('🤖 ИИ', 'ai:')] : [])]);
     else if (this.env.AI) rows.push([btn('🤖 ИИ', 'ai:')]);
     return { text: '📚 <b>Учёба</b>', markup: kb(rows) };

@@ -1,5 +1,5 @@
 // Этап 4: оценки — уведомления о новых, экран предмета, четверти, итог за год, прогноз.
-import { markHtml, chip, chip5 } from './emoji.js';
+import { markHtml, chip, chip5, tablesOk } from './emoji.js';
 import { subjIc, subjLabel } from './render.js';
 import { esc, subjName } from './render.js';
 import { todayISO, addDays, ddmm, MONTHS_GEN } from './time.js';
@@ -141,7 +141,9 @@ export const gradeMethods = {
 
   // ---------- экраны ----------
   quarterTabs(prefix, number, current) {
-    const row = [0, 1, 2, 3].filter((n) => n <= current).map((n) => btn(`${n === number ? '• ' : ''}${n + 1} чтв`, `${prefix}${n}`));
+    // номер четверти — своей иконкой (1️⃣ → значок «1»), выбранная — с точкой
+    const NUM = ['1️⃣', '2️⃣', '3️⃣', '4️⃣'];
+    const row = [0, 1, 2, 3].filter((n) => n <= current).map((n) => btn(`${n === number ? '• ' : ''}${NUM[n]} чтв`, `${prefix}${n}`));
     return row;
   },
 
@@ -230,7 +232,8 @@ export const gradeMethods = {
         if (!s) return '<td>—</td>';
         if (s.five) return `<td>${s.finalMark ? finalChip(s) : fmtAvg(avg5(s))}</td>`;
         const sc = score(s);
-        const fm = s.finalMark ? ` <b>(${s.finalMark})</b>` : '';
+        // выставленная за четверть оценка — значком (если в таблицах значки работают), иначе в скобках
+        const fm = s.finalMark ? (tablesOk() && /^[1-5]$/.test(String(s.finalMark)) ? ` ${chip5(String(s.finalMark))}` : ` <b>(${s.finalMark})</b>`) : '';
         return `<td>${sc ?? '—'}${fm}</td>`;
       }).join('');
       return `<tr><td>${esc(subjLabel(name))}</td>${cells}</tr>`;
@@ -239,7 +242,7 @@ export const gradeMethods = {
     const h = `<h2>📅 Итог ${ctx ? `${ctx.studyYear}/${ctx.studyYear + 1}` : 'за год'}</h2>`
       + `<table bordered striped><tr><th>Предмет</th>${head}</tr>${rows}</table>`
       + (qs.some((q) => q?.five) ? '<p><i>Оценка за четверть, а пока её нет — средняя.</i></p>'
-        : '<p><i>Число — баллы за четверть, в скобках — выставленная оценка.</i></p>');
+        : `<p><i>Число — баллы за четверть, ${tablesOk() ? 'значок' : 'в скобках'} — выставленная оценка.</i></p>`);
     return { html: h, markup: kb([[btn('◀ Оценки', 'gl:0'), btn('◀ Профиль', 'pf')]]) };
   },
 

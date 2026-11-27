@@ -31,16 +31,8 @@ export const SEC_HEADERS = {
 };
 
 
-export const APP_HTML = `<!DOCTYPE html>
-<html lang="ru">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<meta name="referrer" content="no-referrer">
-<title>Schedule</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
-<style>
-  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+// Общее для всех окон (вход, PIN, «Слова»): тема день/ночь и кнопка солнце/луна
+export const THEME_CSS = `  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { height: 100%; }
   body { margin: 0; font: 16px/1.4 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
   ::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
@@ -58,7 +50,21 @@ export const APP_HTML = `<!DOCTYPE html>
   .t-light .tt .moon { opacity: 1; transform: none; }
   .badge { width: 72px; height: 72px; border-radius: 22px; background: var(--soft); display: flex; align-items: center; justify-content: center; }
   .hide { display: none !important; }
-  /* PIN */
+`;
+export const TOGGLE_SVG = '<svg class="sun" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/>'
+  + '<path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>'
+  + '<svg class="moon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1z" fill="currentColor"/></svg>';
+
+export const APP_HTML = `<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Schedule</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+${THEME_CSS}  /* PIN */
   .pin { align-items: center; padding-bottom: 36px; }
   .pin h1 { font-size: 22px; margin: 18px 0 0; }
   .sub { font-size: 15px; color: var(--muted); }
@@ -132,9 +138,7 @@ export const APP_HTML = `<!DOCTYPE html>
 <div id="out" class="screen hide"><div class="msg bad" id="outMsg" style="margin-top:40px"></div></div>
 <script src="/app.js"></script>
 </body>
-</html>`.replaceAll('TOGGLE', '<svg class="sun" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/>'
-  + '<path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>'
-  + '<svg class="moon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1z" fill="currentColor"/></svg>');
+</html>`.replaceAll('TOGGLE', TOGGLE_SVG);
 
 export const APP_JS = `(function () {
   var tg = window.Telegram && window.Telegram.WebApp;

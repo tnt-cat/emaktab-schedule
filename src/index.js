@@ -4,6 +4,7 @@ import { BotLogic } from './logic.js';
 import { esc } from './render.js';
 import { FakeEmaktab } from './sandbox.js';
 import { APP_HTML, APP_JS, SEC_HEADERS, checkInitData } from './app.js';
+import { WORDS_HTML, WORDS_JS } from './words_app.js';
 
 async function webhookSecret(env, kind = 'webhook') {
   const data = new TextEncoder().encode(`${kind}:${env.BOT_TOKEN}`);
@@ -233,6 +234,7 @@ export class Bot extends DurableObject {
   userWipeById(id) { return this.logic.getUsers().then((u) => (u[id] ? userStub(this.e, id, u[id]).userWipe() : false)); }
   // окно входа: подпись Telegram уже проверена, uid — настоящий
   async app(uid, body) {
+    if (body.m === 'words') return this.wordsApp(uid, body);
     await this.logic.countReq('app');
     // не больше 10 запросов из окна за 10 минут с одного аккаунта
     const key = `appRate:${uid}`;
@@ -248,6 +250,19 @@ export class Bot extends DurableObject {
       return userStub(this.e, uid, rec).userApp(body);
     }
     return { ok: false, msg: 'Неизвестное окно.', done: true };
+  }
+  // окно «Слова»: свой лимит (упражнения шлют ответ на каждое слово), слова — в ячейке того, кто открыл
+  async wordsApp(uid, body) {
+    const key = `wordsRate:${uid}`;
+    const r = (await this.c.storage.get(key)) || { n: 0, since: Date.now() };
+    if (Date.now() - r.since > 10 * 60 * 1000) { r.n = 0; r.since = Date.now(); }
+    r.n++;
+    await this.c.storage.put(key, r);
+    if (r.n > 400) return { ok: false, msg: 'Слишком много запросов. Передохни 10 минут.' };
+    if (String(uid) === String(this.e.OWNER_ID)) return this.logic.wordsApi(body);
+    const rec = (await this.logic.getUsers())[uid];
+    if (!rec || ((await this.c.storage.get('blocked')) || {})[uid]) return { ok: false, msg: 'Нет доступа.', done: true };
+    return userStub(this.e, uid, rec).userWords(body);
   }
   // генератор записал новый ключ в Cloudflare: будим всех — они перешифруются
   async keyDone() {
@@ -295,6 +310,7 @@ export class Bot extends DurableObject {
   userExport(sel, quarter) { return this.profile ? this.logic.exportGrades(sel, quarter) : { error: 'Нет данных.' }; }
   userDump() { return this.profile ? this.logic.rawDump() : null; }
   userRefresh(ownerTables) { return this.profile ? this.logic.refreshUi(ownerTables) : null; }
+  userWords(body) { return this.profile ? this.logic.wordsApi(body) : { ok: false, msg: 'Нет доступа.', done: true }; }
   userApp(body) { return this.profile ? this.logic.appLogin(body) : { ok: false, msg: 'Нет доступа.', done: true }; }
   // отпечаток ключа, которым зашифрован пароль (заодно перешифровывает, если ключ сменился); null — пароля нет
   async userKeyFp() {
@@ -366,6 +382,12 @@ export default {
     if (url.pathname === '/app' && request.method === 'GET') {
       return new Response(APP_HTML, { headers: { ...SEC_HEADERS, 'Content-Type': 'text/html; charset=utf-8' } });
     }
+    if (url.pathname === '/words' && request.method === 'GET') {
+      return new Response(WORDS_HTML, { headers: { ...SEC_HEADERS, 'Content-Type': 'text/html; charset=utf-8' } });
+    }
+    if (url.pathname === '/words.js' && request.method === 'GET') {
+      return new Response(WORDS_JS, { headers: { ...SEC_HEADERS, 'Content-Type': 'application/javascript; charset=utf-8' } });
+    }
     if (url.pathname === '/app.js' && request.method === 'GET') {
       return new Response(APP_JS, { headers: { ...SEC_HEADERS, 'Content-Type': 'application/javascript; charset=utf-8' } });
     }
@@ -374,15 +396,19 @@ export default {
       const origin = request.headers.get('Origin');
       if (origin && origin !== url.origin) return json({ ok: false, msg: 'Запрещено.' }, 403);
       const raw = await request.text();
-      if (raw.length > 8192) return json({ ok: false, msg: 'Слишком большой запрос.' }, 413);
+      if (raw.length > 16384) return json({ ok: false, msg: 'Слишком большой запрос.' }, 413);
       let body;
       try { body = JSON.parse(raw); } catch { return json({ ok: false, msg: 'Плохой запрос.' }, 400); }
-      const who = await checkInitData(body?.initData, env.BOT_TOKEN);
+      const words = body?.m === 'words';
+      if (!words && raw.length > 8192) return json({ ok: false, msg: 'Слишком большой запрос.' }, 413);
+      // окно «Слова» бывает открыто долго — подпись Telegram годится 12 часов; вход и PIN — 10 минут
+      const who = await checkInitData(body?.initData, env.BOT_TOKEN, words ? 12 * 3600 : 600);
       if (!who) return json({ ok: false, msg: 'Открой окно из Telegram — через кнопку в боте.', done: true }, 403);
       if (who.expired) return json({ ok: false, msg: 'Окно открыто слишком давно. Закрой его и нажми кнопку в боте снова.', done: true });
       const clean = {
         m: String(body.m || ''), nonce: String(body.n || '').slice(0, 64), pin: String(body.pin || '').slice(0, 12), pin2: String(body.pin2 || '').slice(0, 12),
         login: String(body.login || '').slice(0, 100), password: String(body.password || '').slice(0, 100), remember: body.remember !== false,
+        ...(words ? { act: String(body.act || '').slice(0, 10), text: String(body.text || '').slice(0, 12000), id: String(body.id || '').slice(0, 20), ok: body.ok === true } : {}),
       };
       try {
         return json(await mainStub(env).app(who.uid, clean));

@@ -480,7 +480,7 @@ export const bookMethods = {
     const ids = Object.keys(b.items);
     const done = ids.filter((id) => b.items[id].s !== 'wait').length;
     const fin = done === ids.length;
-    const books = Object.fromEntries((await Promise.all(ids.map((id) => this.s.get(`book:${id}`)))).filter(Boolean).map((x) => [x.id, x]));
+    const books = b.fake || Object.fromEntries((await Promise.all(ids.map((id) => this.s.get(`book:${id}`)))).filter(Boolean).map((x) => [x.id, x]));
     if (b.kind === 'one' && fin) {
       const [id] = ids, it = b.items[id], book = books[id];
       if (it.s === 'ok' && book) return { text: `🔄 <b>Обработал заново</b>\n\n${this.bookReadyText(book).replace(/^✅ <b>Книга готова<\/b>\n\n/, '')}`, markup: kb([[btn('◀ Книги', 'sm:bk')]]) };
@@ -494,11 +494,32 @@ export const bookMethods = {
       if (it.s === 'fail') return `❌ ${name} — ${esc(String(it.err || 'ошибка').slice(0, 80))}`;
       return `✅ ${name}${b.kind === 'search' || !book ? '' : `\n      ${this.bookStats(book)}`}`;
     };
-    const text = `<b>${fin ? title[1] : title[0]}</b> · ${done} из ${ids.length}\n${bar(done, ids.length)}\n\n${ids.map(line).join('\n')}`
+    const text = `<b>${fin ? title[1] : title[0]}</b>${b.fake ? ' <i>(демо)</i>' : ''} · ${done} из ${ids.length}\n${bar(done, ids.length)}\n\n${ids.map(line).join('\n')}`
       + (fin ? (b.kind === 'search' ? '\n\nПиши, например: <code>найди клетка</code>' : '') : '\n\n<i>Пока идёт обработка, старые версии работают. 3–10 минут.</i>');
     const failed = ids.filter((id) => b.items[id].s === 'fail').slice(0, 4);
     const rows = fin ? [...failed.map((id) => [btn(`🔄 Повторить: ${books[id]?.target?.name || 'книга'}`.slice(0, 40), b.kind === 'search' ? 'bsi' : `brp:${id}`)]), [btn('◀ Книги', 'sm:bk')]] : [];
     return { text, markup: kb(rows) };
+  },
+
+  // Имитация «🔄 Обновить все книги» для /test: придуманные книги, ничего не перечитывается
+  async bookBatchDemo() {
+    const mk = (id, name, file, pages, paras, tasks) => ({ id, name: file, pages: Array(pages).fill('x'), paras: Object.fromEntries(Array.from({ length: paras }, (_, i) => [i + 1, [1, 2]])),
+      tasks: { 5: Array(tasks).fill([1, 'x']) }, target: { type: 's', id, name } });
+    const fake = { d1: mk('d1', 'ОГП', 'основы_государства_и_права_10_класс.pdf', 128, 30, 71), d2: mk('d2', 'Вс.истор', 'всемирная_история_10_класс.pdf', 180, 31, 90),
+      d3: mk('d3', 'Химия', 'химия_10_класс.pdf', 160, 40, 120) };
+    const b = { kind: 'upd', fake, items: { d1: { s: 'wait' }, d2: { s: 'wait' }, d3: { s: 'wait' } }, at: Date.now() };
+    let { text, markup } = await this.batchHtml(b);
+    const r = await this.tg.send(this.owner, text, { reply_markup: markup });
+    const id = r?.result?.message_id;
+    const step = async (k, patch) => {
+      await new Promise((ok) => setTimeout(ok, this.demoDelay ?? 1500));
+      b.items[k] = patch;
+      ({ text, markup } = await this.batchHtml(b));
+      if (id) await this.tg.call('editMessageText', { chat_id: this.owner, message_id: id, text, parse_mode: 'HTML', reply_markup: markup });
+    };
+    await step('d1', { s: 'ok' });
+    await step('d2', { s: 'ok' });
+    await step('d3', { s: 'fail', err: 'не уложилась по времени (демо)' });
   },
 
   async batchShow(b) {
@@ -1070,7 +1091,7 @@ export const bookMethods = {
         await this.s.put(`bookjob:${a}`, job);
         const r = await this.dispatchBook(job, channel);
         if (!r.ok) { await this.s.delete(`bookjob:${a}`); await editText(`⚠️ Не смог запустить: ${esc(r.error)}`); return true; }
-        await this.batchStart('one', [a], msgId);
+        await this.batchStart('one', [a], null); // отдельным сообщением: «чистый чат» его не удалит
         return true;
       }
       case 'brpa': { // обновить все книги разом (после новой версии обработки)
@@ -1085,7 +1106,9 @@ export const bookMethods = {
           else await this.s.delete(`bookjob:${book.id}`);
         }
         if (!ids.length) { await editText('⚠️ Не смог запустить обработку на GitHub.'); return true; }
-        await this.batchStart('upd', ids, msgId);
+        await this.batchStart('upd', ids, null);
+        const s = await this.booksMenu();
+        await editText(s.text, s.markup); // меню книг остаётся как было
         return true;
       }
       case 'bre': {

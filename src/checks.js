@@ -14,20 +14,19 @@ const b64 = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
 // run — что откроет кнопка «▶️ Проверить» в пункте:
 //   demo: текст, который «нажмётся» в демо; op: действие демо; web: окна мини-аппа; main: экран твоего бота
 export const CHECKS = {
-  ver: '28.11-c',
+  ver: '28.11-d',
   items: [
-    ['aion', 'ИИ отвечает только когда позвал: «💬 Чат с ИИ», «вопрос: …» / «ии …», свайп. Обычный текст («почему небо голубое?») ИИ не трогает.', null],
-    ['aimem', '«💬 Чат с ИИ»: назови имя и возраст, задай 5 вопросов, спроси «как меня зовут?» — помнит (последние 6 вопросов).', { main: 'ai' }],
-    ['aibook', 'В чате с ИИ: «расскажи 11 тему по огп коротко» — отвечает по учебнику (сверху «📚 по учебнику: ОГП · …»), не путает с ОГЭ.', { main: 'ai' }],
-    ['q1', 'Профиль → оценки → «1 чтв»: без ошибки «null».', { main: 'profile' }],
-    ['nowords', 'Слов больше нет: ни в «Учёбе», ни в настройках, ни в сводке.', null],
-    ['pics', 'Окна PIN и входа: свои картинки (замок с кнопками, календарь с галочкой) — в тёмной и светлой теме.', { web: ['pin', 'login'] }],
-    ['packa', '⚙️ → «🗜 Сжатие оценок: стопкой» → в профиле одинаковые оценки одной плиткой-стопкой с числом.', { main: 'settings' }],
-    ['packb', 'Ещё раз нажми → «точками»: под оценкой точки (больше 5 — числом). Ещё раз — выключено, как раньше.', { main: 'settings' }],
-    ['bkmsg', '📚 Книги → «🔄 Обновить все книги»: одно сообщение, оно само обновляется (⏳ → ✅), без сообщения про каждую книгу.', { main: 'books' }],
-    ['bkcard', 'Карточка книги и «Книга готова» — новое оформление.', { main: 'books' }],
+    ['words', '«Учёба» → «🔤 Слова»: окно открывается; добавь слова, попробуй карточки, тест, написать, собери, на слух.', { main: 'study' }],
+    ['wordsui', 'Окно «Слова»: тёмная (серая) и светлая тема, солнце/луна, после занятия — итог.', { main: 'study' }],
+    ['year', 'Итог за год: выставленная оценка значком (а не «(3)»); в «Оценках» вкладки четвертей с иконкой номера.', { main: 'year' }],
+    ['packa', 'Демо: профиль со сжатием «стопкой» — одинаковые оценки одной плиткой с числом в кружке.', { op: 'packa' }],
+    ['packb', 'Демо: профиль со сжатием «точками» — под оценкой точки (больше 5 — числом).', { op: 'packb' }],
+    ['bkdemo', 'Имитация «🔄 Обновить все книги»: одно сообщение само обновляется ⏳ → ✅ / ❌ (книги не перечитываются).', { main: 'bookdemo' }],
+    ['bkreal', 'Настоящее «🔄 Обновить все книги» / «Обработать заново»: сообщение о ходе больше не пропадает из чата.', { main: 'books' }],
+    ['aicode', 'ИИ: «ии сделай калькулятор на python» — короткий код, без «я не могу».', null],
   ],
 };
+
 const ST = { ok: '✅', bad: '❌' };
 
 // Списки проверок: основной и книги (у каждого своя версия, свои отметки и свой файл на GitHub)
@@ -199,6 +198,9 @@ export const testMethods = {
       if (run.main === 'books') { const sc = await this.booksMenu(); await this.tg.send(this.owner, sc.text, { reply_markup: sc.markup }); }
       else if (run.main === 'profile') await this.tg.sendRich(this.owner, await this.profileScreen(), { reply_markup: this.profileMarkup() });
       else if (run.say) { this.msgId = 0; await this.onText(run.say); } // как будто ты написал это своему боту
+      else if (run.main === 'bookdemo') await this.bookBatchDemo();
+      else if (run.main === 'study') { const sc = await this.studyScreen(); await this.tg.send(this.owner, sc.text, { reply_markup: sc.markup }); }
+      else if (run.main === 'year') { const sc = await this.yearScreen(); await this.tg.sendRich(this.owner, sc.html, { reply_markup: sc.markup }); }
       else if (run.main === 'settings') { const sc = await this.settingsMenu(); await this.tg.send(this.owner, sc.text, { reply_markup: sc.markup }); }
       else if (run.main === 'ai') { const sc = await this.aiScreen(); await this.tg.send(this.owner, sc.text, { reply_markup: sc.markup }); }
       else if (run.main === 'pult') await this.onAdmin({ message: { message_id: 0, chat: { id: Number(this.owner) }, text: '/pult' } }, this.owner);

@@ -420,6 +420,11 @@ check('Иконки: после выбора способа 3 — в табли�
 await bot.handleUpdate(msg('👤 Профиль')); c = take();
 const pt = (text(c[0]).split('Оценки и баллы</summary>')[1] || '');
 check('Профиль: при рабочем способе оценки таблицей со значками', pt.startsWith('<table bordered><tr><th>Предмет</th><th>Б.</th><th>Оценки</th></tr>') && (pt.match(/<tr>/g) || []).length === 19 && /<td><b>(?:[^<\s]+\s|<tg-emoji[^>]*>[^<]*<\/tg-emoji>\S*\s?)?Рус\.яз\*<\/b><\/td><td>27<\/td><td><tg-emoji/.test(pt) && pt.includes('</tg-emoji>\u00a0'));
+await bot.handleUpdate(cb('gy')); c = take();
+check('Итог за год: выставленная оценка значком, а не «(3)»', /Алгебра<\/td><td>60 <tg-emoji emoji-id="[^"]+">/.test(text(c[0])) && !/\(3\)/.test(text(c[0])));
+await bot.handleUpdate(cb('gl:0')); c = take();
+const tabs = kbOf(c[0]).filter((b) => /^gl:\d$/.test(b.callback_data));
+check('Вкладки четвертей: номер своей иконкой', tabs.length >= 1 && tabs.every((b) => b.icon_custom_emoji_id && /чтв/.test(b.text) && !/\d/.test(b.text)));
 await bot.handleUpdate(cb('et:0')); take();
 await bot.handleUpdate(msg('⚙️ Настройки')); c = take();
 check('Настройки: переключатель значков', kbOf(c[0]).some((b) => b.callback_data === 'se' && /: вкл/.test(b.text)));
@@ -431,6 +436,18 @@ check('Значки оценок выключены → оценки цифра�
 await bot.handleUpdate(cb('se')); c = take();
 const seOn = c.find((x) => x.method === 'editMessageText');
 check('Включение значков: меню сразу с иконками и «вкл»', JSON.stringify(seOn.payload).includes('icon_custom_emoji_id') && JSON.stringify(seOn.payload).includes(': вкл'));
+{ // сжатие оценок вживую: наборы gpa/gpb грузятся, профиль после «🗜 Сжатие» — меньше значков, но они есть
+  await storage.delete('emojiMap');
+  await bot.handleUpdate(msg('👤 Профиль')); c = take();
+  const before = (text(c[0]).match(/<tg-emoji/g) || []).length;
+  await bot.handleUpdate(cb('spk')); take();
+  const em = await storage.get('emojiMap');
+  await bot.handleUpdate(msg('👤 Профиль')); c = take();
+  const after = (text(c[0]).match(/<tg-emoji/g) || []).length;
+  check('Сжатие вживую: наборы стопкой и точками загружены', Object.keys(em.packA || {}).length === 180 && Object.keys(em.packB || {}).length === 180);
+  check('Сжатие вживую: в профиле значки есть, и их меньше', after > 10 && after < before);
+  await bot.handleUpdate(cb('spk')); take(); await bot.handleUpdate(cb('spk')); take();
+}
 server.emojiSet = false;
 await storage.delete('emojiMap');
 
@@ -657,17 +674,20 @@ await bot.handleUpdate(cb(rep.callback_data)); take();
 check('Замена: старая удалена (и с GitHub)', !(await storage.get(`book:${bid}`)) && server.gh.some((g) => g.method === 'DELETE' && g.path.endsWith('/releases/assets/7')));
 const bk = [...(await storage.list({ prefix: 'book:' })).values()][0];
 server.gh.length = 0;
-await bot.handleUpdate(cb(`brp:${bk.id}`)); take();
+await bot.handleUpdate(cb(`brp:${bk.id}`)); c = take();
+const progId = c.find((x) => x.method === 'sendMessage' && /Обрабатываю заново/.test(text(x)))?.result_id;
+check('«Обработать заново»: ход — отдельным сообщением, «чистый чат» его не тронет', !!progId && !((await storage.get('screens')) || []).includes(progId));
 check('«Обработать заново»: запуск из релиза с тем же id', server.gh[0]?.body.inputs.release === '1' && server.gh[0].body.inputs.id === bk.id);
 await bot.bookDone({ id: bk.id, ok: true, name: bk.name, size: bk.size, asset: 11, pages: ['R1', 'R2', 'R3'], offset: 0, paras: { 7: [1, 3] } }); c = take();
 const rb = await storage.get(`book:${bk.id}`);
 check('…книга обновилась, привязка осталась', /Обработал заново/.test(text(c[0])) && rb.pages[0] === 'R1' && rb.paras[7] && rb.target?.type === 's');
-check('…«Обработал заново» — в том же сообщении, а не новым', c.length === 1 && c[0].method === 'editMessageText' && c[0].payload.message_id === 7);
+check('…«Обработал заново» — в том же сообщении, а не новым', c.length === 1 && c[0].method === 'editMessageText' && c[0].payload.message_id === progId);
 { // «Обновить все книги»: одно сообщение, оно обновляется по мере готовности
   await storage.put('book:zz2', { ...rb, id: 'zz2', asset: 12, target: { type: 's', id: '99', name: 'Химия' }, name: 'химия_10_класс.pdf' });
   server.gh.length = 0;
   await bot.handleUpdate(cb('brpa')); c = take();
-  check('Обновить все: одно сообщение «Обновляю книги · 0 из 2»', c.filter((x) => x.method === 'editMessageText' && /Обновляю книги<\/b> · 0 из 2/.test(text(x))).length === 1 && server.gh.length === 2);
+  check('Обновить все: одно новое сообщение «Обновляю книги · 0 из 2», меню книг на месте', c.filter((x) => x.method === 'sendMessage' && /Обновляю книги<\/b> · 0 из 2/.test(text(x))).length === 1
+    && c.some((x) => x.method === 'editMessageText' && /Книги на GitHub/.test(text(x))) && server.gh.length === 2);
   await bot.bookDone({ id: bk.id, ok: true, name: bk.name, size: bk.size, asset: 13, pages: ['R1', 'R2'], offset: 0, paras: { 1: [1, 2] } }); c = take();
   check('Обновить все: готова одна — то же сообщение «1 из 2», нового нет', c.length === 1 && c[0].method === 'editMessageText' && /1 из 2/.test(text(c[0])) && /✅/.test(text(c[0])) && /⏳/.test(text(c[0])));
   await bot.bookDone({ id: 'zz2', ok: false, error: 'упало' }); c = take();
@@ -676,6 +696,10 @@ check('…«Обработал заново» — в том же сообщен�
   await bot.handleUpdate(cb(`bo:${bk.id}`)); c = take();
   check('Карточка книги: название предмета, файл без «_» и «.pdf», строки со значками', /<b>Рус/.test(text(c[0])) && /📄 Страниц: <b>2<\/b>/.test(text(c[0])) && /💾 Размер:/.test(text(c[0])) && !/\.pdf/.test(text(c[0])));
   await storage.delete('book:zz2');
+  bot.demoDelay = 0;
+  await bot.bookBatchDemo(); c = take();
+  check('Демо «Обновить все книги»: одно сообщение, 3 правки до «Книги обновлены (демо)»', c.filter((x) => x.method === 'sendMessage').length === 1
+    && c.filter((x) => x.method === 'editMessageText').length === 3 && /Книги обновлены<\/b> <i>\(демо\)<\/i> · 3 из 3/.test(text(c.at(-1))) && !(await storage.get('book:d1')));
 }
 await bot.handleUpdate(cb('sm:bk')); c = take();
 check('Настройки → Книги: сколько занято из 2 ГБ', /1 шт · 4,0 МБ из 2 ГБ/.test(text(c[0])) && /рус п18 №5/.test(text(c[0])));
@@ -1353,7 +1377,21 @@ check('Без сайта: можно записать своё задание', 
   await bot.handleUpdate(msg('слова: apple — яблоко; table — стол')); c = take();
   check('Слова убраны: «слова: …» не добавляет слов', !c.some((x) => /Добавил слов/.test(text(x))) && !(await storage.list({ prefix: 'word:' })).size);
   const st = await bot.studyScreen();
-  check('Слова убраны: в «Учёбе» и настройках нет кнопки «Слова»', !JSON.stringify(st.markup).includes('wd:') && !JSON.stringify((await bot.settingsMenu()).markup).includes('wd:'));
+  check('Слова: в «Учёбе» кнопка мини-приложения «🔤 Слова» (/words)', st.markup.inline_keyboard.flat().some((b) => b.web_app?.url.endsWith('/words')) && !JSON.stringify(st.markup).includes('wd:'));
+  // данные окна «Слова»: добавить, повтор не добавляется, ответ двигает интервал, ошибка — снова завтра, удалить
+  let r = await bot.wordsApi({ act: 'add', text: 'apple — яблоко\ntable - стол; cat = кошка' });
+  check('Слова (окно): добавил 3 слова строками', r.ok && r.added === 3 && r.words.length === 3);
+  r = await bot.wordsApi({ act: 'add', text: 'apple — яблоко' });
+  check('Слова (окно): повтор не добавляется', r.added === 0 && r.skipped === 1);
+  check('Слова (окно): непонятный текст — подсказка', !(await bot.wordsApi({ act: 'add', text: 'просто текст' })).ok);
+  const ap = r.words.find((w) => w.w === 'apple');
+  r = await bot.wordsApi({ act: 'res', id: ap.id, ok: true });
+  check('Слова (окно): знаю — повторить позже', r.ok && r.box === 1 && r.due > todayISO());
+  r = await bot.wordsApi({ act: 'res', id: ap.id, ok: false });
+  check('Слова (окно): ошибся — снова завтра, с начала', r.box === 0 && (await storage.get(`word:${ap.id}`)).bad === 1);
+  r = await bot.wordsApi({ act: 'del', id: ap.id });
+  check('Слова (окно): удалить', r.words.length === 2 && !(await storage.get(`word:${ap.id}`)));
+  for (const w of r.words) await storage.delete(`word:${w.id}`);
   const d = await bot.digestHtml(todayISO());
   check('Сводка: кнопки открывают задание (📖 N → карточка), а не отмечают', JSON.stringify(d.markup).includes('"hi:') && !JSON.stringify(d.markup).includes('✅'));
   {
@@ -1430,14 +1468,16 @@ check('Без сайта: можно записать своё задание', 
   check('Демо: «Поменять расписание» → сообщение об изменении', c.some((x) => /Расписание обновилось/.test(text(x))));
   await bot.handleUpdate(tcb('tst:list')); c = take();
   check('Что проверить: тот же месседж меняется, демо-сообщения убраны', ed(c).some((x) => /Что проверить/.test(text(x))) && c.some((x) => x.method === 'deleteMessages'));
-  await bot.handleUpdate(tcb('tst:i:pics')); c = take();
+  await bot.handleUpdate(tcb('tst:i:year')); c = take();
   const itp = ed(c)[0];
-  check('Пункт про PIN: сразу кнопка, открывающая окно PIN', kbOf(itp).some((b) => b.web_app?.url.includes('m=pin')));
+  check('Пункт: сразу кнопка проверки (Итог за год)', kbOf(itp).some((b) => b.callback_data === 'tst:run:year'));
+  await bot.handleUpdate(tcb('tst:run:year')); c = take();
+  check('«▶️ Проверить» в пункте про итог — открывает «Итог»', c.some((x) => /Итог/.test(text(x))));
   await bot.handleUpdate(tcb('tst:i:packa')); c = take();
   const it1 = ed(c)[0];
   check('Пункт: «▶️ Проверить», «Работает» / «Не работает» / коммент', kbOf(it1).some((b) => b.callback_data === 'tst:run:packa') && kbOf(it1).some((b) => b.callback_data.startsWith('tst:bad:')) && kbOf(it1).some((b) => b.callback_data.startsWith('tst:cm:')));
   await bot.handleUpdate(tcb('tst:run:packa')); c = take();
-  check('«▶️ Проверить» — открывает нужный экран (настройки)', c.some((x) => /Настройки/.test(text(x))));
+  check('«▶️ Проверить» (сжатие) — профиль демо со сжатием «стопкой»', c.some((x) => /Демо Ученик/.test(text(x))) && (await sb.settings()).pack === 'a');
   server.gh.length = 0;
   await bot.handleUpdate(tcb('tst:bad:packa')); c = take();
   check('«Не работает» → просьба написать в том же сообщении (без новых), запись на GitHub', ed(c).some((x) => /Напиши, что не так/.test(text(x))) && !c.some((x) => x.method === 'sendMessage')

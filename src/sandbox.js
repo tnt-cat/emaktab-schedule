@@ -136,6 +136,12 @@ export const sandboxMethods = {
       return;
     }
     if (op === 'digest') return this.sendDigest({ auto: false });
+    if (op === 'packa' || op === 'packb') { // сжатие оценок: профиль демо стопкой / точками
+      await this.s.put('settings', { ...(await this.settings()), pack: op.slice(-1) });
+      await this.loadEmoji();
+      await this.tg.sendRich(this.owner, await this.profileScreen(), { reply_markup: this.profileMarkup() });
+      return;
+    }
   },
 
   // Выход из демо: убрать из чата всё, что прислал демо-бот
