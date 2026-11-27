@@ -177,8 +177,17 @@ def fallback(label):
 
 
 def call(method, data=None, files=None):
+    fails = 0
     while True:
-        r = requests.post(f"{API}/{method}", data=data, files=files, timeout=60).json()
+        try:
+            r = requests.post(f"{API}/{method}", data=data, files=files, timeout=60).json()
+        except requests.exceptions.RequestException as e:  # связь оборвалась — ждём и повторяем
+            fails += 1
+            if fails > 5:
+                raise
+            print(f"  связь оборвалась ({e.__class__.__name__}) — повтор через {5 * fails} с")
+            time.sleep(5 * fails)
+            continue
         if r.get("ok"):
             return r["result"]
         retry = r.get("parameters", {}).get("retry_after")
