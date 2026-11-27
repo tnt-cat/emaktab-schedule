@@ -396,7 +396,7 @@ export const bookMethods = {
         };
         await this.s.put(`book:${data.id}`, upd);
         if (data.search) await this.saveBookSearch(data.id, data.search);
-        if (!(job.batch && (await this.batchMark(data.id, { s: 'ok' })))) await this.reply(`🔄 Обработал заново.\n\n${this.bookReadyText(upd)}`);
+        if (!(job.batch && (await this.batchMark(data.id, { s: 'ok' })))) await this.tg.sendRich(this.owner, this.bookReadyHtml(upd, '🔄 Обработал заново'));
         if (icons.length && !icons.some((ic) => ic.names.length)) await this.askIconNames(data.id, 0);
         return { ok: true };
       }
@@ -423,8 +423,7 @@ export const bookMethods = {
     if (t && !dup) {
       book.target = { type: t.type, id: t.id, name: t.name };
       await this.s.put(`book:${book.id}`, book);
-      const ed = job.msgId ? await this.tg.call('editMessageText', { chat_id: this.owner, message_id: job.msgId, text: this.bookReadyText(book), parse_mode: 'HTML' }) : null;
-      if (!ed || ed.ok === false) await this.reply(this.bookReadyText(book));
+      await this.showBookRich(job.msgId, this.bookReadyHtml(book), kb([[btn('📚 Все книги', 'bkm')]])); // «Принял» превращается в карточку
       await this.logEv(`книга готова: ${book.name}`);
       await this.askIconNames(book.id, 0);
     } else {
@@ -442,22 +441,8 @@ export const bookMethods = {
       ...(tasks ? [`✏️ ${tasks} ${plural(tasks, 'задание', 'задания', 'заданий')}`] : [])].join(' · ');
   },
 
-  bookReadyText(b) {
-    const paras = Object.keys(b.paras || {});
-    const ex = b.target?.type === 's' ? (SUBJECT_ALIASES.find(([, al]) => al.includes(norm(b.target.name)))?.[1]?.[1] || norm(b.target.name)) : norm(b.target?.name || '');
-    const tasks = Object.values(b.tasks || {}).reduce((n, v) => n + v.length, 0);
-    const warn = [
-      ...(b.offset ? [`🔢 Номера страниц беру как в книге (в PDF сдвиг на ${b.offset}).`] : []),
-      ...(b.failedPages?.length ? [`⚠️ Telegram не принял страницы: ${b.failedPages.slice(0, 20).join(', ')}${b.failedPages.length > 20 ? '…' : ''} — их бот прислать не сможет.`] : []),
-      ...(b.failedTasks ? [`⚠️ Не загрузились вырезанные задания: ${b.failedTasks} шт. — по ним бот пришлёт всю страницу.`] : []),
-    ];
-    const tries = [`<code>${esc(ex)} стр ${Math.min(10, b.pages.length)}</code>`,
-      ...(paras.length ? [`<code>${esc(ex)} п${paras[0]}</code>`] : []),
-      ...(tasks ? [b.taskKind === 'icons' ? `<code>${esc(ex)} стр ${Object.keys(b.tasks)[0] - (b.offset || 0)} №1</code>` : `<code>${esc(ex)} №${Object.values(b.tasks)[0][0][0]}</code>`] : [])];
-    return `✅ <b>Книга готова</b>\n\n${bookIc(b)} <b>${bookTitle(b)}</b>\n<i>${esc(prettyName(b.name))}</i>\n\n${this.bookStats(b)}`
-      + (warn.length ? `\n\n${warn.join('\n')}` : '')
-      + `\n\n<blockquote>Попробуй: ${tries.join(' · ')}</blockquote>`;
-  },
+  // «Книга готова» — та же карточка с заголовком
+  bookReadyHtml(b, head = '✅ Книга готова') { return this.bookCardHtml(b, head); },
 
   // ---------- одно сообщение о ходе обработки (вместо отдельного про каждую книгу) ----------
   // kind: upd — «Обновить все книги», one — «Обработать заново», search — поиск по словам
@@ -483,8 +468,8 @@ export const bookMethods = {
     const books = b.fake || Object.fromEntries((await Promise.all(ids.map((id) => this.s.get(`book:${id}`)))).filter(Boolean).map((x) => [x.id, x]));
     if (b.kind === 'one' && fin) {
       const [id] = ids, it = b.items[id], book = books[id];
-      if (it.s === 'ok' && book) return { text: `🔄 <b>Обработал заново</b>\n\n${this.bookReadyText(book).replace(/^✅ <b>Книга готова<\/b>\n\n/, '')}`, markup: kb([[btn('◀ Книги', 'sm:bk')]]) };
-      return { text: `❌ <b>Не получилось обработать заново</b>\n\n${esc(it.err || '')}`, markup: kb([[btn('🔄 Повторить', `brp:${id}`)], [btn('◀ Книги', 'sm:bk')]]) };
+      if (it.s === 'ok' && book) return { text: `🔄 <b>Обработал заново</b>\n\n${bookIc(book)} <b>${bookTitle(book)}</b>\n${this.bookStats(book)}`, markup: kb([[btn('📖 Карточка книги', `bo:${id}`), btn('◀ Книги', 'bkm')]]) };
+      return { text: `❌ <b>Не получилось обработать заново</b>\n\n${esc(it.err || '')}`, markup: kb([[btn('🔄 Повторить', `brp:${id}`)], [btn('◀ Книги', 'bkm')]]) };
     }
     const title = { upd: ['🔄 Обновляю книги', '✅ Книги обновлены'], one: ['🔄 Обрабатываю заново', ''], search: ['🔎 Читаю книги для поиска', '🔎 Поиск по словам готов'] }[b.kind] || ['⏳ Обработка', '✅ Готово'];
     const line = (id) => {
@@ -497,7 +482,7 @@ export const bookMethods = {
     const text = `<b>${fin ? title[1] : title[0]}</b>${b.fake ? ' <i>(демо)</i>' : ''} · ${done} из ${ids.length}\n${bar(done, ids.length)}\n\n${ids.map(line).join('\n')}`
       + (fin ? (b.kind === 'search' ? '\n\nПиши, например: <code>найди клетка</code>' : '') : '\n\n<i>Пока идёт обработка, старые версии работают. 3–10 минут.</i>');
     const failed = ids.filter((id) => b.items[id].s === 'fail').slice(0, 4);
-    const rows = fin ? [...failed.map((id) => [btn(`🔄 Повторить: ${books[id]?.target?.name || 'книга'}`.slice(0, 40), b.kind === 'search' ? 'bsi' : `brp:${id}`)]), [btn('◀ Книги', 'sm:bk')]] : [];
+    const rows = fin ? [...failed.map((id) => [btn(`🔄 Повторить: ${books[id]?.target?.name || 'книга'}`.slice(0, 40), b.kind === 'search' ? 'bsi' : `brp:${id}`)]), [btn('◀ Книги', 'bkm')]] : [];
     return { text, markup: kb(rows) };
   },
 
@@ -1000,39 +985,76 @@ export const bookMethods = {
     return { text, markup: kb(rows) };
   },
 
-  bookCard(b) {
+  // Примеры запросов к этой книге: «рус стр 10», «рус п1», «рус №1»
+  bookTries(b) {
+    const paras = Object.keys(b.paras || {});
+    const tasks = Object.values(b.tasks || {}).reduce((n, v) => n + v.length, 0);
+    const ex = b.target?.type === 's' ? (SUBJECT_ALIASES.find(([, al]) => al.includes(norm(b.target.name)))?.[1]?.[1] || norm(b.target.name)) : norm(b.target?.name || '');
+    return [`${ex} стр ${Math.min(10, b.pages.length)}`, ...(paras.length ? [`${ex} п${paras[0]}`] : []),
+      ...(tasks ? [b.taskKind === 'icons' ? `${ex} стр ${Object.keys(b.tasks)[0] - (b.offset || 0)} №1` : `${ex} №${Object.values(b.tasks)[0][0][0]}`] : [])];
+  },
+
+  // Карточка книги — в том же стиле, что профиль: заголовок, таблица, примеры, предупреждения.
+  // head — строка над карточкой («✅ Книга готова», «♻️ Заменил»…)
+  bookCardHtml(b, head = '') {
+    let h = head ? `<p><b>${head}</b></p>` : '';
+    h += `<p><b>${bookIc(b)} ${bookTitle(b)}</b></p><p><i>${esc(prettyName(b.name))}</i></p>`;
     if (b.kind === 'collection') {
       const its = b.items || [];
       const paras = [...new Set(its.map((i) => i.p).filter(Boolean))];
-      return {
-        text: `📸 <b>${esc(b.name)}</b> (задачник из фото)\n\nДля: ${esc(b.target?.name || '—')}\nЗаданий: ${its.length}${paras.length ? `\nПараграфы: ${paras.slice(0, 15).join(', ')}` : ''}`,
-        markup: kb([[btn('📸 Добавить задания', `bca:${b.id}`)], [btn('🗑 Удалить', `bx:${b.id}`), btn('◀ Книги', 'sm:bk')]]),
-      };
+      const rows = [['📸 Заданий из фото', `<b>${its.length}</b>`], ...(paras.length ? [['📖 Параграфы', paras.slice(0, 15).join(', ')]] : [])];
+      return h + `<table bordered>${rows.map(([x, y]) => `<tr><td>${x}</td><td>${y}</td></tr>`).join('')}</table>`;
     }
     const paras = Object.keys(b.paras || {});
     const tasks = Object.values(b.tasks || {}).reduce((n, v) => n + v.length, 0);
-    const rowsTxt = [
-      `📄 Страниц: <b>${b.pages.length}</b>${b.offset ? ` <i>(сдвиг номеров ${b.offset})</i>` : ''}`,
-      `📖 ${b.paraKind === 'toc' ? 'Уроков' : 'Параграфов'}: ${paras.length ? `<b>${paras.length}</b> · §${paras[0]}–§${paras[paras.length - 1]}` : '<i>не нашёл</i>'}`,
-      `✏️ Заданий: <b>${tasks}</b>`,
-      `💾 Размер: <b>${sizeMB(b.size || 0)}</b>`,
-      ...(b.icons?.length ? [`🏷 Значки: ${b.icons.map((ic) => ic.names?.[0] || '—').map(esc).join(', ')}`] : []),
-      ...(b.search?.v ? ['🔎 Поиск по словам: <b>есть</b>'] : []),
+    const rows = [
+      ['📄 Страницы', `<b>${b.pages.length}</b>${b.offset ? ` <i>(в PDF сдвиг ${b.offset})</i>` : ''}`],
+      [`📖 ${b.paraKind === 'toc' ? 'Уроки' : 'Параграфы'}`, paras.length ? `<b>${paras.length}</b> · §${paras[0]}–§${paras[paras.length - 1]}` : '<i>не нашёл</i>'],
+      ['✏️ Задания', tasks ? `<b>${tasks}</b>${b.taskKind === 'icons' ? ' <i>(по значкам)</i>' : ''}` : '<i>не нашёл</i>'],
+      ['🔎 Поиск по словам', b.search?.v ? 'есть' : '<i>нет</i>'],
+      ['💾 Размер', sizeMB(b.size || 0)],
+      ...(b.icons?.length ? [['🏷 Значки', b.icons.map((x) => esc(x.names?.[0] || '—')).join(', ')]] : []),
     ];
-    const text = `${bookIc(b)} <b>${bookTitle(b)}</b>\n<i>${esc(prettyName(b.name))}</i>\n\n${rowsTxt.join('\n')}`
-      + `${b.paraCrops ? '' : '\n\n⚠️ <i>Старая обработка — нажми «🔄 Обработать заново».</i>'}`
-      + '\n\n<i>Заменить книгу — пришли новый PDF.</i>';
+    h += `<table bordered>${rows.map(([x, y]) => `<tr><td>${x}</td><td>${y}</td></tr>`).join('')}</table>`;
+    const warn = [
+      ...(b.paraCrops ? [] : ['Старая обработка — нажми «🔄 Обработать заново», чтобы заработали главы и «вопросы».']),
+      ...(b.failedPages?.length ? [`Telegram не принял страницы: ${b.failedPages.slice(0, 20).join(', ')}${b.failedPages.length > 20 ? '…' : ''} — их бот прислать не сможет.`] : []),
+      ...(b.failedTasks ? [`Не загрузились вырезанные задания: ${b.failedTasks} шт. — по ним бот пришлёт всю страницу.`] : []),
+    ];
+    h += warn.map((w) => `<blockquote>⚠️ ${w}</blockquote>`).join('');
+    h += `<details><summary>💡 Как спросить</summary><ul>${this.bookTries(b).map((t) => `<li><b>${esc(t)}</b></li>`).join('')}</ul></details>`;
+    return h;
+  },
+
+  bookCard(b) {
+    if (b.kind === 'collection') {
+      return { html: this.bookCardHtml(b), markup: kb([[btn('📸 Добавить задания', `bca:${b.id}`)], [btn('🗑 Удалить', `bx:${b.id}`), btn('◀ Книги', 'bkm')]]) };
+    }
     const rows = [];
     if (b.icons?.length) rows.push([btn('🏷 Названия значков', `bn:${b.id}:0`)]);
     rows.push([btn('🔄 Обработать заново', `brp:${b.id}`)]);
-    rows.push([btn('🗑 Удалить', `bx:${b.id}`), btn('◀ Книги', 'sm:bk')]);
-    return { text, markup: kb(rows) };
+    rows.push([btn('🗑 Удалить', `bx:${b.id}`), btn('◀ Книги', 'bkm')]);
+    return { html: this.bookCardHtml(b), markup: kb(rows) };
+  },
+
+  // Показать карточку в этом сообщении; не вышло (сообщение другого вида или удалено) — новым, старое убрать
+  async showBookRich(msgId, html, markup) {
+    if (msgId) {
+      const r = await this.tg.call('editMessageText', { chat_id: this.owner, message_id: msgId, rich_message: { html }, ...(markup ? { reply_markup: markup } : {}) });
+      if (r?.ok !== false || /not modified/i.test(r?.description || '')) return r;
+      await this.tg.deleteMany(this.owner, [msgId]).catch(() => {});
+    }
+    return this.tg.sendRich(this.owner, html, markup ? { reply_markup: markup } : {});
   },
 
   async onBookCallback(kind, a, b, c, msgId) {
-    const editText = (text, markup) => this.tg.call('editMessageText', {
-      chat_id: this.owner, message_id: msgId, text, parse_mode: 'HTML', ...(markup ? { reply_markup: markup } : {}),
-    });
+    // правка сообщения; если не вышло (это была карточка-rich или сообщение удалено) — новое, старое убрать
+    const editText = async (text, markup) => {
+      const r = await this.tg.call('editMessageText', { chat_id: this.owner, message_id: msgId, text, parse_mode: 'HTML', ...(markup ? { reply_markup: markup } : {}) });
+      if (r?.ok !== false || /not modified/i.test(r?.description || '')) return r;
+      if (msgId) await this.tg.deleteMany(this.owner, [msgId]).catch(() => {});
+      return this.tg.send(this.owner, text, markup ? { reply_markup: markup } : {});
+    };
     switch (kind) {
       case 'bk': { // привязать
         const book = await this.s.get(`book:${a}`);
@@ -1048,7 +1070,7 @@ export const bookMethods = {
           await this.collectionAddMode(book.id);
           return true;
         }
-        await editText(this.bookReadyText(book));
+        await this.showBookRich(msgId, this.bookReadyHtml(book), kb([[btn('📚 Все книги', 'bkm')]]));
         await this.askIconNames(book.id, 0);
         return true;
       }
@@ -1060,7 +1082,7 @@ export const bookMethods = {
         await this.ghDeleteAsset(old.asset);
         await this.s.delete(`book:${old.id}`);
         await this.s.put(`book:${a}`, book);
-        await editText(`♻️ Заменил.\n\n${this.bookReadyText(book)}`);
+        await this.showBookRich(msgId, this.bookReadyHtml(book, '♻️ Заменил — книга готова'), kb([[btn('📚 Все книги', 'bkm')]]));
         await this.askIconNames(book.id, 0);
         return true;
       }
@@ -1123,6 +1145,11 @@ export const bookMethods = {
         const book = await this.s.get(`book:${a}`);
         if (!book) return 'Книга не найдена';
         const s = this.bookCard(book);
+        await this.showBookRich(msgId, s.html, s.markup);
+        return true;
+      }
+      case 'bkm': { // «◀ Книги» из карточки
+        const s = await this.booksMenu();
         await editText(s.text, s.markup);
         return true;
       }

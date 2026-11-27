@@ -692,9 +692,13 @@ check('…«Обработал заново» — в том же сообщен�
   check('Обновить все: готова одна — то же сообщение «1 из 2», нового нет', c.length === 1 && c[0].method === 'editMessageText' && /1 из 2/.test(text(c[0])) && /✅/.test(text(c[0])) && /⏳/.test(text(c[0])));
   await bot.bookDone({ id: 'zz2', ok: false, error: 'упало' }); c = take();
   check('Обновить все: всё — «Книги обновлены», ошибка с кнопкой «Повторить»', c.length === 1 && /Книги обновлены<\/b> · 2 из 2/.test(text(c[0])) && /❌/.test(text(c[0]))
-    && kbOf(c[0]).some((b) => b.callback_data === 'brp:zz2') && kbOf(c[0]).some((b) => b.callback_data === 'sm:bk'));
+    && kbOf(c[0]).some((b) => b.callback_data === 'brp:zz2') && kbOf(c[0]).some((b) => b.callback_data === 'bkm'));
   await bot.handleUpdate(cb(`bo:${bk.id}`)); c = take();
-  check('Карточка книги: название предмета, файл без «_» и «.pdf», строки со значками', /<b>Рус/.test(text(c[0])) && /📄 Страниц: <b>2<\/b>/.test(text(c[0])) && /💾 Размер:/.test(text(c[0])) && !/\.pdf/.test(text(c[0])));
+  const card = c.find((x) => x.payload.rich_message);
+  check('Карточка книги: как профиль — таблица, название предмета, файл без «_» и «.pdf»', !!card && /<b>[^<]*Рус/.test(text(card)) && /<table bordered>/.test(text(card))
+    && /<td>📄 Страницы<\/td><td><b>2<\/b>/.test(text(card)) && /💾 Размер/.test(text(card)) && /Как спросить/.test(text(card)) && !/\.pdf/.test(text(card)));
+  await bot.handleUpdate(cb('bkm')); c = take();
+  check('Карточка книги → «◀ Книги»: меню книг (даже из карточки другого вида)', c.some((x) => /Книги на GitHub/.test(text(x))));
   await storage.delete('book:zz2');
   bot.demoDelay = 0;
   await bot.bookBatchDemo(); c = take();
