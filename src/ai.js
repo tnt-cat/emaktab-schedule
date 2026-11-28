@@ -25,7 +25,13 @@ const SYSTEM = 'Ты — помощник школьника из Узбекис
   + 'Не выдумывай факты: если чего-то не знаешь или этого нет в тексте — так и скажи. '
   + 'Ботом пользуются школьники, в том числе младшие: никакого контента 18+ и помощи в нарушении правил — вежливо откажи. '
   + 'Отвечай коротко (до 150 слов), если не просят подробно: лимит запросов маленький. '
-  + 'Если просят программу или код — дай короткий рабочий пример без извинений (не пиши, что не можешь).';
+  + 'Программы, код, сайты и игры не пиши — коротко откажи: лимит запросов маленький и нужен для учёбы.';
+
+// просьба написать программу/код — отвечаем сами, не тратя лимит ИИ
+const CODE_VERB = /(?<![а-яёa-z])(напиши|написать|напишешь|напиши-ка|сделай|сделать|сделаешь|создай|создать|запрограммируй|закодь|закодируй|скинь|дай|покажи|write|make|create|code)(?![а-яёa-z])/i;
+const CODE_NOUN = /(?<![а-яёa-z])(код[а-яё]*|программ[а-яё]*|скрипт[а-яё]*|калькулятор[а-яё]*|python|питон[а-яё]*|javascript|html|css|c\+\+|java|бот[а-яё]*|сайт[а-яё]*|игр[а-яё]*|приложени[а-яё]*|script|program|game|app|website)(?![а-яёa-z])/i;
+export const isCodeAsk = (q) => CODE_VERB.test(q) && CODE_NOUN.test(q);
+const NO_CODE = '🤖 Программы и код не пишу — берегу лимит ИИ для учёбы. Спроси по предметам или по учебнику.';
 
 // Ответ модели → HTML для Telegram: **жирный**, списки, заголовки
 export function aiHtml(text) {
@@ -153,6 +159,7 @@ export const aiMethods = {
     const prev = ((await this.s.get('aimsgs')) || {})[this.replyTo];
     if (!prev) return false;
     this.keepMsg = true;
+    if (isCodeAsk(text)) return void await this.reply(NO_CODE) || true;
     await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
     const p = await this.aiPrompt(text.slice(0, 1500));
     const r = await this.aiAsk(p.content, { max: 700, history: [{ role: 'user', content: prev.q }, { role: 'assistant', content: prev.a }] }).catch((e) => ({ error: e }));
@@ -181,6 +188,7 @@ export const aiMethods = {
       return false;
     }
     this.keepMsg = true;
+    if (isCodeAsk(text)) { await this.reply(NO_CODE, END_CHAT()); await this.s.put('state', { ...state, at: Date.now() }); return true; }
     await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
     const q = text.slice(0, 1500);
     const p = await this.aiPrompt(q);
@@ -218,6 +226,7 @@ export const aiMethods = {
     if (!this.env.AI) return void await this.reply('🤖 ИИ пока не подключён.') || true;
     await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
     if (p.kind === 'ask') {
+      if (isCodeAsk(p.q)) return void await this.reply(NO_CODE) || true;
       const pr = await this.aiPrompt(p.q);
       const r = await this.aiAsk(pr.content, { max: 600 }).catch((e) => ({ error: e }));
       if (r.error) return void await this.reply(this.aiErr(r.error)) || true;

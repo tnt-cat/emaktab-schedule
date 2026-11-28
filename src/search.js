@@ -1,6 +1,6 @@
 // Поиск «когда русский» (уроки, допы, хобби). Поиск по словам в книгах — books/find.js.
 import { esc, subjName, subjIc } from './render.js';
-import { todayISO, localHM, addDays, weekday, mondayOf, ddmm, WD_SHORT, WEEKDAYS, shortHuman } from './time.js';
+import { todayISO, localHM, addDays, weekday, mondayOf, ddmm, WD_SHORT, WEEKDAYS, shortHuman, parseDateQuery } from './time.js';
 import { SUBJECT_ALIASES, norm } from '../books/books.js';
 
 // расстояние Левенштейна (для опечаток: «руский» → «русский»)
@@ -155,5 +155,88 @@ export const searchMethods = {
     }
     h += `<p>🗓 <b>Каждую неделю:</b> ${x.days.map((d) => WD_SHORT[d]).join(', ')} · ${x.start}–${x.end}</p>`;
     return { html: h, rows };
+  },
+
+  // ---------- «домашка русский стр 57»: своя домашка на следующий урок ----------
+  parseHwAdd(text) {
+    const m = String(text || '').trim().match(/^(?:домашк[аиуе]|дз|д\/з|задали)\s*[:,—-]?\s+(.{2,500})$/is);
+    return m ? m[1].trim() : null;
+  },
+
+  // предметы с ближайших двух недель → [{id, name}]
+  async hwSubjects() {
+    const today = todayISO();
+    const { days } = await this.getDays(today, addDays(today, 13));
+    const map = new Map();
+    for (const iso of Object.keys(days).sort()) for (const l of days[iso].lessons || []) if (l.subjId && !map.has(l.subjId)) map.set(l.subjId, l.subj);
+    return { days, list: [...map].map(([id, name]) => ({ id, name })) };
+  },
+
+  // «рус лит стр 5» → предмет «Русская литература» и текст «стр 5». Берём самое длинное начало (1–3 слова),
+  // каждое слово которого — начало слова в названии предмета (или его сокращении).
+  pickHwSubject(rest, list) {
+    const words = norm(rest).split(/\s+/);
+    const raw = rest.trim().split(/\s+/);
+    const fits = (qs, alias) => {
+      const ts = alias.split(/[\s\-.]+/).filter(Boolean);
+      let j = 0;
+      for (const q of qs) {
+        while (j < ts.length && !(ts[j].startsWith(q) && q.length >= 2)) j++;
+        if (j >= ts.length) return false;
+        j++;
+      }
+      return true;
+    };
+    for (let k = Math.min(3, words.length - 1); k >= 1; k--) {
+      const qs = words.slice(0, k);
+      const hit = list.filter((s) => {
+        const al = [...(SUBJECT_ALIASES.find(([re]) => re.test(s.name))?.[1] || []), norm(subjName(s.name)), norm(s.name)];
+        return al.some((a) => a === qs.join(' ') || fits(qs, a));
+      });
+      if (hit.length) return { hit, text: raw.slice(k).join(' ') };
+    }
+    // опечатка в одном слове: «руский стр 57»
+    const one = list.filter((s) => nameScore(words[0], [norm(subjName(s.name)), norm(s.name)]) === 1);
+    return one.length && words.length > 1 ? { hit: one, text: raw.slice(1).join(' ') } : null;
+  },
+
+  nextLesson(days, subjId) {
+    const today = todayISO();
+    for (const iso of Object.keys(days).sort()) {
+      if (iso <= today) continue;
+      const l = (days[iso].lessons || []).find((x) => x.subjId === subjId && !x.canceled);
+      if (l) return { iso, l };
+    }
+    return null;
+  },
+
+  async onHwText(text) {
+    const rest = this.parseHwAdd(text);
+    if (!rest) return false;
+    const help = 'Пиши так: <code>домашка русский стр 57</code> — запишу на следующий урок.';
+    if (this.nosite) return void await this.reply(`✍️ Записать домашку — кнопкой «➕ Записать домашку».`, kb([[btn('➕ Записать домашку', 'hn:')]])) || true;
+    let got;
+    try { got = await this.hwSubjects(); } catch (e) { return void await this.reply('⚠️ Не получилось открыть расписание — попробуй кнопкой «➕ Записать домашку».', kb([[btn('➕ Записать домашку', 'hn:')]])) || true; }
+    const pick = this.pickHwSubject(rest, got.list);
+    if (!pick && parseDateQuery(rest, todayISO())) return void await this.showDay(parseDateQuery(rest, todayISO())) || true; // «домашка на завтра» — это про день, а не запись
+    if (!pick) return void await this.reply(`🤔 Не понял, какой предмет. ${help}`, kb([[btn('➕ Записать домашку', 'hn:')]])) || true;
+    if (!pick.text) return void await this.reply(`✍️ А что задали? ${help}`) || true;
+    if (pick.hit.length > 1) {
+      // «история стр 5»: узб. или всемирная — спросим
+      await this.s.put('state', { step: 'hw_pick', text: pick.text.slice(0, 500) });
+      return void await this.reply(`✍️ Какой предмет? Задание: <i>${esc(pick.text)}</i>`,
+        kb([...pick.hit.slice(0, 6).map((s) => [btn(subjName(s.name), `hz:${s.id}`)]), [btn('✖️ Отмена', 'hc')]])) || true;
+    }
+    return this.hwQuickSave(pick.hit[0].id, pick.text, got.days);
+  },
+
+  // записать текст на следующий урок предмета
+  async hwQuickSave(subjId, text, days) {
+    if (!days) ({ days } = await this.hwSubjects());
+    const nx = this.nextLesson(days, subjId);
+    if (!nx) return void await this.reply('Ближайших уроков по этому предмету не нашёл (на 2 недели вперёд).') || true;
+    await this.createOwnHw({ date: nx.iso, n: nx.l.n, subj: nx.l.subj, subjId }, text.slice(0, 500), [],
+      `✍️ <b>${esc(subjName(nx.l.subj))}</b>, ${shortHuman(nx.iso)} — <i>${esc(text.slice(0, 200))}</i>`);
+    return true;
   },
 };

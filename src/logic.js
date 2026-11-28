@@ -51,12 +51,14 @@ const HELP = [
   '📖 Домашка — список заданий по важности, фильтр по сложности, своя запись с фото.',
   '👤 Профиль — четверть, пропуски, все оценки и итог за год.',
   '⚙️ Настройки — домашка с сайта по предметам, проекты, допы, хобби, напоминания, книги.',
+  '✍️ <code>домашка русский стр 57</code> — запишу на следующий урок.',
   '🔎 <code>когда русский</code> — ближайшие уроки по предмету, допы и хобби.',
   '🔎 <code>найди клетка</code> — поиск слова в книгах.',
   '📝 <code>хим соч 20.12</code> — напомню о СОР/СОЧ (из дневника нахожу сам).',
-  '🤖 Спроси или дай задание: <code>почему небо голубое?</code>, <code>ответь на вопросы п24 рус</code>, <code>кратко п24 рус</code>.',
+  '🤖 ИИ: <code>ии почему небо голубое?</code>, <code>кратко п24 рус</code> или кнопка «💬 Чат с ИИ».',
   '',
-  '🔔 Через час после уроков присылаю одну сводку напоминаний.',
+  '🎤 Можно голосовым — пойму как текст (кнопки голосом не нажимаются).',
+  '🔔 Через час после уроков присылаю одну сводку напоминаний, в ней — кнопки «записать домашку».',
 ].join('\n');
 
 const kb = (rows) => ({ inline_keyboard: rows });
@@ -546,14 +548,14 @@ export class BotLogic {
     };
   }
 
-  async createOwnHw(state, text, photos = []) {
+  async createOwnHw(state, text, photos = [], where = '') {
     const id = Date.now().toString(36);
     await this.s.put(`myhw:${id}`, {
       id, subj: state.subj, subjId: state.subjId, date: state.date, n: state.n,
       text, diff: 2, imp: 1, done: false, photos, created: Date.now(),
     });
     await this.s.put('state', { step: 'hw_diff', key: `m${id}`, group: state.group || null });
-    await this.reply('Записал ✅\n\n<b>Какая сложность?</b>',
+    await this.reply(`${where ? `${where}\n` : ''}Записал ✅\n\n<b>Какая сложность?</b>`,
       kb([[1, 2, 3].map((v) => btn(`${DIFF[v]} ${DIFF_NAME[v]}`, `nf:m${id}:${v}`))]));
   }
 
@@ -785,6 +787,14 @@ export class BotLogic {
       if (u.message) await this.tg.send(chatId, 'Это личный бот 🙂');
       return;
     }
+    // голосовое → текст (дальше как будто это написали). Кнопок голос не нажимает.
+    this.voiceHeard = null;
+    if (u.message?.voice && !u.message.text) {
+      const t = await this.voiceText(u.message);
+      if (!t) return;
+      u.message.text = t;
+      u.message.fromVoice = true;
+    }
     // /test и демо-режим: всё, что про проверку, — основной бот; остальное в демо уходит демо-боту
     if (this.users && this.sandboxHook) {
       const t = u.message?.text?.trim() || '';
@@ -816,7 +826,7 @@ export class BotLogic {
       if (u.callback_query) await this.onCallback(u.callback_query);
       else if (u.message?.photo) await this.onPhoto(u.message);
       else if (u.message?.document) await this.onDocument(u.message);
-      else if (u.message?.text) { this.msgId = u.message.message_id; await this.onText(u.message.text.trim()); }
+      else if (u.message?.text) { this.msgId = u.message.message_id; this.voiceHeard = u.message.fromVoice ? u.message.text : null; await this.onText(u.message.text.trim()); }
     } catch (e) {
       if (u.callback_query) await this.tg.call('answerCallbackQuery', { callback_query_id: u.callback_query.id });
       if (e instanceof AuthBlocked) {
@@ -921,16 +931,17 @@ export class BotLogic {
   }
 
   async onText(raw) {
+    const voice = !!this.voiceHeard; // голосом кнопки не нажимаются: «сегодня» голосом — это просто текст
     // нижние кнопки могут прийти без эмодзи (иконка стоит отдельно) — приводим к виду из BTN
     const plain = (t) => t.replace(/^\S+\s/u, '');
-    const text = Object.values(BTN).find((b) => b === raw || plain(b) === raw || plain(b) === plain(raw)) || raw;
-    const cmd = text.split(/[\s@]/)[0].toLowerCase();
+    const text = voice ? raw : Object.values(BTN).find((b) => b === raw || plain(b) === raw || plain(b) === plain(raw)) || raw;
+    const cmd = voice ? '' : text.split(/[\s@]/)[0].toLowerCase();
     if (cmd === '/test') return; // проверка — только у владельца (её ловит основной бот), остальным молчим
-    const isMenu = text.startsWith('/') || this.isMenuText(raw);
+    const isMenu = !voice && (text.startsWith('/') || this.isMenuText(raw));
     const state = await this.s.get('state');
     if (state && isMenu) await this.s.delete('state');
     // новые нижние кнопки → живой экран на нужной вкладке
-    if (!text.startsWith('/') && (await this.uiMode()) === 'new' && (await this.onNewButton(raw))) return;
+    if (!voice && !text.startsWith('/') && (await this.uiMode()) === 'new' && (await this.onNewButton(raw))) return;
     // ждём цифры с капчи (10 минут)
     if (!isMenu && /^[\d\s]{3,10}$/.test(text)) {
       const cap = await this.s.get('captcha');
@@ -1038,11 +1049,38 @@ export class BotLogic {
       return void await this.reply(sc.text, sc.markup || undefined);
     }
     if (await this.onAiText(text)) return;
+    if (await this.onHwText(text)) return; // «домашка русский стр 57»
     if (await this.onExamText(text)) return;
     if (await this.onBookQuery(text)) return;
     const iso = parseDateQuery(text, today);
     if (iso) return this.showDay(iso);
-    await this.reply(`Не понял 🤔\n\n${this.help()}`);
+    await this.reply(`Не понял 🤔${this.voiceHeard ? `\n🎤 Услышал: «${esc(this.voiceHeard)}»` : ''}\n\n${this.help()}`);
+  }
+
+  // Голосовое → текст (Whisper в Workers AI). До минуты, 60 в день на человека. Не вышло — говорим и молчим дальше.
+  async voiceText(m) {
+    const v = m.voice;
+    if (!this.env.AI) return void await this.reply('🎤 Голосовые пока не понимаю — напиши текстом.');
+    if ((v.duration || 0) > 60) return void await this.reply('🎤 Слишком длинное — запиши до минуты.');
+    const d = todayISO();
+    const q = (await this.s.get('vq')) || {};
+    const n = q.d === d ? q.n : 0;
+    if (n >= 60) return void await this.reply('🎤 На сегодня голосовых хватит — напиши текстом.');
+    await this.s.put('vq', { d, n: n + 1 });
+    await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
+    try {
+      const bytes = await this.tg.fileBytes(v.file_id);
+      if (!bytes) throw new Error('файл не скачался');
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      const r = await this.env.AI.run('@cf/openai/whisper-large-v3-turbo', { audio: btoa(bin), language: 'ru' });
+      const t = String(r?.text ?? r?.result?.text ?? '').trim().replace(/[.!…]+$/, '').slice(0, 1500);
+      if (!t) return void await this.reply('🎤 Не расслышал — попробуй ещё раз.');
+      return t;
+    } catch (e) {
+      await this.logErr?.('голосовое', e)?.catch?.(() => {});
+      return void await this.reply('🎤 Не получилось распознать голосовое — напиши текстом.');
+    }
   }
 
   async onCallback(q) {
@@ -1145,6 +1183,23 @@ export class BotLogic {
         break;
       }
       case 'hj': { const s = await this.addHwPickLesson(a); await editText(s.text, s.markup); break; }
+      case 'hz': { // выбрал предмет для «домашка история стр 5»
+        const st = await this.s.get('state');
+        if (st?.step !== 'hw_pick') { toast = 'Уже неактуально'; break; }
+        await this.s.delete('state');
+        await this.tg.call('deleteMessage', { chat_id: this.owner, message_id: msgId }).catch(() => {});
+        await this.hwQuickSave(a, st.text);
+        break;
+      }
+      case 'hq': { // из сводки: предмет → сразу следующий урок → пиши задание
+        await this.s.delete('state');
+        const { days } = await this.hwSubjects();
+        const nx = this.nextLesson(days, a);
+        if (!nx) { toast = 'Ближайших уроков не нашёл'; break; }
+        const s = await this.addHwAskText(nx.iso, nx.l.n);
+        await this.reply(s.text, s.markup);
+        break;
+      }
       case 'hw': { const s = await this.addHwAskText(a, b); await editText(s.text, s.markup); break; }
       case 'hb': {
         const st = await this.s.get('state');

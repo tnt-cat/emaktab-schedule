@@ -11,6 +11,7 @@ const I = {
   quiz: '<svg viewBox="0 0 32 32"><rect x="4" y="4" width="24" height="24" rx="6" fill="var(--accent)"/><path d="M9.5 16.5l4 4 9-9" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   type: '<svg viewBox="0 0 32 32"><rect x="3" y="8" width="26" height="17" rx="4" fill="var(--accent)"/><g fill="#fff"><rect x="7" y="12" width="3" height="3" rx="1"/><rect x="12" y="12" width="3" height="3" rx="1"/><rect x="17" y="12" width="3" height="3" rx="1"/><rect x="22" y="12" width="3" height="3" rx="1"/><rect x="10" y="18" width="12" height="3" rx="1.5"/></g></svg>',
   build: '<svg viewBox="0 0 32 32"><rect x="3" y="11" width="11" height="11" rx="3" fill="var(--accent)"/><rect x="18" y="11" width="11" height="11" rx="3" fill="var(--accent)" opacity=".45"/><text x="8.5" y="20" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="800" font-size="9" fill="#fff">A</text><text x="23.5" y="20" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="800" font-size="9" fill="#fff">B</text><path d="M14.5 16.5h3" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round"/></svg>',
+  sent: '<svg viewBox="0 0 32 32"><path d="M5 6h22a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H14l-6 5v-5H5a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3z" fill="var(--accent)"/><path d="M8 13h4M19 13h5M8 17.5h16" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/><path d="M13.5 14.5h4" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="1.5 1.6"/></svg>',
   ear: '<svg viewBox="0 0 32 32"><path d="M5 12h5l7-6v20l-7-6H5z" fill="var(--accent)"/><path d="M21 11.5a6 6 0 0 1 0 9M24.5 8a11 11 0 0 1 0 16" fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linecap="round"/></svg>',
   flame: '<svg viewBox="0 0 32 32"><path d="M16 3c1 5 7 8 7 15a7 7 0 0 1-14 0c0-4 2-6 3-8 0 3 1.5 4.5 3 5 0-5-1-8 1-12z" fill="#f0883e"/><path d="M16 17c.6 2.5 3 3.5 3 6a3 3 0 0 1-6 0c0-2 1.5-3 3-6z" fill="#ffd33d"/></svg>',
   trophy: '<svg viewBox="0 0 32 32"><path d="M10 5h12v7a6 6 0 0 1-12 0z" fill="#e3b341"/><path d="M10 7H6a4 4 0 0 0 4 6M22 7h4a4 4 0 0 1-4 6" fill="none" stroke="#e3b341" stroke-width="2.2"/><rect x="14.5" y="17" width="3" height="5" fill="#e3b341"/><rect x="10" y="22" width="12" height="4" rx="2" fill="#e3b341"/></svg>',
@@ -88,8 +89,10 @@ ${THEME_CSS}
   .box { display: flex; align-items: center; height: 54px; border: 2px solid var(--line); border-radius: 14px; background: var(--field); padding: 0 14px; transition: border-color .15s; }
   .box:focus-within { border-color: var(--accent); }
   .box input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); font: 600 18px system-ui, sans-serif; outline: none; }
-  .sugg { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; border: 0; border-radius: 10px; background: var(--soft); color: var(--text); padding: 7px 11px; font: 500 14px system-ui, sans-serif; cursor: pointer; }
-  .sugg i { font-style: normal; color: var(--muted); }
+  .box input::placeholder { color: var(--muted); opacity: .75; font-weight: 500; }
+  .alts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+  .alt { border: 1px dashed var(--line); border-radius: 10px; background: transparent; color: var(--muted); padding: 6px 10px; font: 500 14px system-ui, sans-serif; cursor: pointer; }
+  .alt:active { transform: scale(.96); }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .chip { background: var(--soft); border-radius: 10px; padding: 6px 10px; font-size: 14px; animation: pop .3s; }
   textarea { width: 100%; min-height: 160px; border: 2px solid var(--line); border-radius: 14px; background: var(--field); color: var(--text); font: 16px/1.5 system-ui, sans-serif; padding: 12px; resize: vertical; outline: none; }
@@ -130,6 +133,11 @@ ${THEME_CSS}
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; text-align: center; }
   .face.back { transform: rotateY(180deg); background: var(--accent); color: #fff; }
   .opts { display: flex; flex-direction: column; gap: 10px; }
+  .sent { font-size: 21px; line-height: 1.5; text-align: center; font-weight: 600; padding: 22px 16px; }
+  .gap { display: inline-block; min-width: 70px; border-bottom: 3px solid var(--accent); color: var(--accent); }
+  .gap.f { border-color: var(--good); color: var(--good); animation: pop .3s; }
+  .gap.x { border-color: var(--bad); color: var(--bad); }
+  .str { color: var(--muted); font-size: 15px; text-align: center; animation: rise .3s; }
   .opt { min-height: 54px; border: 2px solid var(--line); border-radius: 14px; background: var(--card); color: var(--text); font: 600 17px system-ui, sans-serif; cursor: pointer; padding: 8px 12px; transition: transform .1s, background .15s, border-color .15s; }
   .opt.right, .tile.right { background: var(--good); border-color: var(--good); color: #fff; animation: pop .35s; }
   .opt.wrong { background: var(--bad); border-color: var(--bad); color: #fff; animation: shake .4s; }
@@ -181,8 +189,8 @@ ${THEME_CSS}
   <div class="bar"><button class="ib" id="addBack" aria-label="Назад">${I.back}</button><h1>Новое слово</h1><span class="lcode" id="addCode">EN</span></div>
   <form id="one" class="card" style="display:flex;flex-direction:column;gap:12px">
     <div class="fld"><label for="aw" id="awLbl">Слово</label><div class="box"><input id="aw" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="60"></div></div>
-    <div class="fld"><label for="atr">Перевод</label><div class="box"><input id="atr" autocomplete="off" maxlength="80" placeholder="подскажу сам"></div>
-      <button type="button" class="sugg hide" id="sugg"><i>подсказка:</i><span id="suggTxt"></span></button></div>
+    <div class="fld"><label for="atr">Перевод</label><div class="box"><input id="atr" autocomplete="off" maxlength="80"></div>
+      <div class="alts hide" id="alts"></div></div>
     <button class="go" id="addGo" type="submit">${I.plus}Добавить</button>
   </form>
   <div class="msg" id="addMsg"></div>
@@ -291,7 +299,7 @@ export const WORDS_JS = `(function () {
     }).join('');
   }
   var MODES = [
-    ['card', 'Карточки', 'вспомни перевод'], ['quiz', 'Тест', '4 варианта'],
+    ['card', 'Карточки', 'вспомни перевод'], ['quiz', 'Тест', '4 варианта'], ['sent', 'В предложении', 'вставь слово'],
     ['type', 'Написать', 'по переводу'], ['build', 'Собери', 'из букв'], ['ear', 'На слух', 'голос телефона'],
   ];
   function home() {
@@ -368,10 +376,13 @@ export const WORDS_JS = `(function () {
     if (tg.showConfirm) tg.showConfirm('Удалить «' + w.w + '»?', function (ok) { if (ok) go(); }); else go();
   });
   // ---- добавить: слово + перевод (перевод подсказывает переводчик) ----
-  var sugTimer = null, lastAsk = '', autoTr = false;
+  // подсказка — серым внутри поля «Перевод» (как пустое поле), варианты — серыми кнопками под ним;
+  // нажал вариант — он вписывается белым; «Добавить» с пустым полем берёт серую подсказку
+  var sugTimer = null, lastAsk = '', sugg = '';
+  function clearSugg() { sugg = ''; $('atr').value = ''; $('atr').placeholder = ''; $('alts').classList.add('hide'); $('alts').innerHTML = ''; }
   function openAdd() {
     $('addCode').textContent = lang.toUpperCase(); $('awLbl').textContent = 'Слово (' + LANGS[lang][0].toLowerCase() + ')';
-    $('aw').value = ''; $('atr').value = ''; $('sugg').classList.add('hide'); $('addMsg').textContent = ''; $('justAdded').innerHTML = '';
+    $('aw').value = ''; clearSugg(); $('addMsg').textContent = ''; $('justAdded').innerHTML = '';
     show('add'); setTimeout(function () { $('aw').focus(); }, 50);
   }
   $('toAdd').addEventListener('click', openAdd);
@@ -379,26 +390,27 @@ export const WORDS_JS = `(function () {
   $('aw').addEventListener('input', function () {
     clearTimeout(sugTimer);
     var t = $('aw').value.trim();
-    if (autoTr) { $('atr').value = ''; autoTr = false; }
-    $('sugg').classList.add('hide');
+    sugg = ''; $('atr').placeholder = ''; $('alts').classList.add('hide');
     if (t.length < 2) return;
     sugTimer = setTimeout(function () {
-      lastAsk = t;
+      lastAsk = t; $('atr').placeholder = 'ищу перевод…';
       api({ act: 'tr', text: t, lang: lang }, function (d) {
-        if (!d.ok || !d.tr || $('aw').value.trim() !== lastAsk) return;
-        if (!$('atr').value.trim()) { $('atr').value = d.tr; autoTr = true; }
-        $('suggTxt').textContent = d.tr; $('sugg').classList.remove('hide');
+        if ($('aw').value.trim() !== lastAsk) return;
+        if (!d.ok || !d.tr) { $('atr').placeholder = ''; return; }
+        sugg = d.tr; $('atr').placeholder = d.tr;
+        var alts = (d.alts || [d.tr]);
+        $('alts').innerHTML = alts.length > 1 ? 'варианты: ' + alts.map(function (v) { return '<button type="button" class="alt">' + esc(v) + '</button>'; }).join('') : '';
+        $('alts').classList.toggle('hide', alts.length < 2);
       });
     }, 450);
   });
-  $('atr').addEventListener('input', function () { autoTr = false; });
-  $('sugg').addEventListener('click', function () { $('atr').value = $('suggTxt').textContent; autoTr = false; tap(); });
+  $('alts').addEventListener('click', function (e) { var b = e.target.closest('.alt'); if (b) { $('atr').value = b.textContent; tap(); } });
   $('aw').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); $('atr').focus(); } });
   $('one').addEventListener('submit', function (e) {
     e.preventDefault();
-    var w = $('aw').value.trim(), t = $('atr').value.trim();
+    var w = $('aw').value.trim(), t = $('atr').value.trim() || sugg;
     if (!w) return $('aw').focus();
-    if (!t) { $('addMsg').className = 'msg'; $('addMsg').textContent = 'Напиши перевод (или подожди подсказку)'; return $('atr').focus(); }
+    if (!t) { $('addMsg').className = 'msg'; $('addMsg').textContent = 'Напиши перевод'; return $('atr').focus(); }
     $('addGo').disabled = true;
     api({ act: 'add1', w: w, tr: t, lang: lang }, function (d) {
       $('addGo').disabled = false;
@@ -407,7 +419,7 @@ export const WORDS_JS = `(function () {
       $('addMsg').className = 'msg ' + (d.added ? 'good' : '');
       $('addMsg').textContent = d.added ? 'Добавлено!' : 'Это слово уже есть';
       if (d.added) { hap('success'); $('justAdded').insertAdjacentHTML('afterbegin', '<span class="chip"><b>' + esc(w) + '</b> — ' + esc(t) + '</span>'); }
-      $('aw').value = ''; $('atr').value = ''; $('sugg').classList.add('hide'); autoTr = false; $('aw').focus();
+      $('aw').value = ''; clearSugg(); $('aw').focus();
     });
   });
   $('bulkToggle').addEventListener('click', function () { $('bulk').classList.toggle('hide'); });
@@ -430,12 +442,32 @@ export const WORDS_JS = `(function () {
     pool = shuffle(pool.slice(0, 10));
     if (!pool.length) return home();
     ses = { mode: mode, list: pool, i: 0, good: 0, hadToday: !!(stat.day && stat.day.n) };
-    show('play'); next();
+    if (mode !== 'sent') { show('play'); return next(); }
+    // предложения придумывает ИИ один раз на слово (потом хранятся) — сначала просим недостающие
+    show('play'); $('progBar').style.width = '0'; $('progTxt').textContent = '';
+    $('stage').innerHTML = '<div class="task">Придумываю предложения…</div>';
+    var need = pool.filter(function (w) { return !w.ex; }).map(function (w) { return w.id; });
+    var go = function () {
+      ses.list = pool.filter(gapOk);
+      if (!ses.list.length) { $('stage').innerHTML = '<div class="msg bad">Не получилось придумать предложения — попробуй позже.</div>'; return; }
+      next();
+    };
+    if (!need.length) return go();
+    api({ act: 'ex', id: need }, function (d) {
+      var ex = (d && d.ex) || {};
+      all.forEach(function (x) { if (ex[x.id]) x.ex = ex[x.id]; });
+      pool.forEach(function (x) { if (ex[x.id]) x.ex = ex[x.id]; });
+      go();
+    });
   }
+  // в предложении есть само слово — его можно спрятать за пропуск
+  function gapAt(w) { return w.ex && w.ex.s ? w.ex.s.toLowerCase().indexOf(w.w.toLowerCase()) : -1; }
+  function gapOk(w) { return gapAt(w) >= 0; }
   function pick(w) {
     if (ses.mode !== 'mix') return ses.mode;
     var can = w.box === 0 ? ['card', 'quiz'] : w.box === 1 ? ['quiz', 'build'] : ['type', 'build', 'quiz'];
     if (canSpeak && w.box >= 1) can.push('ear');
+    if (w.box >= 1 && gapOk(w)) can.push('sent');
     return can[Math.floor(Math.random() * can.length)];
   }
   function answer(w, ok) {
@@ -488,6 +520,25 @@ export const WORDS_JS = `(function () {
           answer(w, ok);
           if (kind === 'quiz') speak(w.w, w.lang);
           setTimeout(go, ok ? 700 : 1500);
+        });
+      });
+    } else if (kind === 'sent') {
+      var at = gapAt(w), sx = w.ex.s, wl = w.w.length;
+      var words4 = shuffle([w.w].concat(others('w')));
+      st.innerHTML = '<div class="task">Вставь слово</div>'
+        + '<div class="card sent">' + esc(sx.slice(0, at)) + '<span class="gap" id="gp">&nbsp;</span>' + esc(sx.slice(at + wl)) + '</div>'
+        + '<div class="opts">' + words4.map(function (o) { return '<button class="opt">' + esc(o) + '</button>'; }).join('') + '</div>';
+      var answered = false;
+      [].forEach.call(st.querySelectorAll('.opt'), function (b) {
+        b.addEventListener('click', function () {
+          if (answered) return; answered = true;
+          var ok = b.textContent === w.w;
+          b.classList.add(ok ? 'right' : 'wrong');
+          if (!ok) [].forEach.call(st.querySelectorAll('.opt'), function (x) { if (x.textContent === w.w) x.classList.add('right'); });
+          $('gp').textContent = sx.slice(at, at + wl); $('gp').classList.add(ok ? 'f' : 'x');
+          answer(w, ok); speak(sx, w.lang);
+          st.insertAdjacentHTML('beforeend', (w.ex.t ? '<div class="str">' + esc(w.ex.t) + '</div>' : '') + '<button class="go" id="nx">Дальше</button>');
+          $('nx').addEventListener('click', go);
         });
       });
     } else if (kind === 'type') {

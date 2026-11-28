@@ -39,11 +39,13 @@ http.createServer((req, res) => {
       return send(204, '');
     }
     // ---- Telegram ----
+    if (url.pathname.startsWith('/file/bot')) return send(200, 'OGGVOICE', 'audio/ogg');
     if (url.pathname.startsWith('/bot')) {
       const method = url.pathname.split('/').pop();
       let payload;
       try { payload = JSON.parse(body || '{}'); } catch { payload = { multipart: true, caption: (body.match(/name="caption"\r\n\r\n([^\r]*)/) || [])[1] }; }
       if (method === 'getMe') return send(200, { ok: true, result: { username: 'test_bot' } }, 'application/json');
+      if (method === 'getFile') return send(200, { ok: true, result: { file_path: `voice/${payload.file_id}.oga` } }, 'application/json');
       if (method === 'getStickerSet') {
         if (!server.emojiSet) return send(200, { ok: false, description: 'STICKERSET_INVALID' }, 'application/json');
         if (server.emojiBusy?.some((p) => payload.name.startsWith(p))) return send(200, { ok: false, description: 'Too Many Requests: retry after 5' }, 'application/json');
@@ -550,6 +552,34 @@ check('Сводка: порядок — домашка, допы и хобби, 
 check('Сводка: сегодняшнее хобби', /Сегодня: 🎯 <b>Футбол<\/b> 18:00 – 19:30/.test(dg));
 check('Сводка: одно сообщение со всеми разделами', c.length === 1 && /📖 Домашка/.test(dg) && /📂 Проекты/.test(dg) && /🎓 Допы/.test(dg) && /Купить тетрадь/.test(dg));
 check('Сводка: домашка с сайта подписана, пропущенное за сегодня', /🏫/.test(dg) && /❌ Пропустил/.test(dg));
+const hqBtn = kbOf(c[0]).find((b) => b.callback_data.startsWith('hq:') && /Рус/.test(b.text));
+check('Сводка: «Записать домашку» — кнопки всех сегодняшних предметов', /Записать домашку/.test(dg) && kbOf(c[0]).filter((b) => b.callback_data.startsWith('hq:')).length >= 5 && !!hqBtn);
+{
+  await bot.handleUpdate(cb(hqBtn.callback_data)); const q1 = take();
+  check('Сводка → предмет: сразу следующий урок, просит написать задание', /Рус/.test(text(q1[0])) && /Напиши задание/.test(text(q1[0])) && (await storage.get('state'))?.step === 'hw_text');
+  await bot.handleUpdate(cb('hc')); take();
+  const before = (await storage.list({ prefix: 'myhw:' })).size;
+  const r1 = await ans('домашка русский стр 57');
+  const made = [...(await storage.list({ prefix: 'myhw:' })).values()].sort((x, y) => y.created - x.created)[0];
+  check('«домашка русский стр 57» → своя домашка на следующий урок русского', (await storage.list({ prefix: 'myhw:' })).size === before + 1 && made.text === 'стр 57' && /Рус/.test(made.subj) && made.date > '2026-11-16'
+    && /Записал/.test(text(r1[0])) && /стр 57/.test(text(r1[0])));
+  await bot.handleUpdate(cb(`nf:m${made.id}:2`)); take();
+  const r2 = await ans('дз физика упр 3, 4');
+  const made2 = [...(await storage.list({ prefix: 'myhw:' })).values()].sort((x, y) => y.created - x.created)[0];
+  check('«дз физика упр 3, 4» → физика', /Физика/.test(made2.subj) && made2.text === 'упр 3, 4');
+  await bot.handleUpdate(cb(`nf:m${made2.id}:2`)); take();
+  const r3 = await ans('домашка истор стр 5');
+  check('«домашка истор …» — две истории: спрашивает какую', kbOf(r3[0]).filter((b) => b.callback_data.startsWith('hz:')).length === 2);
+  await bot.handleUpdate(cb(kbOf(r3[0]).find((b) => b.callback_data.startsWith('hz:')).callback_data)); const r4 = take();
+  const made3 = [...(await storage.list({ prefix: 'myhw:' })).values()].sort((x, y) => y.created - x.created)[0];
+  check('Выбрал историю → записано', /истор/i.test(made3.subj) && made3.text === 'стр 5' && r4.some((x) => /Записал/.test(text(x))));
+  await bot.handleUpdate(cb(`nf:m${made3.id}:2`)); take();
+  const r5 = await ans('домашка пение стр 5');
+  check('«домашка» с непонятным предметом — подсказка и кнопка', /не понял, какой предмет/i.test(text(r5[0])) && kbOf(r5[0]).some((b) => b.callback_data === 'hn:'));
+  const r6 = await ans('домашка на завтра');
+  check('«домашка на завтра» — как раньше, показывает день', /Вторник|17\.11/.test(text(r6[0])) && !/какой предмет/.test(text(r6[0])));
+  for (const h of [made, made2, made3]) await storage.delete(`myhw:${h.id}`);
+}
 const dgBtn = kbOf(c[0]).find((b) => b.callback_data.startsWith('dg:rm|'));
 await bot.handleUpdate(cb(dgBtn.callback_data)); c = take();
 check('Сводка: отметка «сделано» убирает пункт', !/Купить тетрадь/.test(text(c[0])));
@@ -1330,6 +1360,30 @@ check('Без сайта: можно записать своё задание', 
   const nCalls = calls.length;
   await bot.handleUpdate(msg('ии реши 2x+3=11')); c = take();
   check('ИИ: «ии …» — разовый ответ', calls.length === nCalls + 1 && /реши 2x\+3=11/.test(calls.at(-1).input.messages.at(-1).content));
+  {
+    const was = bot.env.AI;
+    const heard = [];
+    bot.env.AI = { run: async (m, inp) => { heard.push([m, inp]); return m.includes('whisper') ? { text: ' Домашка русский, страница 58. ' } : was.run(m, inp); } };
+    const vmsg = (id, dur = 3) => ({ message: { message_id: id, chat: { id: 42 }, from: { id: 42 }, voice: { file_id: 'VOICE1', duration: dur } } });
+    const nb = (await storage.list({ prefix: 'myhw:' })).size;
+    await bot.handleUpdate(vmsg(7201)); c = take();
+    const vh = [...(await storage.list({ prefix: 'myhw:' })).values()].find((x) => x.text === 'страница 58') || {};
+    check('Голосовое: распознано (Whisper) и понято как текст — домашка записана', heard[0]?.[0].includes('whisper-large-v3-turbo') && atob(heard[0][1].audio) === 'OGGVOICE' && heard[0][1].language === 'ru'
+      && (await storage.list({ prefix: 'myhw:' })).size === nb + 1 && vh.text === 'страница 58' && c.some((x) => /Записал/.test(text(x)) && /Рус/.test(text(x))));
+    await storage.delete(`myhw:${vh.id}`); await storage.delete('state');
+    bot.env.AI = { run: async (m) => (m.includes('whisper') ? { text: 'Сегодня' } : {}) };
+    await bot.handleUpdate(vmsg(7202)); c = take();
+    check('Голосовое: кнопки не нажимает («Сегодня» голосом — как текст: день, а не экран кнопки)', c.some((x) => /Понедельник|16\.11/.test(text(x))));
+    bot.env.AI = { run: async (m) => (m.includes('whisper') ? { text: 'абракадабра' } : {}) };
+    await bot.handleUpdate(vmsg(7203)); c = take();
+    check('Голосовое: не понял — показывает, что услышал', c.some((x) => /Не понял/.test(text(x)) && /Услышал: «абракадабра»/.test(text(x))));
+    await bot.handleUpdate(vmsg(7204, 120)); c = take();
+    check('Голосовое длиннее минуты — просит короче, ИИ не зовёт', c.some((x) => /до минуты/.test(text(x))));
+    bot.env.AI = was;
+  }
+  const nCode = calls.length;
+  await bot.handleUpdate(msg('ии сделай калькулятор на python')); c = take();
+  check('ИИ: просьба написать программу — отказ без запроса к модели (лимит цел)', calls.length === nCode && c.some((x) => /код не пишу/.test(text(x))));
   const q0 = await storage.get('aiq');
   await storage.put('aiq', { ...q0, smart: 20 });
   const nc = calls.length;
@@ -1418,12 +1472,23 @@ check('Без сайта: можно записать своё задание', 
   check('Слова (окно): одно и то же слово в другом языке — не повтор', r.added === 1);
   const aiWas = bot.env.AI;
   const asked = [];
-  bot.env.AI = { run: async (m, inp) => { asked.push([m, inp]); return { translated_text: 'кошка' }; } };
+  bot.env.AI = { run: async (m, inp) => { asked.push([m, inp]); return m.includes('llama') ? { response: '«Кошка», кот (животное).' } : { translated_text: 'кошка' }; } };
   let t1 = await bot.wordsApi({ act: 'tr', text: 'Katze', lang: 'de' });
   let t2 = await bot.wordsApi({ act: 'tr', text: 'katze', lang: 'de' });
-  check('Слова (окно): подсказка перевода (немецкий → русский), второй раз — из памяти', t1.tr === 'кошка' && t2.tr === 'кошка' && asked.length === 1 && asked[0][0].includes('m2m100') && asked[0][1].source_lang === 'de' && asked[0][1].target_lang === 'ru');
+  check('Слова (окно): подсказка перевода как в словаре — варианты строчными, второй раз из памяти', t1.tr === 'кошка' && t1.alts.join() === 'кошка,кот' && t2.tr === 'кошка' && asked.length === 1
+    && asked[0][0].includes('llama-3.1-8b') && /с немецкого на русский: «Katze»/.test(asked[0][1].messages[0].content));
+  bot.env.AI = { run: async (m, inp) => { asked.push([m, inp]); return m.includes('llama') ? { response: '' } : { translated_text: 'УСЛУГИ' }; } };
+  t1 = await bot.wordsApi({ act: 'tr', text: 'arrangements', lang: 'en' });
+  check('Слова (окно): модель не ответила — запасной переводчик, без КАПСА', t1.tr === 'услуги' && asked.at(-1)[0].includes('m2m100'));
   bot.env.AI = { run: async () => { throw new Error('нет'); } };
   check('Слова (окно): переводчик не ответил — просто без подсказки', !(await bot.wordsApi({ act: 'tr', text: 'Maus', lang: 'de' })).ok);
+  const hw1 = (await bot.wordsApi({ act: 'list' })).words.find((x) => x.w === 'Hund');
+  bot.env.AI = { run: async (m, inp) => { asked.push([m, inp]); return { response: 'Hund | Der Hund spielt im Garten. | Собака играет в саду.\nwas anderes | x | y' }; } };
+  let ex = await bot.wordsApi({ act: 'ex', id: [hw1.id] });
+  const exAgain = asked.length;
+  await bot.wordsApi({ act: 'ex', id: [hw1.id] });
+  check('Слова (окно): «В предложении» — пример со словом придуман и сохранён (второй раз ИИ не зовём)', ex.ex[hw1.id]?.s === 'Der Hund spielt im Garten.' && ex.ex[hw1.id]?.t === 'Собака играет в саду.'
+    && asked.length === exAgain && (await bot.wordsApi({ act: 'list' })).words.find((x) => x.id === hw1.id).ex?.s.includes('Hund') && /немецком/.test(asked.at(-1)[1].messages[0].content));
   bot.env.AI = aiWas;
   const { streakOf } = await import('../src/words.js');
   const T = todayISO(), D = (k) => new Date(Date.parse(T) - k * 864e5).toISOString().slice(0, 10);
@@ -1517,6 +1582,8 @@ check('Без сайта: можно записать своё задание', 
   check('Пункт: сразу кнопка проверки (Итог за год)', kbOf(itp).some((b) => b.callback_data === 'tst:run:year'));
   await bot.handleUpdate(tcb('tst:run:year')); c = take();
   check('«▶️ Проверить» в пункте про итог — открывает «Итог»', c.some((x) => /Итог/.test(text(x))));
+  const diagMd = server.gh.filter((g) => g.method === 'PUT').map((g) => decodeURIComponent(escape(atob(g.body.content)))).at(-1) || '';
+  check('Итог из /test: диагностика значков записана на GitHub', /## Диагностика[\s\S]*значки: оценки \d+, иконки \d+, оценки 2–5 \d+/.test(diagMd));
   // пункт с демо-действием (сжатие) — добавляем в список, если в этой версии его нет
   const { CHECKS } = await import('../src/checks.js');
   if (!CHECKS.items.some((x) => x[0] === 'packa')) CHECKS.items.push(['packa', 'Демо: сжатие «стопкой»', { op: 'packa' }]);

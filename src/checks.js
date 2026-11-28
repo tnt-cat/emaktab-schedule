@@ -14,16 +14,15 @@ const b64 = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
 // run — что откроет кнопка «▶️ Проверить» в пункте:
 //   demo: текст, который «нажмётся» в демо; op: действие демо; web: окна мини-аппа; main: экран твоего бота
 export const CHECKS = {
-  ver: '28.11-f',
+  ver: '28.11-g',
   items: [
-    ['wpics', '«🔤 Слова»: вместо эмодзи — свои картинки в стиле окна (режимы, огонёк, кубок, профиль).', { main: 'study' }],
-    ['wadd', 'Слова → «Добавить слова»: одно слово и перевод; начни писать по-английски — снизу подсказка перевода (нажми — подставится). Список строками — по кнопке «Вставить сразу списком».', { main: 'study' }],
-    ['wlang', 'Слова: кнопка языка сверху — 11 языков (англ., нем., франц., исп., итал., тур., узб., кор., кит., яп., араб.); у каждого свои слова и озвучка.', { main: 'study' }],
-    ['wme', 'Слова: нажми на имя или огонёк — профиль: серия дней, рекорд, точность, активность за 4 недели, задания на сегодня.', { main: 'study' }],
-    ['wflip', 'Слова → «Карточки»: карточка переворачивается с анимацией; «Собери»: «power cut» и длинные слова — в одну строку.', { main: 'study' }],
-    ['year', 'Итог за год: выставленная оценка значком (а не цифрой), вкладки четвертей с иконкой. Значки перезагружаются, если Telegram в прошлый раз не отдал набор.', { main: 'year' }],
-    ['bkdemo', 'Имитация «🔄 Обновить все книги»: в конце нажми «Повторить» у книги с ошибкой — имитация идёт заново (а не «Книга не найдена»).', { main: 'bookdemo' }],
-    ['aicode', 'ИИ (лимит обновился в 05:00): «ии сделай калькулятор на python» — короткий код, без «я не могу».', null],
+    ['wtr', 'Слова → «Добавить слова»: напиши «set off» / «arrangements» — подсказка серым прямо в поле «Перевод» (нормальный перевод, строчными), под ним серые варианты. «Добавить» с пустым полем берёт подсказку; «подскажу сам» больше нет.', { main: 'study' }],
+    ['wsent', 'Слова → «В предложении»: предложение с пропуском, выбери слово; после ответа — перевод предложения и «Дальше». Первый раз пару секунд «Придумываю предложения…».', { main: 'study' }],
+    ['hwtext', 'Напиши боту: «домашка русский стр 57» (или «дз физика упр 3») — запишет на следующий урок и спросит сложность. «домашка истор …» — спросит, какая история.', null],
+    ['hwdigest', 'Сводка: внизу «✍️ Записать домашку» — кнопки всех сегодняшних предметов; нажал → сразу следующий урок, пиши задание.', { demo: '/digest' }],
+    ['voice', 'Отправь голосовое, например «домашка русский страница 58» или «когда физика» — бот поймёт как текст. Кнопки голосом не нажимаются. Не понял — покажет, что услышал.', null],
+    ['aicode', 'ИИ: «ии сделай калькулятор на python» — теперь НЕ пишет код: короткий отказ, лимит ИИ не тратится.', null],
+    ['year', 'Итог за год: оценка значком (а не цифрой). Нажми «▶️ Проверить» — бот сам запишет на GitHub, какие значки у него загружены (если опять цифры — увижу причину).', { main: 'year' }],
   ],
 };
 
@@ -121,7 +120,8 @@ export const testMethods = {
     const md = `# ${L.title} ${ver}\n\nВерсия бота: ${this.env.GIT_SHA?.slice(0, 7) || '—'}. Обновлено: ${when(Date.now())} (Ташкент).\n\n`
       + '| # | Пункт | Итог | Комментарий | Когда |\n|---|---|---|---|---|\n'
       + items.map(([id, t], i) => { const r = res[id]; return `| ${i + 1} | ${t.replace(/\|/g, '/')} | ${r?.s ? (r.s === 'ok' ? '✅ работает' : '❌ не работает') : '⬜'} | ${(r?.c || '').replace(/\|/g, '/').replace(/\n/g, ' ')} | ${r ? when(r.at) : ''} |`; }).join('\n')
-      + `\n\n## Общие комментарии\n\n${(res._general || []).map((g) => `- ${when(g.at)} — ${g.c.replace(/\n/g, ' ')}`).join('\n') || '—'}\n`;
+      + `\n\n## Общие комментарии\n\n${(res._general || []).map((g) => `- ${when(g.at)} — ${g.c.replace(/\n/g, ' ')}`).join('\n') || '—'}\n`
+      + (res._diag ? `\n## Диагностика\n\n${res._diag}\n` : '');
     try {
       // ветка checks: если её нет — создать от main
       let ref = await this.http(`${api}/repos/${repo}/git/ref/heads/checks`, { headers: h });
@@ -200,7 +200,14 @@ export const testMethods = {
       else if (run.say) { this.msgId = 0; await this.onText(run.say); } // как будто ты написал это своему боту
       else if (run.main === 'bookdemo') await this.bookBatchDemo();
       else if (run.main === 'study') { const sc = await this.studyScreen(); await this.tg.send(this.owner, sc.text, { reply_markup: sc.markup }); }
-      else if (run.main === 'year') { const sc = await this.yearScreen(); await this.tg.sendRich(this.owner, sc.html, { reply_markup: sc.markup }); }
+      else if (run.main === 'year') {
+        const sc = await this.yearScreen(); await this.tg.sendRich(this.owner, sc.html, { reply_markup: sc.markup });
+        // что со значками — в файл проверки на GitHub (чтобы ИИ видел причину, если опять цифры)
+        const list = listOf(id), L = LISTS[list], res = await this.checkRes(list);
+        res._diag = `${id}: ${this.emojiDiag()}; в итоге значков оценок: ${(sc.html.match(/<tg-emoji/g) || []).length}`;
+        await this.s.put(L.store(L.def().ver), res);
+        await this.syncChecks(list);
+      }
       else if (run.main === 'settings') { const sc = await this.settingsMenu(); await this.tg.send(this.owner, sc.text, { reply_markup: sc.markup }); }
       else if (run.main === 'ai') { const sc = await this.aiScreen(); await this.tg.send(this.owner, sc.text, { reply_markup: sc.markup }); }
       else if (run.main === 'pult') await this.onAdmin({ message: { message_id: 0, chat: { id: Number(this.owner) }, text: '/pult' } }, this.owner);

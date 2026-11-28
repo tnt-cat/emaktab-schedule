@@ -4,6 +4,7 @@ import { decorate, decorateMarkup } from './emoji.js';
 export class Telegram {
   constructor(token, { api = 'https://api.telegram.org', fetchImpl } = {}) {
     this.base = `${api}/bot${token}`;
+    this.fileBase = `${api}/file/bot${token}`;
     this.fetch = fetchImpl || ((...a) => fetch(...a));
     this.rec = null; // { chat, ids } — запоминаем ответы бота, чтобы потом убрать их из чата
     this.onKeyboard = null; // (chat, id) — пришло новое сообщение с нижними кнопками
@@ -14,6 +15,14 @@ export class Telegram {
     if (!this.prepare || this._prep || !/^(send|edit)/.test(method)) return;
     this._prep = true;
     try { await this.prepare(); } catch (e) { console.log('prepare', e); } finally { this._prep = false; }
+  }
+
+  // Скачать файл из Telegram (голосовое и т.п.) → байты или null
+  async fileBytes(fileId) {
+    const f = await this.call('getFile', { file_id: fileId }).catch(() => null);
+    if (!f?.ok || !f.result?.file_path) return null;
+    const res = await this.fetch(`${this.fileBase}/${f.result.file_path}`);
+    return res.ok ? new Uint8Array(await res.arrayBuffer()) : null;
   }
 
   // Удалить сообщения бота (до 100 за раз)

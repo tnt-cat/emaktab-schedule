@@ -1,5 +1,5 @@
 // Этап 3: проекты (большие задачи), допы, напоминания, ежедневная сводка и отчёт за день.
-import { esc, subjName, subjLabel, DIFF, IMP } from './render.js';
+import { esc, subjName, subjLabel, subjIc, DIFF, IMP } from './render.js';
 import { emojiLabels, emojiLabels5, packLabels, setEmojiMap, UI_KEYS, ic, chip, tableFix } from './emoji.js';
 import {
   todayISO, addDays, weekday, mondayOf, parseDateQuery, shortHuman, humanDate, ddmm, WEEKDAYS, WD_SHORT,
@@ -117,7 +117,22 @@ export const taskMethods = {
     const own = st.emojiTables ?? (this.users ? undefined : await this.s.get('ownerTables'));
     const mode = own === true ? 1 : Number(own) || 0;
     const pack = st.pack === 'a' ? cached.packA : st.pack === 'b' ? cached.packB : null; // сжатие оценок
-    setEmojiMap(st.emoji === false ? null : cached.map, cached.ui, mode, st.emoji === false ? null : cached.map5 || null, pack || null);
+    // снимок «своих» значков этой ячейки: другие ячейки бота могут работать в той же памяти
+    // и поменять общие значки, пока мы ждём сайт, — перед сборкой сообщения возвращаем свои (useEmoji)
+    this.emo = [st.emoji === false ? null : cached.map, cached.ui, mode, st.emoji === false ? null : cached.map5 || null, pack || null];
+    this.emoAt = cached.at;
+    setEmojiMap(...this.emo);
+  },
+
+  // вернуть значки этой ячейки (вызывать после долгих ожиданий, прямо перед сборкой текста)
+  useEmoji() { if (this.emo) setEmojiMap(...this.emo); },
+
+  // что сейчас со значками (для /test → диагностика на GitHub)
+  emojiDiag() {
+    const n = (m) => (m ? Object.keys(m).length : 0);
+    const [map, ui, mode, map5, pack] = this.emo || [];
+    const at = this.emoAt ? new Date(this.emoAt + 5 * 3600e3).toISOString().slice(0, 16).replace('T', ' ') : '—';
+    return `значки: оценки ${n(map)}, иконки ${n(ui)}, оценки 2–5 ${n(map5)}, сжатие ${pack ? n(pack) : 'выкл'}, таблицы ${mode || 0}, загружены ${at}`;
   },
 
   // Проверка: рисует ли Telegram свои эмодзи внутри таблиц.
@@ -775,6 +790,15 @@ export const taskMethods = {
     h += this.examsHtml(ex, today);
     if (missed.length) h += `<h3>❌ Пропустил</h3><ul>${missed.map((m) => `<li>${m}</li>`).join('')}</ul>`;
     if (!n && !missed.length && !ex.length) h += '<p>🎉 На сегодня ничего не нужно</p>';
+    // записать домашку: все сегодняшние предметы кнопками (задание пойдёт на следующий урок)
+    const todaySubj = new Map();
+    if (!this.nosite) {
+      try {
+        const { days } = await this.getWeek(mondayOf(today));
+        for (const l of days[today]?.lessons || []) if (l.subjId && !l.canceled && !todaySubj.has(l.subjId)) todaySubj.set(l.subjId, l.subj);
+      } catch (e) { /* сайт недоступен — без этих кнопок */ }
+    }
+    if (todaySubj.size) h += '<p>✍️ <b>Записать домашку</b> — нажми предмет внизу или напиши: <code>домашка русский стр 57</code></p>';
     // кнопки: номер → открыть пункт (посмотреть, начать, отметить)
     const IC = { hw: '📖', pj: '📂', dp: '🎓', rm: '⏰' };
     const buttons = [...num].map(([i, x]) => btn(`${IC[x.kind] || '📌'} ${i}`,
@@ -782,6 +806,8 @@ export const taskMethods = {
     const rows = [];
     for (let i = 0; i < buttons.length; i += 6) rows.push(buttons.slice(i, i + 6));
     if (ex.length) rows.push([btn('📝 Контрольные', 'sr:')]);
+    const hwBtns = [...todaySubj].map(([id, name]) => btn(subjIc(name) ? subjLabel(name) : `✍️ ${subjName(name)}`, `hq:${id}`));
+    for (let i = 0; i < hwBtns.length; i += 3) rows.push(hwBtns.slice(i, i + 3));
     return { html: h, markup: rows.length ? kb(rows) : undefined, count: n };
   },
 

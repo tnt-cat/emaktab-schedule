@@ -223,6 +223,9 @@ export const gradeMethods = {
     const current = await this.currentNumber();
     const qs = [];
     for (let n = 0; n <= current; n++) qs.push(await this.quarterByNumber(n));
+    // значков оценок 2–5 нет — загрузить наборы заново (раньше один сбой Telegram оставлял цифры)
+    if (!this.emo?.[3] && this.emo?.[0]) { await this.s.delete('emojiMap'); await this.loadEmoji(); }
+    this.useEmoji?.();
     const names = new Map();
     for (const q of qs) for (const s of q?.subjects || []) names.set(s.id, s.name);
     const head = qs.map((_, i) => `<th>${i + 1}</th>`).join('');
