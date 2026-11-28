@@ -50,7 +50,7 @@ http.createServer((req, res) => {
         if (!server.emojiSet) return send(200, { ok: false, description: 'STICKERSET_INVALID' }, 'application/json');
         if (server.emojiBusy?.some((p) => payload.name.startsWith(p))) return send(200, { ok: false, description: 'Too Many Requests: retry after 5' }, 'application/json');
         const ui = payload.name.startsWith('ui_');
-        return send(200, { ok: true, result: { stickers: Array.from({ length: ui ? 57 : 182 }, (_, i) => ({ custom_emoji_id: `${ui ? 'U' : 'E'}${i}` })) } }, 'application/json');
+        return send(200, { ok: true, result: { stickers: Array.from({ length: ui ? 112 : 182 }, (_, i) => ({ custom_emoji_id: `${ui ? 'U' : 'E'}${i}` })) } }, 'application/json');
       }
       const id = ++server.msgId;
       server.calls.push({ method, payload, result_id: id });
@@ -422,7 +422,7 @@ await bot.handleUpdate(msg('📖 Домашка')); c = take();
 check('Иконки: после выбора способа 3 — в таблицах с неразрывным пробелом', /<table bordered>.*tg-emoji>\u00a0.*<\/table>/s.test(text(c[0])));
 await bot.handleUpdate(msg('👤 Профиль')); c = take();
 const pt = (text(c[0]).split('Оценки и баллы</summary>')[1] || '');
-check('Профиль: при рабочем способе оценки таблицей со значками', pt.startsWith('<table bordered><tr><th>Предмет</th><th>Б.</th><th>Оценки</th></tr>') && (pt.match(/<tr>/g) || []).length === 19 && /<td><b>(?:[^<\s]+\s|<tg-emoji[^>]*>[^<]*<\/tg-emoji>\S*\s?)?Рус\.яз\*<\/b><\/td><td>27<\/td><td><tg-emoji/.test(pt) && pt.includes('</tg-emoji>\u00a0'));
+check('Профиль: при рабочем способе оценки таблицей со значками', pt.startsWith('<table bordered><tr><th>Предмет</th><th>Б.</th><th>Оценки</th></tr>') && (pt.match(/<tr>/g) || []).length === 19 && /<td><b>(?:[^<\s]+\s|<tg-emoji[^>]*>[^<]*<\/tg-emoji>\s*)?Рус\.яз\*<\/b><\/td><td>27<\/td><td><tg-emoji/.test(pt) && pt.includes('</tg-emoji>\u00a0'));
 await bot.handleUpdate(cb('gy')); c = take();
 check('Итог за год: выставленная оценка значком, а не «(3)»', /Алгебра<\/td><td>60 <tg-emoji emoji-id="[^"]+">/.test(text(c[0])) && !/\(3\)/.test(text(c[0])));
 await bot.handleUpdate(cb('gl:0')); c = take();
@@ -461,6 +461,19 @@ check('Включение значков: меню сразу с иконкам�
   await storage.put('emojiMap', { ...em2, map5: null, at: Date.now() - 2 * 3600 * 1000 });
   await bot.loadEmoji();
   check('Значки: набора не было — через час перепроверка, а не через сутки', Object.keys((await storage.get('emojiMap')).map5 || {}).length > 100);
+}
+{ // значки были выключены в настройках (28.11: «нету значков») — выкладка один раз включает их обратно
+  await bot.handleUpdate(cb('se')); take();
+  check('(подготовка) значки выключены', (await bot.settings()).emoji === false);
+  await storage.delete('mig:emojiOn'); await storage.put('uiRefreshAt', Date.now());
+  await bot.setup('https://example.workers.dev', 'sec'); take();
+  await bot.handleUpdate(msg('👤 Профиль')); c = take();
+  check('Выкладка: «🎨 Значки оценок» снова включены, в профиле значки оценок', (await bot.settings()).emoji === true && /emoji-id="E/.test(text(c[0])));
+  await bot.handleUpdate(cb('se')); take();
+  await storage.put('uiRefreshAt', Date.now());
+  await bot.setup('https://example.workers.dev', 'sec'); take();
+  check('Выкладка: второй раз не трогает (выключил сам — останется выключено)', (await bot.settings()).emoji === false);
+  await bot.handleUpdate(cb('se')); take();
 }
 server.emojiSet = false;
 await storage.delete('emojiMap');
@@ -574,6 +587,15 @@ check('Сводка: «Записать домашку» — кнопки все
   const made3 = [...(await storage.list({ prefix: 'myhw:' })).values()].sort((x, y) => y.created - x.created)[0];
   check('Выбрал историю → записано', /истор/i.test(made3.subj) && made3.text === 'стр 5' && r4.some((x) => /Записал/.test(text(x))));
   await bot.handleUpdate(cb(`nf:m${made3.id}:2`)); take();
+  const r7 = await ans('домашка истор');
+  check('«домашка истор» без задания — сначала какая история', kbOf(r7[0]).filter((b) => b.callback_data.startsWith('hz:')).length === 2);
+  await bot.handleUpdate(cb(kbOf(r7[0]).find((b) => b.callback_data.startsWith('hz:')).callback_data)); const r8 = take();
+  check('…выбрал — просит написать задание на следующий урок', r8.some((x) => /Напиши задание/.test(text(x))) && (await storage.get('state'))?.step === 'hw_text');
+  await bot.handleUpdate(cb('hc')); take();
+  const r9 = await ans('домашка физика');
+  check('«домашка физика» без задания — сразу просит написать задание', /Напиши задание/.test(text(r9[0])) && /Физика/.test(text(r9[0])));
+  await bot.handleUpdate(cb('hc')); take();
+  check('Номер предмета числом (как в демо) — следующий урок находится', !!bot.nextLesson({ '2026-11-17': { lessons: [{ n: 1, subjId: 5, subj: 'Физика' }] } }, '5'));
   const r5 = await ans('домашка пение стр 5');
   check('«домашка» с непонятным предметом — подсказка и кнопка', /не понял, какой предмет/i.test(text(r5[0])) && kbOf(r5[0]).some((b) => b.callback_data === 'hn:'));
   const r6 = await ans('домашка на завтра');
@@ -1383,6 +1405,7 @@ check('Без сайта: можно записать своё задание', 
   }
   const nCode = calls.length;
   await bot.handleUpdate(msg('ии сделай калькулятор на python')); c = take();
+  check('ИИ голосом: «ИИ. Кто такой…» и «Вопрос, …» — тоже вопрос к ИИ', bot.parseAi('ИИ. Кто такой Билл Гейтс?')?.q === 'Кто такой Билл Гейтс?' && bot.parseAi('Вопрос, почему небо голубое')?.kind === 'ask');
   check('ИИ: просьба написать программу — отказ без запроса к модели (лимит цел)', calls.length === nCode && c.some((x) => /код не пишу/.test(text(x))));
   const q0 = await storage.get('aiq');
   await storage.put('aiq', { ...q0, smart: 20 });
@@ -1499,6 +1522,18 @@ check('Без сайта: можно записать своё задание', 
   check('Слова (окно): ответ — в статистике дня и серии', r.streak >= 1 && r.day.n >= 1 && r.day.ok >= 1);
   const lst = await bot.wordsApi({ act: 'list' });
   check('Слова (окно): статистика — серия, рекорд, ответы', lst.stat.streak >= 1 && lst.stat.best >= 1 && lst.stat.answers >= 1 && Array.isArray(lst.stat.days));
+  { // пак на сегодня и напоминание в сводке
+    const { packOf, PACK_MAX } = await import('../src/words.js');
+    const T0 = todayISO();
+    const ws = [{ id: 'a', due: T0, box: 3, bad: 0 }, { id: 'b', due: D(5), box: 1, bad: 0 }, { id: 'c', due: D(1), box: 0, bad: 3 }, { id: 'd', due: D(-2), box: 0, bad: 0 }, { id: 'e', due: D(1), box: 2, bad: 0 }];
+    check('Пак на сегодня: только те, кому пора; дольше ждут и чаще ошибался — первыми', packOf(ws, T0).map((w) => w.id).join() === 'b,c,e,a' && PACK_MAX === 15);
+    const due = (await bot.wordsDue());
+    check('Слова: сколько пора повторить (для сводки)', due.n >= 1);
+    await storage.put('origin', 'https://bot.example');
+    const dgw = await bot.digestHtml(T0);
+    const wb = dgw.markup?.inline_keyboard.flat().find((b) => b.web_app);
+    check('Сводка: «🔤 Повторить слова» — кнопка открывает пак на сегодня', /пора повторить/.test(dgw.html) && /\/words\?pack=1&l=[a-z]{2}$/.test(wb?.web_app.url || '') && /Повторить слова · \d+/.test(wb.text));
+  }
   for (const w of lst.words) await storage.delete(`word:${w.id}`);
   await storage.delete('wstat');
   const d = await bot.digestHtml(todayISO());
@@ -1560,7 +1595,10 @@ check('Без сайта: можно записать своё задание', 
   await bot.handleUpdate(tcb('tst:sec:web')); c = take();
   check('/test: ещё раз — раздел спрятан', !kbOf(ed(c).at(-1)).some((b) => b.web_app) && kbOf(ed(c).at(-1)).some((b) => b.callback_data === 'tst:on'));
   await storage.put('settings', { ...(await bot.settings()), emojiTables: 2 });
+  server.emojiSet = true; await storage.delete('emojiMap');
+  await sb.s.put('settings', { ...(await sb.settings()), emoji: false }); // как будто в демо выключили значки
   await bot.handleUpdate(tcb('tst:on')); c = take();
+  check('Демо: при входе значки оценок включаются', (await sb.settings()).emoji !== false);
   check('Демо: значки в таблицах — как у владельца', (await sb.s.get('ownerTables')) === 2);
   const kbx = c.find((x) => x.payload.reply_markup?.keyboard)?.payload.reply_markup;
   check('Демо: свои кнопки с «Выйти из демо», меню /test на месте', kbx?.keyboard.flat().some((b) => /Выйти из демо/.test(b.text)) && ed(c).length === 1);
@@ -1573,6 +1611,11 @@ check('Без сайта: можно записать своё задание', 
   check('Демо: сообщения идут в демо-бота, твои данные не трогаются', exCount(await storage.list({ prefix: 'exam:' })) === mainEx && sbEx >= 1);
   await bot.handleUpdate(tcb('tst:mark')); c = take();
   check('Демо: «Новая оценка» → уведомление', c.some((x) => /Новая оценка/.test(text(x))));
+  check('Демо: в «Новой оценке» оценка значком (а не цифрой) и иконка предмета', c.some((x) => /Новая оценка/.test(text(x)) && /emoji-id="E\d+"/.test(text(x)) && /emoji-id="U\d+"/.test(text(x))));
+  await bot.handleUpdate(msg('👤 Профиль')); c = take();
+  check('Демо: профиль — оценки значками', c.some((x) => /Демо Ученик/.test(text(x)) && (text(x).match(/emoji-id="E/g) || []).length >= 10));
+  await bot.handleUpdate(msg('📆 Сегодня')); c = take();
+  check('Демо: день — иконки предметов в таблице своими значками', c.some((x) => /<table[\s\S]*emoji-id="U\d+"[\s\S]*<\/table>/.test(text(x))));
   await bot.handleUpdate(tcb('tst:sched')); c = take();
   check('Демо: «Поменять расписание» → сообщение об изменении', c.some((x) => /Расписание обновилось/.test(text(x))));
   await bot.handleUpdate(tcb('tst:list')); c = take();
@@ -1583,7 +1626,8 @@ check('Без сайта: можно записать своё задание', 
   await bot.handleUpdate(tcb('tst:run:year')); c = take();
   check('«▶️ Проверить» в пункте про итог — открывает «Итог»', c.some((x) => /Итог/.test(text(x))));
   const diagMd = server.gh.filter((g) => g.method === 'PUT').map((g) => decodeURIComponent(escape(atob(g.body.content)))).at(-1) || '';
-  check('Итог из /test: диагностика значков записана на GitHub', /## Диагностика[\s\S]*значки: оценки \d+, иконки \d+, оценки 2–5 \d+/.test(diagMd));
+  check('Итог из /test: диагностика значков записана на GitHub (наборы загружены)', /## Диагностика[\s\S]*значки: оценки [1-9]\d*, иконки [1-9]\d*, оценки 2–5 [1-9]\d*/.test(diagMd) && !/ВЫКЛЮЧЕНЫ/.test(diagMd));
+  check('Итог из /test: оценки значками', c.some((x) => /Итог/.test(text(x)) && /emoji-id="E/.test(text(x))));
   // пункт с демо-действием (сжатие) — добавляем в список, если в этой версии его нет
   const { CHECKS } = await import('../src/checks.js');
   if (!CHECKS.items.some((x) => x[0] === 'packa')) CHECKS.items.push(['packa', 'Демо: сжатие «стопкой»', { op: 'packa' }]);

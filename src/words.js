@@ -4,7 +4,17 @@
 // Слова живут в ячейке человека (word:<id>), у каждого пользователя свои. Статистика — wstat.
 import { todayISO, addDays } from './time.js';
 
-const STEPS = [0, 1, 2, 4, 7, 15, 30, 60];
+// Через сколько дней повторить слово после верного ответа (кривая забывания: без повторов за 1–3 дня забывается
+// большая часть, повтор «через день, через 3, через неделю, через 2–3 недели…» держит слово в памяти)
+const STEPS = [0, 1, 3, 7, 16, 35, 75, 150];
+export const PACK_MAX = 15; // сколько слов в «паке на сегодня»
+
+// Пак на сегодня: только слова, которым пора (дольше всех ждут, чаще ошибался, слабее выучены — первыми)
+export function packOf(words, today) {
+  return words.filter((w) => w.due <= today)
+    .sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : 0) || (b.bad || 0) - (a.bad || 0) || a.box - b.box)
+    .slice(0, PACK_MAX);
+}
 const MAX_WORDS = 1000;
 // языки слов (перевод — всегда на русский). Коды — как у переводчика m2m100.
 export const WORD_LANGS = ['en', 'de', 'fr', 'es', 'it', 'tr', 'uz', 'ko', 'zh', 'ja', 'ar'];
@@ -106,6 +116,16 @@ export const wordMethods = {
       today: t, words,
       stat: { streak: streakOf(st.days, t), best: st.best || 0, day: st.days[t] || { n: 0, ok: 0, add: 0 }, days, answers: sum.n, right: sum.ok },
     };
+  },
+
+  // Для сводки: сколько слов пора повторить (и в каком языке больше всего)
+  async wordsDue() {
+    const today = todayISO();
+    const due = (await this.allWords()).filter((w) => w.due <= today);
+    const by = {};
+    for (const w of due) by[langOf(w.lang)] = (by[langOf(w.lang)] || 0) + 1;
+    const lang = Object.entries(by).sort((a, b) => b[1] - a[1])[0]?.[0] || 'en';
+    return { n: due.length, lang };
   },
 
   // Своя маленькая модель: свой дневной лимит (общий лимит вопросов к ИИ не трогает)

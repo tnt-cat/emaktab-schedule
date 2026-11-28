@@ -187,7 +187,7 @@ export const searchMethods = {
       }
       return true;
     };
-    for (let k = Math.min(3, words.length - 1); k >= 1; k--) {
+    for (let k = Math.min(3, words.length); k >= 1; k--) {
       const qs = words.slice(0, k);
       const hit = list.filter((s) => {
         const al = [...(SUBJECT_ALIASES.find(([re]) => re.test(s.name))?.[1] || []), norm(subjName(s.name)), norm(s.name)];
@@ -197,14 +197,14 @@ export const searchMethods = {
     }
     // опечатка в одном слове: «руский стр 57»
     const one = list.filter((s) => nameScore(words[0], [norm(subjName(s.name)), norm(s.name)]) === 1);
-    return one.length && words.length > 1 ? { hit: one, text: raw.slice(1).join(' ') } : null;
+    return one.length ? { hit: one, text: raw.slice(1).join(' ') } : null;
   },
 
   nextLesson(days, subjId) {
     const today = todayISO();
     for (const iso of Object.keys(days).sort()) {
       if (iso <= today) continue;
-      const l = (days[iso].lessons || []).find((x) => x.subjId === subjId && !x.canceled);
+      const l = (days[iso].lessons || []).find((x) => String(x.subjId) === String(subjId) && !x.canceled);
       if (l) return { iso, l };
     }
     return null;
@@ -220,11 +220,10 @@ export const searchMethods = {
     const pick = this.pickHwSubject(rest, got.list);
     if (!pick && parseDateQuery(rest, todayISO())) return void await this.showDay(parseDateQuery(rest, todayISO())) || true; // «домашка на завтра» — это про день, а не запись
     if (!pick) return void await this.reply(`🤔 Не понял, какой предмет. ${help}`, kb([[btn('➕ Записать домашку', 'hn:')]])) || true;
-    if (!pick.text) return void await this.reply(`✍️ А что задали? ${help}`) || true;
     if (pick.hit.length > 1) {
       // «история стр 5»: узб. или всемирная — спросим
       await this.s.put('state', { step: 'hw_pick', text: pick.text.slice(0, 500) });
-      return void await this.reply(`✍️ Какой предмет? Задание: <i>${esc(pick.text)}</i>`,
+      return void await this.reply(`✍️ Какой предмет?${pick.text ? ` Задание: <i>${esc(pick.text)}</i>` : ''}`,
         kb([...pick.hit.slice(0, 6).map((s) => [btn(subjName(s.name), `hz:${s.id}`)]), [btn('✖️ Отмена', 'hc')]])) || true;
     }
     return this.hwQuickSave(pick.hit[0].id, pick.text, got.days);
@@ -235,6 +234,10 @@ export const searchMethods = {
     if (!days) ({ days } = await this.hwSubjects());
     const nx = this.nextLesson(days, subjId);
     if (!nx) return void await this.reply('Ближайших уроков по этому предмету не нашёл (на 2 недели вперёд).') || true;
+    if (!text) { // «домашка история» — предмет есть, задания нет: спросим, что задали (на следующий урок)
+      const s = await this.addHwAskText(nx.iso, nx.l.n);
+      return void await this.reply(s.text, s.markup) || true;
+    }
     await this.createOwnHw({ date: nx.iso, n: nx.l.n, subj: nx.l.subj, subjId }, text.slice(0, 500), [],
       `✍️ <b>${esc(subjName(nx.l.subj))}</b>, ${shortHuman(nx.iso)} — <i>${esc(text.slice(0, 200))}</i>`);
     return true;

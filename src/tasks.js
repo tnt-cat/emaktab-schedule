@@ -121,6 +121,7 @@ export const taskMethods = {
     // и поменять общие значки, пока мы ждём сайт, — перед сборкой сообщения возвращаем свои (useEmoji)
     this.emo = [st.emoji === false ? null : cached.map, cached.ui, mode, st.emoji === false ? null : cached.map5 || null, pack || null];
     this.emoAt = cached.at;
+    this.emoOff = st.emoji === false;
     setEmojiMap(...this.emo);
   },
 
@@ -132,7 +133,8 @@ export const taskMethods = {
     const n = (m) => (m ? Object.keys(m).length : 0);
     const [map, ui, mode, map5, pack] = this.emo || [];
     const at = this.emoAt ? new Date(this.emoAt + 5 * 3600e3).toISOString().slice(0, 16).replace('T', ' ') : '—';
-    return `значки: оценки ${n(map)}, иконки ${n(ui)}, оценки 2–5 ${n(map5)}, сжатие ${pack ? n(pack) : 'выкл'}, таблицы ${mode || 0}, загружены ${at}`;
+    return `значки: оценки ${n(map)}, иконки ${n(ui)}, оценки 2–5 ${n(map5)}, сжатие ${pack ? n(pack) : 'выкл'}, таблицы ${mode || 0}, загружены ${at}`
+      + (this.emoOff ? '; «🎨 Значки оценок» ВЫКЛЮЧЕНЫ в настройках' : '');
   },
 
   // Проверка: рисует ли Telegram свои эмодзи внутри таблиц.
@@ -799,6 +801,10 @@ export const taskMethods = {
       } catch (e) { /* сайт недоступен — без этих кнопок */ }
     }
     if (todaySubj.size) h += '<p>✍️ <b>Записать домашку</b> — нажми предмет внизу или напиши: <code>домашка русский стр 57</code></p>';
+    // слова: пора повторить — кнопка открывает «пак на сегодня» (только те, что начинают забываться)
+    const wd = this.wordsDue ? await this.wordsDue().catch(() => null) : null;
+    const base = (this.env.APP_URL || (await this.s.get('origin')) || '').replace(/\/$/, '');
+    if (wd?.n && base) h += `<p>🔤 <b>Слова</b> — ${wd.n} пора повторить, иначе забудутся</p>`;
     // кнопки: номер → открыть пункт (посмотреть, начать, отметить)
     const IC = { hw: '📖', pj: '📂', dp: '🎓', rm: '⏰' };
     const buttons = [...num].map(([i, x]) => btn(`${IC[x.kind] || '📌'} ${i}`,
@@ -806,6 +812,7 @@ export const taskMethods = {
     const rows = [];
     for (let i = 0; i < buttons.length; i += 6) rows.push(buttons.slice(i, i + 6));
     if (ex.length) rows.push([btn('📝 Контрольные', 'sr:')]);
+    if (wd?.n && base) rows.push([{ text: `🔤 Повторить слова · ${Math.min(wd.n, 15)}`, web_app: { url: `${base}/words?pack=1&l=${wd.lang}` } }]);
     const hwBtns = [...todaySubj].map(([id, name]) => btn(subjIc(name) ? subjLabel(name) : `✍️ ${subjName(name)}`, `hq:${id}`));
     for (let i = 0; i < hwBtns.length; i += 3) rows.push(hwBtns.slice(i, i + 3));
     return { html: h, markup: rows.length ? kb(rows) : undefined, count: n };

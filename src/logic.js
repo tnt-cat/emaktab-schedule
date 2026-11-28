@@ -1398,6 +1398,12 @@ export class BotLogic {
       drop_pending_updates: true,
     });
     const cmds = await this.tg.call('setMyCommands', { commands: this.commandList() });
+    // один раз: «🎨 Значки оценок» были случайно выключены (28.11 оценки везде шли цифрами) — включаем обратно
+    if (!this.lite && !(await this.s.get('mig:emojiOn'))) {
+      const st = await this.settings();
+      if (st.emoji === false) { await this.s.put('settings', { ...st, emoji: true }); await this.s.delete('emojiMap'); }
+      await this.s.put('mig:emojiOn', true);
+    }
     await this.announceChecks().catch(() => {});
     // /pult — скрытая команда: ни в одном меню её нет (убираем старые личные меню с ней)
     await this.setAdminCommands(this.owner);

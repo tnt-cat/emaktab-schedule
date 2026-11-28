@@ -309,7 +309,7 @@ export const WORDS_JS = `(function () {
     $('langCode').textContent = lang.toUpperCase(); $('langName').textContent = LANGS[lang][0];
     $('langCount').textContent = ws.length + ' сл.';
     $('quests').innerHTML = questsHtml();
-    $('goTxt').textContent = ws.length ? 'Повторить' + (due ? ' (' + due + ')' : '') : 'Сначала добавь слова';
+    $('goTxt').textContent = !ws.length ? 'Сначала добавь слова' : due ? 'Пак на сегодня · ' + Math.min(due, 15) : 'Повторить';
     $('goMix').disabled = !ws.length;
     $('modes').innerHTML = MODES.filter(function (m) { return m[0] !== 'ear' || canSpeak; }).map(function (m) {
       return '<button class="mode" data-m="' + m[0] + '"' + (ws.length ? '' : ' disabled') + '><span class="ico">' + I[m[0]] + '</span><span>' + m[1] + '<small>' + m[2] + '</small></span></button>';
@@ -358,6 +358,14 @@ export const WORDS_JS = `(function () {
     api({ act: 'list' }, function (d) {
       if (!d.ok) return fail(d.msg || 'Не получилось загрузить слова.');
       apply(d); home();
+      // из сводки «🔤 Повторить слова» — сразу пак на сегодня (язык, где больше всего пора повторить)
+      var q = location.search || '';
+      if (/[?&]pack=1/.test(q) && !window.__packed) {
+        window.__packed = true;
+        var ql = (q.match(/[?&]l=([a-z]{2})/) || [])[1];
+        if (ql && LANGS[ql]) { lang = ql; try { localStorage.setItem('wlang', lang); } catch (er) {} home(); }
+        if (words().some(function (w) { return w.due <= today; })) start('mix', true);
+      }
     });
   }
   $('toMe').addEventListener('click', profile); $('fire').addEventListener('click', profile); $('meBack').addEventListener('click', home);
@@ -368,7 +376,7 @@ export const WORDS_JS = `(function () {
     tap(); home();
   });
   $('modes').addEventListener('click', function (e) { var b = e.target.closest('.mode'); if (b && !b.disabled) start(b.getAttribute('data-m')); });
-  $('goMix').addEventListener('click', function () { start('mix'); });
+  $('goMix').addEventListener('click', function () { start('mix', words().some(function (w) { return w.due <= today; })); });
   $('list').addEventListener('click', function (e) {
     var b = e.target.closest('.del'); if (!b) return;
     var w = all.filter(function (x) { return x.id === b.getAttribute('data-id'); })[0];
@@ -435,11 +443,20 @@ export const WORDS_JS = `(function () {
   });
   // ---- занятие ----
   var ses = null;
-  function start(mode) {
+  // пак на сегодня: только слова, которым пора (дольше всех ждут, чаще ошибался, слабее выучены — первыми)
+  function packOf(ws) {
+    return ws.filter(function (w) { return w.due <= today; }).sort(function (a, b) {
+      return (a.due < b.due ? -1 : a.due > b.due ? 1 : 0) || (b.bad || 0) - (a.bad || 0) || a.box - b.box;
+    }).slice(0, 15);
+  }
+  function start(mode, packOnly) {
     var ws = words(); if (!ws.length) return;
-    var pool = ws.filter(function (w) { return w.due <= today; }).sort(function (a, b) { return a.box - b.box; });
-    if (pool.length < 10) pool = pool.concat(shuffle(ws.filter(function (w) { return pool.indexOf(w) < 0; })).sort(function (a, b) { return a.box - b.box; }));
-    pool = shuffle(pool.slice(0, 10));
+    var pool = packOf(ws);
+    if (!packOnly && pool.length < 10) {
+      pool = pool.concat(shuffle(ws.filter(function (w) { return pool.indexOf(w) < 0; })).sort(function (a, b) { return a.box - b.box; }));
+      pool = pool.slice(0, 10);
+    }
+    pool = shuffle(pool);
     if (!pool.length) return home();
     ses = { mode: mode, list: pool, i: 0, good: 0, hadToday: !!(stat.day && stat.day.n) };
     if (mode !== 'sent') { show('play'); return next(); }
