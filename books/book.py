@@ -1,7 +1,9 @@
 """Обработка книги для бота (запускается на GitHub по команде бота).
 
 1. Скачивает PDF (из Telegram до 20 МБ или по ссылке, в т.ч. Google Диск).
-2. Кладёт PDF в релиз «books» этого репозитория.
+   Та же книга уже есть (отпечаток sha256 совпал) — сообщает боту и дальше не идёт.
+   Сжимает без потери качества, если стоит (books/compress: способы по признакам, порог, проверка страниц).
+2. Кладёт PDF в релиз «books» этого репозитория (с отпечатком оригинала в подписи файла).
 3. Режет на страницы-картинки и распознаёт текст: номера страниц и параграфы (§18, 18-§, «Параграф 18»).
 4. Загружает страницы в Telegram (в чат с владельцем, сразу удаляя сообщения) и запоминает их id.
 5. Отправляет результат боту.
@@ -51,6 +53,41 @@ def report(data):
             log("бот не ответил:", e)
         time.sleep(5 * (attempt + 1))
     raise RuntimeError("бот не принял результат")
+
+
+def ask(data):
+    """Спросить бота и получить ответ (для «эта книга уже есть?»). Не ответил — {} (идём дальше как обычно)."""
+    for attempt in range(3):
+        try:
+            r = requests.post(f"{CALLBACK}/books", json=data, headers={"X-Books-Secret": SECRET}, timeout=60)
+            log("бот ответил:", r.status_code, r.text[:200])
+            if r.ok:
+                return r.json()
+        except (requests.RequestException, ValueError) as e:
+            log("бот не ответил:", e)
+        time.sleep(3 * (attempt + 1))
+    return {}
+
+
+def file_sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def same_book(sha):
+    """id книги в релизе с тем же оригиналом: отпечаток файла (старые, несжатые) или подпись «sha256:…» (сжатые)."""
+    out = subprocess.run(["gh", "api", f"repos/{REPO}/releases/tags/books", "--jq", ".assets[] | [.name, .digest // \"\", .label // \"\"] | @tsv"],
+                         capture_output=True, text=True)
+    for line in out.stdout.splitlines():
+        name, digest, label = (line.split("\t") + ["", "", ""])[:3]
+        if name == f"{BOOK_ID}.pdf" or not name.endswith(".pdf"):
+            continue
+        if f"sha256:{sha}" in (digest, label):
+            return name[:-4]
+    return None
 
 
 def send_search(search):
@@ -117,7 +154,7 @@ def download():
 
 
 # ---------- 2. релиз ----------
-def to_release(path):
+def to_release(path, sha=None):
     if os.environ.get("BOOK_RELEASE"):  # книга уже лежит в релизе
         asset = os.path.join(WORK, f"{BOOK_ID}.pdf")
         os.replace(path, asset)
@@ -128,7 +165,8 @@ def to_release(path):
         subprocess.run(["gh", "release", "create", "books", "-R", REPO, "--title", "Книги", "--notes", "PDF книг для бота"], check=True)
     asset = os.path.join(WORK, f"{BOOK_ID}.pdf")
     os.replace(path, asset)
-    subprocess.run(["gh", "release", "upload", "books", asset, "-R", REPO, "--clobber"], check=True)
+    # подпись файла — отпечаток оригинала: по нему узнаём ту же книгу, даже если файл сжат
+    subprocess.run(["gh", "release", "upload", "books", f"{asset}#sha256:{sha}" if sha else asset, "-R", REPO, "--clobber"], check=True)
     out = subprocess.run(["gh", "api", f"repos/{REPO}/releases/tags/books", "--jq",
                           f'.assets[] | select(.name=="{BOOK_ID}.pdf") | .id'], capture_output=True, text=True, check=True)
     return asset, int(out.stdout.strip() or 0)
@@ -895,9 +933,19 @@ def main():
     if os.environ.get("BOOK_TEXT_ONLY"):
         return text_only()
     path, name = download()
+    log("книга:", name, os.path.getsize(path))
+    sha, squeeze = None, None
+    if not os.environ.get("BOOK_RELEASE"):  # новая книга (не «Обработать заново»)
+        sha = file_sha(path)
+        other = same_book(sha)
+        if other and ask({"id": BOOK_ID, "kind": "dup", "of": other, "sha": sha}).get("dup"):
+            log("эта книга уже есть:", other)
+            return
+        import compress
+        squeeze = compress.run(path, WORK, {"id": BOOK_ID, "name": name})
+        log("сжатие:", json.dumps(squeeze, ensure_ascii=False))
     size = os.path.getsize(path)
-    log("книга:", name, size)
-    asset_path, asset = to_release(path)
+    asset_path, asset = to_release(path, sha)
     pages = render(asset_path)
     log("страниц:", len(pages))
     offset, paras, lines, para_kind, heads = analyse(asset_path, pages)
@@ -946,7 +994,7 @@ def main():
             if fid is None:
                 continue
             icon_list.append({"fid": fid, "count": cnt, "names": []})
-    report({"id": BOOK_ID, "ok": True, "name": name, "size": size, "asset": asset, "pages": ids,
+    report({"id": BOOK_ID, "ok": True, "name": name, "size": size, "asset": asset, "pages": ids, "sha": sha, "squeeze": squeeze,
             "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind, "paraCrops": para_crops,
             "failedPages": failed_pages, "failedTasks": failed_tasks, "search": send_search(build_search(asset_path, pages))})
 

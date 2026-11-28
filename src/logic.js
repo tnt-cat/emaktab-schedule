@@ -1404,6 +1404,7 @@ export class BotLogic {
       if (st.emoji === false) { await this.s.put('settings', { ...st, emoji: true }); await this.s.delete('emojiMap'); }
       await this.s.put('mig:emojiOn', true);
     }
+    await this.bookDupScan().catch((e) => console.log('bookDupScan', e)); // один раз: дубли книг на GitHub
     await this.announceChecks().catch(() => {});
     // /pult — скрытая команда: ни в одном меню её нет (убираем старые личные меню с ней)
     await this.setAdminCommands(this.owner);

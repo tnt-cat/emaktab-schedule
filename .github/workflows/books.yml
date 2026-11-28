@@ -33,7 +33,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq poppler-utils tesseract-ocr tesseract-ocr-rus tesseract-ocr-uzb > /dev/null
-          pip install -q pillow requests gdown numpy scipy
+          pip install -q pillow requests gdown numpy scipy pikepdf
 
       - name: Обработка книги
         env:

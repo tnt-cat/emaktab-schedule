@@ -183,6 +183,21 @@ export function qDecode(code) {
 
 // «всемирная_история_10_класс.pdf» → «Всемирная история 10 класс»
 export const prettyName = (n) => { const t = String(n || '').replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : 'Книга'; };
+// Отчёт о сжатии (books/compress): st done | small | none | kept | error
+const SQUEEZE_NAMES = { same: 'повторы', junk: 'служебные данные', glyphs: 'буквы-контуры', round: 'векторы', cmyk: 'CMYK → обычные цвета', photo: 'фото', pack: 'пересжатие' };
+const squeezeName = (id) => SQUEEZE_NAMES[id] || id;
+export function squeezeLine(q) {
+  if (q.st === 'done') {
+    const ways = (q.ways || []).filter((w) => w.b > 0).map((w) => squeezeName(w.id));
+    return `<b>−${sizeMB(q.from - q.to)}</b> (${sizeMB(q.from)} → ${sizeMB(q.to)})${ways.length ? ` · ${esc(ways.join(', '))}` : ''}`;
+  }
+  if (q.new && (q.st === 'none' || q.st === 'small')) return '<i>пока не умею сжимать такое — записал для ИИ</i>';
+  if (q.st === 'small') return `<i>не нужно: выиграл бы ~${sizeMB(q.guess || 0)}</i>`;
+  if (q.st === 'none') return '<i>не нужно: книга уже компактная</i>';
+  if (q.st === 'kept') return `<i>оставил как было: ${esc(q.note || '')}</i>`;
+  return `<i>не вышло: ${esc(String(q.note || '').slice(0, 80))}</i>`;
+}
+const bookDupHtml = (name, other) => `<p><b>📚 Эта книга уже есть</b></p><p>${esc(prettyName(name))} — та же, что ${bookIc(other)} <b>${bookTitle(other)}</b>. Второй раз не загружаю.</p>`;
 const bookIc = (b) => (b.kind === 'collection' ? '📸' : (b.target?.type === 's' && subjIc(b.target.name)) || '📚');
 const bookTitle = (b) => esc(b.target?.name || prettyName(b.name));
 const plural = (n, one, few, many) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many; };
@@ -355,6 +370,58 @@ export const bookMethods = {
     }).catch(() => {});
   },
 
+  // Один раз после обновления: убрать дубли в релизе «books» (28.11 две книги лежали дважды).
+  // Файл без книги в боте — лишний. Одна книга в двух записях: оставляем привязанную к предмету (или новее);
+  // если обе привязаны к разным — оставляем обе и говорим об этом. Файлы, которые ещё обрабатываются, не трогаем.
+  async bookDupScan() {
+    if (this.lite || this.sandbox || !this.env.GH_TOKEN || !this.env.GH_REPO || (await this.s.get('mig:bookDup'))) return null;
+    const res = await this.http(`${this.env.GH_API || 'https://api.github.com'}/repos/${this.env.GH_REPO}/releases/tags/books`, {
+      headers: { Authorization: `Bearer ${this.env.GH_TOKEN}`, Accept: 'application/vnd.github+json', 'User-Agent': 'emaktab-bot' },
+    }).catch(() => null);
+    if (res?.status === 404) { await this.s.put('mig:bookDup', true); return null; } // книг на GitHub нет
+    if (!res?.ok) return null; // попробуем при следующем обновлении
+    const assets = (await res.json()).assets || [];
+    const busy = new Set((await this.listPrefix('bookjob:')).map((j) => `${j.id}.pdf`));
+    const all = await this.listPrefix('book:'); // все записи (и без страниц) — чтобы не принять нужный файл за лишний
+    const byAsset = new Map(all.filter((b) => b.asset).map((b) => [String(b.asset), b]));
+    const gone = [], kept = [];
+    let freed = 0;
+    for (const a of assets) {
+      if (byAsset.has(String(a.id)) || busy.has(a.name)) continue;
+      await this.ghDeleteAsset(a.id);
+      freed += a.size || 0;
+      gone.push('файл без книги');
+    }
+    const groups = {};
+    for (const a of assets) {
+      const b = byAsset.get(String(a.id));
+      if (b?.pages?.length && b.kind !== 'collection' && a.digest) (groups[a.digest] ||= []).push({ a, b });
+    }
+    for (const g of Object.values(groups)) {
+      if (g.length < 2) continue;
+      const tgt = g.filter((x) => x.b.target);
+      if (new Set(tgt.map((x) => `${x.b.target.type}:${x.b.target.id}`)).size > 1) {
+        kept.push(`${prettyName(g[0].b.name)} — для ${tgt.map((x) => x.b.target.name).join(' и ')}`);
+        continue;
+      }
+      const keep = (tgt.length ? tgt : g).sort((x, y) => (y.b.at || 0) - (x.b.at || 0))[0];
+      for (const x of g) {
+        if (x === keep || (x.b.target && keep.b.target && x.b.target.id !== keep.b.target.id)) continue;
+        await this.ghDeleteAsset(x.a.id);
+        await this.s.delete(`book:${x.b.id}`);
+        await this.dropBookSearch(x.b.id);
+        freed += x.a.size || 0;
+        gone.push(`копия «${prettyName(x.b.name)}»`);
+      }
+    }
+    await this.s.put('mig:bookDup', true);
+    if (gone.length || kept.length) {
+      await this.tg.send(this.owner, `🧹 <b>Дубли книг</b>\n${gone.length ? `Убрал: ${esc(gone.join(', '))} — освободил ${sizeMB(freed)}.` : ''}`
+        + `${kept.length ? `\nОставил обе (привязаны к разным): ${esc(kept.join('; '))}.` : ''}`);
+    }
+    return { gone, kept, freed };
+  },
+
   // Ответ от GitHub: книга обработана
   async bookDone(data) {
     const job = await this.s.get(`bookjob:${data.id}`);
@@ -362,6 +429,14 @@ export const bookMethods = {
     if (data.kind === 'searchpart') { // текст и указатель для поиска приходят частями
       await this.saveSearchPart(data.id, data);
       return { ok: true };
+    }
+    if (data.kind === 'dup') { // GitHub нашёл ту же книгу (отпечаток совпал): есть ли она в боте?
+      const other = await this.s.get(`book:${data.of}`);
+      if (!other?.pages?.length) return { ok: true, dup: false }; // файл остался без книги — обрабатываем как новую
+      await this.s.delete(`bookjob:${data.id}`);
+      await this.showBookRich(job.msgId, bookDupHtml(job.name, other), kb([[btn('📖 Открыть', `bo:${other.id}`), btn('📚 Все книги', 'bkm')]]));
+      await this.logEv(`книга уже есть: ${job.name || ''}`);
+      return { ok: true, dup: true };
     }
     await this.s.delete(`bookjob:${data.id}`);
     if (job.textOnly) { // только текст для поиска по словам
@@ -413,6 +488,7 @@ export const bookMethods = {
       offset: data.offset || 0, paras: data.paras || {}, tasks: data.tasks || {}, asset: data.asset || null, at: Date.now(), target: null,
       taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons: data.icons || [],
       failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0, paraCrops: data.paraCrops || {},
+      ...(data.sha ? { sha: data.sha } : {}), ...(data.squeeze ? { squeeze: data.squeeze } : {}),
     };
     await this.s.put(`book:${book.id}`, book);
     if (data.search) await this.saveBookSearch(book.id, data.search);
@@ -485,6 +561,18 @@ export const bookMethods = {
     // в имитации «Повторить» повторяет имитацию (настоящих книг d1–d3 нет)
     const rows = fin ? [...failed.map((id) => [btn(`🔄 Повторить: ${books[id]?.target?.name || 'книга'}`.slice(0, 40), b.fake ? 'bkdr' : b.kind === 'search' ? 'bsi' : `brp:${id}`)]), [btn('◀ Книги', 'bkm')]] : [];
     return { text, markup: kb(rows) };
+  },
+
+  // Имитация для /test: «Книга готова» с отчётом о сжатии и «эта книга уже есть» (ничего не обрабатывается и не сохраняется)
+  async bookSqueezeDemo() {
+    const MB = 1024 * 1024;
+    const fake = { id: 'demo', name: 'география_10_класс.pdf', size: 30 * MB, pages: Array(192).fill('x'), paras: Object.fromEntries(Array.from({ length: 28 }, (_, i) => [i + 1, [1, 2]])),
+      tasks: {}, paraCrops: {}, search: { v: 3 }, target: { type: 's', id: 'demo', name: 'География' },
+      squeeze: { st: 'done', from: 44.5 * MB, to: 30 * MB, ways: [{ id: 'cmyk', b: 9 * MB }, { id: 'photo', b: 4 * MB }, { id: 'same', b: 1.5 * MB }], new: true, failed: ['round'] } };
+    await this.tg.sendRich(this.owner, this.bookReadyHtml(fake, '✅ Книга готова <i>(демо)</i>'));
+    const real = (await this.books()).find((b) => b.kind !== 'collection');
+    await this.tg.sendRich(this.owner, bookDupHtml('география 10 класс (копия).pdf', real || fake).replace('</b></p>', ' <i>(демо)</i></b></p>'),
+      { reply_markup: kb([[...(real ? [btn('📖 Открыть', `bo:${real.id}`)] : []), btn('📚 Все книги', 'bkm')]]) });
   },
 
   // Имитация «🔄 Обновить все книги» для /test: придуманные книги, ничего не перечитывается
@@ -1017,6 +1105,7 @@ export const bookMethods = {
       ['✏️ Задания', tasks ? `<b>${tasks}</b>${b.taskKind === 'icons' ? ' <i>(по значкам)</i>' : ''}` : '<i>не нашёл</i>'],
       ['🔎 Поиск по словам', b.search?.v ? 'есть' : '<i>нет</i>'],
       ['💾 Размер', sizeMB(b.size || 0)],
+      ...(b.squeeze ? [['🗜 Сжатие', squeezeLine(b.squeeze)]] : []),
       ...(b.icons?.length ? [['🏷 Значки', b.icons.map((x) => esc(x.names?.[0] || '—')).join(', ')]] : []),
     ];
     h += `<table bordered>${rows.map(([x, y]) => `<tr><td>${x}</td><td>${y}</td></tr>`).join('')}</table>`;
@@ -1024,7 +1113,9 @@ export const bookMethods = {
       ...(b.paraCrops ? [] : ['Старая обработка — нажми «🔄 Обработать заново», чтобы заработали главы и «вопросы».']),
       ...(b.failedPages?.length ? [`Telegram не принял страницы: ${b.failedPages.slice(0, 20).join(', ')}${b.failedPages.length > 20 ? '…' : ''} — их бот прислать не сможет.`] : []),
       ...(b.failedTasks ? [`Не загрузились вырезанные задания: ${b.failedTasks} шт. — по ним бот пришлёт всю страницу.`] : []),
+      ...(b.squeeze?.failed?.length ? [`Сжатие: ${b.squeeze.failed.map(squeezeName).join(', ')} испортило бы страницы — отменил и записал для ИИ.`] : []),
     ];
+    if (b.squeeze?.new) h += '<blockquote>🆕 В книге нашлось то, что я пока не умею сжимать, — записал для ИИ. Скажи ему в книжном чате «продолжаем книги».</blockquote>';
     h += warn.map((w) => `<blockquote>⚠️ ${w}</blockquote>`).join('');
     h += `<details><summary>💡 Как спросить</summary><ul>${this.bookTries(b).map((t) => `<li><b>${esc(t)}</b></li>`).join('')}</ul></details>`;
     return h;

@@ -198,6 +198,7 @@ export const testMethods = {
       else if (run.main === 'profile') await this.tg.sendRich(this.owner, await this.profileScreen(), { reply_markup: this.profileMarkup() });
       else if (run.say) { this.msgId = 0; await this.onText(run.say); } // как будто ты написал это своему боту
       else if (run.main === 'bookdemo') await this.bookBatchDemo();
+      else if (run.main === 'squeezedemo') await this.bookSqueezeDemo();
       else if (run.main === 'study') { const sc = await this.studyScreen(); await this.tg.send(this.owner, sc.text, { reply_markup: sc.markup }); }
       else if (run.main === 'year') {
         const sc = await this.yearScreen(); await this.tg.sendRich(this.owner, sc.html, { reply_markup: sc.markup });

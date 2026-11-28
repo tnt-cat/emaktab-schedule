@@ -35,6 +35,7 @@ http.createServer((req, res) => {
     // ---- GitHub ----
     if (url.pathname.startsWith('/gh/')) {
       server.gh.push({ method: req.method, path: url.pathname, body: body ? JSON.parse(body) : null });
+      if (req.method === 'GET' && server.ghRelease && url.pathname.endsWith('/releases/tags/books')) return send(200, server.ghRelease, 'application/json');
       if (req.method === 'GET') return url.pathname.endsWith('/heads/main') ? send(200, { object: { sha: 'm1' } }, 'application/json') : send(404, {}, 'application/json');
       return send(204, '');
     }
@@ -659,7 +660,7 @@ const photosOf = (c) => c.flatMap((x) => (x.method === 'sendPhoto' ? [x.payload.
 await bot.handleUpdate(cb('bch')); take();
 // без канала книга ждёт; добавили бота в канал — обработка стартует сама
 await bot.handleUpdate({ message: { chat: { id: 42 }, document: { file_id: 'DOCW', file_name: 'Литература 10.pdf', mime_type: 'application/pdf', file_size: 1000 } } }); c = take();
-check('Книга без канала: ждёт и объясняет, как подключить', /подключи канал/.test(text(c[0])) && server.gh.length === 0);
+check('Книга без канала: ждёт и объясняет, как подключить', /подключи канал/.test(text(c[0])) && !server.gh.some((g) => g.method !== 'GET'));
 await bot.handleUpdate({ my_chat_member: { chat: { id: -100777, type: 'channel', title: 'Книги' }, from: { id: 42 }, new_chat_member: { status: 'administrator', can_post_messages: true } } }); c = take();
 check('Бота добавили в канал: подключён и книга пошла в обработку', /Канал «Книги» подключён/.test(text(c[0])) && server.gh.some((g) => g.body?.inputs?.chat === '-100777' && g.body.inputs.file_id === 'DOCW'));
 server.gh.length = 0; take();
@@ -834,6 +835,61 @@ await bot.handleUpdate(msg('курсы стр 2')); c = take();
 check('«курсы стр 2» → страница из книги допов', c[0]?.payload.photo === 'E2');
 await bot.handleUpdate(msg('англ курсы стр 3')); c = take();
 check('«англ курсы стр 3» — слова в любом порядке', c[0]?.payload.photo === 'E3');
+
+// сжатие: отчёт в «Книга готова» и карточке, «эта книга уже есть», уборка дублей
+{
+  const MB = 1024 * 1024;
+  server.gh.length = 0;
+  await bot.handleUpdate(docMsg('Курсы английского Unit 6-9.pdf', 20 * MB)); take();
+  const sid = server.gh[0].body.inputs.id;
+  await bot.bookDone({ id: sid, ok: true, name: 'Курсы английского Unit 6-9.pdf', size: 30 * MB, asset: 21, pages: ['S1', 'S2'], offset: 0, paras: {}, sha: 'abc',
+    squeeze: { st: 'done', from: 44.5 * MB, to: 30 * MB, ways: [{ id: 'photo', b: 10 * MB }, { id: 'same', b: 4.5 * MB }, { id: 'pack', b: 0 }], new: true, failed: ['cmyk'] } });
+  take();
+  await bot.handleUpdate(cb(`bo:${sid}`)); c = take();
+  const ready = text(c.find((x) => x.payload.rich_message) || c[0]);
+  check('Сжатие: в карточке (и «Книга готова» — та же карточка) — сколько убрал и какими способами', /🗜 Сжатие<\/td><td><b>−14,5 МБ<\/b> \(44,5 МБ → 30,0 МБ\) · фото, повторы</.test(ready) && !/пересжатие/.test(ready));
+  check('Сжатие: новое — «записал для ИИ», отменённый способ — предупреждение', /🆕/.test(ready) && /CMYK → обычные цвета испортило бы страницы/.test(ready)
+    && (await storage.get(`book:${sid}`)).sha === 'abc');
+  const { squeezeLine } = await import('../books/books.js');
+  check('Сжатие: «не нужно» / «уже компактная» / «оставил как было»', /выиграл бы ~0,3 МБ/.test(squeezeLine({ st: 'small', guess: 0.3 * MB }))
+    && /уже компактная/.test(squeezeLine({ st: 'none' })) && /оставил как было: проверка/.test(squeezeLine({ st: 'kept', note: 'проверка качества не прошла' })));
+  server.gh.length = 0;
+  await bot.handleUpdate(docMsg('Курсы англ копия.pdf', 5 * MB)); take();
+  const did = server.gh[0].body.inputs.id;
+  let r = await bot.bookDone({ id: did, kind: 'dup', of: 'нет-такой', sha: 'abc' });
+  check('Дубль: файл есть, а книги в боте нет — обработка идёт дальше', r.dup === false && !!(await storage.get(`bookjob:${did}`)));
+  r = await bot.bookDone({ id: did, kind: 'dup', of: sid, sha: 'abc' }); c = take();
+  check('Дубль: «Эта книга уже есть» с кнопкой открыть, второй раз не грузит', r.dup === true && !(await storage.get(`bookjob:${did}`))
+    && c.some((x) => /Эта книга уже есть/.test(text(x)) && kbOf(x).some((b) => b.callback_data === `bo:${sid}`)));
+
+  const mk = (id, asset, target, at) => ({ id, name: `${id}.pdf`, pages: ['P'], asset, at, ...(target ? { target } : {}) });
+  await storage.put('book:dA', mk('dA', 101, { type: 's', id: '1', name: 'Физика' }, 1));
+  await storage.put('book:dA2', mk('dA2', 102, null, 2));
+  await storage.put('book:dB', mk('dB', 103, { type: 's', id: '2', name: 'Химия' }, 3));
+  await storage.put('book:dB2', mk('dB2', 106, { type: 's', id: '3', name: 'Биология' }, 4));
+  await storage.put('book:dE', { id: 'dE', name: 'пусто.pdf', pages: [], asset: 107 });
+  await storage.put('bookjob:jj', { id: 'jj', name: 'идёт.pdf', at: Date.now() });
+  server.ghRelease = { assets: [
+    { id: 101, name: 'dA.pdf', size: 18 * MB, digest: 'sha256:x' }, { id: 102, name: 'dA2.pdf', size: 18 * MB, digest: 'sha256:x' },
+    { id: 103, name: 'dB.pdf', size: 5 * MB, digest: 'sha256:y' }, { id: 106, name: 'dB2.pdf', size: 5 * MB, digest: 'sha256:y' },
+    { id: 104, name: 'zz.pdf', size: 1 * MB, digest: 'sha256:z' }, { id: 105, name: 'jj.pdf', size: 2 * MB, digest: 'sha256:w' },
+    { id: 107, name: 'dE.pdf', size: 1 * MB, digest: 'sha256:v' }] };
+  await storage.delete('mig:bookDup');
+  server.gh.length = 0; take();
+  r = await bot.bookDupScan(); c = take();
+  const del = server.gh.filter((g) => g.method === 'DELETE').map((g) => g.path.split('/').pop()).sort().join();
+  check('Дубли: убрал копию без предмета и файл без книги; идущую обработку и запись без страниц не тронул', del === '102,104'
+    && !(await storage.get('book:dA2')) && !!(await storage.get('book:dA')) && !!(await storage.get('book:dE')));
+  check('Дубли: одна книга у двух разных предметов — оставил обе и сказал', !!(await storage.get('book:dB')) && !!(await storage.get('book:dB2'))
+    && c.some((x) => /Дубли книг/.test(text(x)) && /освободил 19,0 МБ/.test(text(x)) && /Химия и Биология/.test(text(x))));
+  check('Дубли: второй раз не запускается', (await bot.bookDupScan()) === null);
+  take(); await bot.bookSqueezeDemo(); c = take();
+  check('Имитация в /test: «Книга готова» с отчётом о сжатии и «Эта книга уже есть», ничего не сохранено', c.length === 2
+    && /🗜 Сжатие/.test(text(c[0])) && /демо/.test(text(c[0])) && /Эта книга уже есть/.test(text(c[1])) && !(await storage.get('book:demo')));
+  for (const k of ['dA', 'dB', 'dB2', 'dE', sid]) await storage.delete(`book:${k}`);
+  await storage.delete('bookjob:jj');
+  delete server.ghRelease;
+}
 
 // задачник из фото
 await bot.handleUpdate(cb('bcn')); c = take();
