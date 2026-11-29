@@ -110,7 +110,7 @@ export const wordMethods = {
     const words = (await this.allWords()).map(({ id, w, tr, lang, box, due, ok, bad, ex }) => ({ id, w, tr, lang: langOf(lang), box, due, ok, bad, ex }))
       .sort((a, b) => a.w.localeCompare(b.w));
     const st = await this.wordStat();
-    const days = Object.entries(st.days).filter(([d]) => d >= addDays(t, -27)).map(([d, v]) => ({ d, ...v }));
+    const days = Object.entries(st.days).map(([d, v]) => ({ d, ...v })); // все хранимые (до 120 дней) — для календаря серии
     const sum = Object.values(st.days).reduce((a, v) => ({ n: a.n + (v.n || 0), ok: a.ok + (v.ok || 0) }), { n: 0, ok: 0 });
     return {
       today: t, words,
@@ -121,11 +121,12 @@ export const wordMethods = {
   // Для сводки: сколько слов пора повторить (и в каком языке больше всего)
   async wordsDue() {
     const today = todayISO();
-    const due = (await this.allWords()).filter((w) => w.due <= today);
+    const all = await this.allWords();
+    const due = all.filter((w) => w.due <= today);
     const by = {};
     for (const w of due) by[langOf(w.lang)] = (by[langOf(w.lang)] || 0) + 1;
-    const lang = Object.entries(by).sort((a, b) => b[1] - a[1])[0]?.[0] || 'en';
-    return { n: due.length, lang };
+    const lang = Object.entries(by).sort((a, b) => b[1] - a[1])[0]?.[0] || langOf(all[0]?.lang);
+    return { n: due.length, total: all.length, lang };
   },
 
   // Своя маленькая модель: свой дневной лимит (общий лимит вопросов к ИИ не трогает)

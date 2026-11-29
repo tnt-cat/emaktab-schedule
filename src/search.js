@@ -1,6 +1,9 @@
 // Поиск «когда русский» (уроки, допы, хобби). Поиск по словам в книгах — books/find.js.
 import { esc, subjName, subjIc } from './render.js';
 import { todayISO, localHM, addDays, weekday, mondayOf, ddmm, WD_SHORT, WEEKDAYS, shortHuman, parseDateQuery } from './time.js';
+
+// корень русского слова → как он пишется в узбекских названиях предметов
+const STEM_UZ = { истор: ['tarix'], литер: ['adabiy'], матем: ['matem'], геогр: ['geogr'], биоло: ['biolo'], физик: ['fizik'], химия: ['kimyo'] };
 import { SUBJECT_ALIASES, norm } from '../books/books.js';
 
 // расстояние Левенштейна (для опечаток: «руский» → «русский»)
@@ -189,9 +192,12 @@ export const searchMethods = {
     };
     for (let k = Math.min(3, words.length); k >= 1; k--) {
       const qs = words.slice(0, k);
+      // одно слово — ещё и по корню: «история» → и «Вс.истор», и «Истор.Узб.» (и узбекское «tarixi»)
+      const stem = k === 1 && qs[0].length >= 5 ? qs[0].slice(0, 5) : null;
+      const stems = stem ? [stem, ...(STEM_UZ[stem] || [])] : [];
       const hit = list.filter((s) => {
         const al = [...(SUBJECT_ALIASES.find(([re]) => re.test(s.name))?.[1] || []), norm(subjName(s.name)), norm(s.name)];
-        return al.some((a) => a === qs.join(' ') || fits(qs, a));
+        return al.some((a) => a === qs.join(' ') || fits(qs, a) || (stems.length && a.split(/[\s\-.']+/).some((t) => stems.some((x) => t.startsWith(x)))));
       });
       if (hit.length) return { hit, text: raw.slice(k).join(' ') };
     }

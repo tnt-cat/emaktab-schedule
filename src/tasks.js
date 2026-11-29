@@ -55,7 +55,6 @@ export const taskMethods = {
 
   async settingsMenu() {
     const st = await this.settings();
-    const on = st.emoji !== false;
     return {
       text: '⚙️ <b>Настройки</b>',
       markup: kb([
@@ -63,8 +62,7 @@ export const taskMethods = {
         [btn('🎓 Допы', 'sm:dp'), btn('🎯 Хобби', 'sm:hb')],
         [btn('📂 Проекты', 'sm:pj'), btn('⏰ Напоминания', 'sm:rm')],
         [btn(`🧹 Чистый чат: ${st.cleanChat === false ? 'выкл' : 'вкл'}`, 'scc'), btn(`🎛 Кнопки: ${st.ui === 'old' ? 'старые' : 'новые'}`, 'uim')],
-        this.lite ? [btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se'), ...(this.env.MODE === 'full' ? [btn('🔑 Вход в eMaktab', 'cred')] : [])]
-          : [btn('📚 Книги', 'sm:bk'), btn(`🎨 Значки оценок: ${on ? 'вкл' : 'выкл'}`, 'se')],
+        ...(this.lite ? (this.env.MODE === 'full' ? [[btn('🔑 Вход в eMaktab', 'cred')]] : []) : [[btn('📚 Книги', 'sm:bk')]]),
         [btn(`🗜 Сжатие оценок: ${{ a: 'стопкой', b: 'точками' }[st.pack] || 'выкл'}`, 'spk')],
         [btn('📝 СОР/СОЧ', 'sr:'), ...(this.env.AI ? [btn('🤖 ИИ', 'ai:')] : [])],
         ...(this.wipeHook ? [[btn('🗑 Удалить мои данные', 'wq')]] : []),
@@ -119,9 +117,9 @@ export const taskMethods = {
     const pack = st.pack === 'a' ? cached.packA : st.pack === 'b' ? cached.packB : null; // сжатие оценок
     // снимок «своих» значков этой ячейки: другие ячейки бота могут работать в той же памяти
     // и поменять общие значки, пока мы ждём сайт, — перед сборкой сообщения возвращаем свои (useEmoji)
-    this.emo = [st.emoji === false ? null : cached.map, cached.ui, mode, st.emoji === false ? null : cached.map5 || null, pack || null];
+    // значки оценок включены всегда (переключатель убран по просьбе владельца, 28.11)
+    this.emo = [cached.map, cached.ui, mode, cached.map5 || null, pack || null];
     this.emoAt = cached.at;
-    this.emoOff = st.emoji === false;
     setEmojiMap(...this.emo);
   },
 
@@ -133,8 +131,7 @@ export const taskMethods = {
     const n = (m) => (m ? Object.keys(m).length : 0);
     const [map, ui, mode, map5, pack] = this.emo || [];
     const at = this.emoAt ? new Date(this.emoAt + 5 * 3600e3).toISOString().slice(0, 16).replace('T', ' ') : '—';
-    return `значки: оценки ${n(map)}, иконки ${n(ui)}, оценки 2–5 ${n(map5)}, сжатие ${pack ? n(pack) : 'выкл'}, таблицы ${mode || 0}, загружены ${at}`
-      + (this.emoOff ? '; «🎨 Значки оценок» ВЫКЛЮЧЕНЫ в настройках' : '');
+    return `значки: оценки ${n(map)}, иконки ${n(ui)}, оценки 2–5 ${n(map5)}, сжатие ${pack ? n(pack) : 'выкл'}, таблицы ${mode || 0}, загружены ${at}`;
   },
 
   // Проверка: рисует ли Telegram свои эмодзи внутри таблиц.
@@ -595,15 +592,6 @@ export const taskMethods = {
         await this.reply(Number(a) ? `Понял: в таблицах будут значки, способ ${a}.` : 'Понял: в таблицах оставлю обычные эмодзи, а значки — в списках и заголовках.');
         return true;
       }
-      case 'se': {
-        const st = await this.settings();
-        await this.s.put('settings', { ...st, emoji: st.emoji === false });
-        await this.s.delete('emojiMap');
-        await this.loadEmoji(); // применяем сразу, иначе меню рисовалось со старым состоянием
-        const m = await this.settingsMenu();
-        await editText(m.text, m.markup);
-        return st.emoji === false ? 'Значки включены' : 'Значки выключены';
-      }
       case 'spk': { // сжатие оценок: выкл → стопкой → точками → выкл
         const st = await this.settings();
         const next = { a: 'b', b: undefined }[st.pack] ?? (st.pack ? undefined : 'a');
@@ -738,7 +726,7 @@ export const taskMethods = {
     return missed;
   },
 
-  async digestHtml(today) {
+  async digestHtml(today, { forceWords = false } = {}) {
     const items = await this.digestItems(today);
     const missed = await this.missedItems(today);
     let h = `<h2>🔔 Напоминания · ${humanDate(today)}</h2>`;
@@ -802,7 +790,9 @@ export const taskMethods = {
     }
     if (todaySubj.size) h += '<p>✍️ <b>Записать домашку</b> — нажми предмет внизу или напиши: <code>домашка русский стр 57</code></p>';
     // слова: пора повторить — кнопка открывает «пак на сегодня» (только те, что начинают забываться)
-    const wd = this.wordsDue ? await this.wordsDue().catch(() => null) : null;
+    let wd = this.wordsDue ? await this.wordsDue().catch(() => null) : null;
+    // /test: показать строку про слова сразу, не дожидаясь, когда слова «созреют»
+    if (forceWords && wd && !wd.n && wd.total) wd = { ...wd, n: Math.min(wd.total, 15) };
     const base = (this.env.APP_URL || (await this.s.get('origin')) || '').replace(/\/$/, '');
     if (wd?.n && base) h += `<p>🔤 <b>Слова</b> — ${wd.n} пора повторить, иначе забудутся</p>`;
     // кнопки: номер → открыть пункт (посмотреть, начать, отметить)

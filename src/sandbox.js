@@ -103,9 +103,6 @@ export const sandboxMethods = {
   async sandboxEnter(tableMode = 0) {
     await this.s.put('ownerTables', Number(tableMode) || 0); // значки в таблицах — как у владельца
     await this.s.delete('emojiMap');
-    // в демо значки всегда включены (раньше могли выключить кнопкой «🎨 Значки оценок» — и в демо шли цифры)
-    const dst = await this.settings();
-    if (dst.emoji === false) await this.s.put('settings', { ...dst, emoji: true });
     if (!(await this.s.get('demo:ready'))) {
       await this.s.put('settings', { ...(await this.settings()), ui: 'new' });
       await this.check({ notify: false }).catch((e) => console.log('demo check', e));

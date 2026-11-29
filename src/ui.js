@@ -12,7 +12,7 @@ export const uiMethods = {
     return (await this.settings()).ui === 'old' ? 'old' : 'new';
   },
 
-  // Нижние кнопки: новые (5 разделов) или старые; в поле ввода — подсказка, что можно написать
+  // Нижние кнопки: новые (5 разделов) или старые; поле ввода — без подсказки
   newKeyboard() {
     return {
       keyboard: [
@@ -22,7 +22,6 @@ export const uiMethods = {
       ],
       resize_keyboard: true,
       is_persistent: true,
-      input_field_placeholder: this.lite ? 'Спроси: когда русский' : 'Спроси: когда химия, найди клетка, стр 51 рус',
     };
   },
 

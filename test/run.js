@@ -433,15 +433,16 @@ const tabs = kbOf(c[0]).filter((b) => /^gl:\d$/.test(b.callback_data));
 check('Вкладки четвертей: номер своей иконкой', tabs.length >= 1 && tabs.every((b) => b.icon_custom_emoji_id && /чтв/.test(b.text) && !/\d/.test(b.text)));
 await bot.handleUpdate(cb('et:0')); take();
 await bot.handleUpdate(msg('⚙️ Настройки')); c = take();
-check('Настройки: переключатель значков', kbOf(c[0]).some((b) => b.callback_data === 'se' && /: вкл/.test(b.text)));
-await bot.handleUpdate(cb('se')); c = take();
-const seMsg = c.find((x) => x.method === 'editMessageText');
-check('Выключение значков оценок: иконки кнопок остаются, «выкл»', JSON.stringify(seMsg.payload).includes('icon_custom_emoji_id') && JSON.stringify(seMsg.payload).includes(': выкл'));
+check('Настройки: переключателя «🎨 Значки оценок» больше нет', !kbOf(c[0]).some((b) => b.callback_data === 'se' || /Значки оценок/.test(b.text)));
+await storage.put('settings', { ...(await bot.settings()), emoji: false }); await storage.delete('emojiMap'); // старая настройка «выкл»
 await bot.handleUpdate(msg('👤 Профиль')); c = take();
-check('Значки оценок выключены → оценки цифрами, иконки остались', !text(c[0]).includes('emoji-id="E') && text(c[0]).includes('— 7 6 6 27/50</li>') && text(c[0]).includes('emoji-id="U'));
-await bot.handleUpdate(cb('se')); c = take();
-const seOn = c.find((x) => x.method === 'editMessageText');
-check('Включение значков: меню сразу с иконками и «вкл»', JSON.stringify(seOn.payload).includes('icon_custom_emoji_id') && JSON.stringify(seOn.payload).includes(': вкл'));
+check('Значки оценок всегда включены (даже если раньше выключали)', text(c[0]).includes('emoji-id="E'));
+bot.hgMs = 0;
+await bot.handleUpdate(msg('👤 Профиль')); c = take();
+const hgs = c.filter((x) => x.method === 'sendMessage' && /^(<tg-emoji[^>]*>)?⏳(<\/tg-emoji>)?$/.test(x.payload.text));
+check('⏳: долгий ответ — «⏳» и потом убирается (один, без книжного второго)', hgs.length === 1
+  && c.some((x) => /deleteMessage/.test(x.method) && JSON.stringify(x.payload).includes(String(hgs[0].result_id))) && c.some((x) => x.method === 'sendRichMessage'));
+bot.hgMs = undefined;
 { // сжатие оценок вживую: наборы gpa/gpb грузятся, профиль после «🗜 Сжатие» — меньше значков, но они есть
   await storage.delete('emojiMap');
   await bot.handleUpdate(msg('👤 Профиль')); c = take();
@@ -464,19 +465,6 @@ check('Включение значков: меню сразу с иконкам�
   await storage.put('emojiMap', { ...em2, map5: null, at: Date.now() - 2 * 3600 * 1000 });
   await bot.loadEmoji();
   check('Значки: набора не было — через час перепроверка, а не через сутки', Object.keys((await storage.get('emojiMap')).map5 || {}).length > 100);
-}
-{ // значки были выключены в настройках (28.11: «нету значков») — выкладка один раз включает их обратно
-  await bot.handleUpdate(cb('se')); take();
-  check('(подготовка) значки выключены', (await bot.settings()).emoji === false);
-  await storage.delete('mig:emojiOn'); await storage.put('uiRefreshAt', Date.now());
-  await bot.setup('https://example.workers.dev', 'sec'); take();
-  await bot.handleUpdate(msg('👤 Профиль')); c = take();
-  check('Выкладка: «🎨 Значки оценок» снова включены, в профиле значки оценок', (await bot.settings()).emoji === true && /emoji-id="E/.test(text(c[0])));
-  await bot.handleUpdate(cb('se')); take();
-  await storage.put('uiRefreshAt', Date.now());
-  await bot.setup('https://example.workers.dev', 'sec'); take();
-  check('Выкладка: второй раз не трогает (выключил сам — останется выключено)', (await bot.settings()).emoji === false);
-  await bot.handleUpdate(cb('se')); take();
 }
 server.emojiSet = false;
 await storage.delete('emojiMap');
@@ -590,6 +578,9 @@ check('Сводка: «Записать домашку» — кнопки все
   const made3 = [...(await storage.list({ prefix: 'myhw:' })).values()].sort((x, y) => y.created - x.created)[0];
   check('Выбрал историю → записано', /истор/i.test(made3.subj) && made3.text === 'стр 5' && r4.some((x) => /Записал/.test(text(x))));
   await bot.handleUpdate(cb(`nf:m${made3.id}:2`)); take();
+  const rh = await ans('домашка история');
+  check('«домашка история» — спрашивает, какая (по корню «истор» — обе)', kbOf(rh[0]).filter((b) => b.callback_data.startsWith('hz:')).length === 2);
+  await bot.handleUpdate(cb('hc')); take();
   const r7 = await ans('домашка истор');
   check('«домашка истор» без задания — сначала какая история', kbOf(r7[0]).filter((b) => b.callback_data.startsWith('hz:')).length === 2);
   await bot.handleUpdate(cb(kbOf(r7[0]).find((b) => b.callback_data.startsWith('hz:')).callback_data)); const r8 = take();
@@ -1532,7 +1523,7 @@ check('Без сайта: можно записать своё задание', 
   await storage.put('settings', { ...st0, ui: 'new' });
   await bot.handleUpdate(msg('/start')); c = take();
   const kbd = c.find((x) => x.payload.reply_markup?.keyboard)?.payload.reply_markup;
-  check('Новые кнопки: Сегодня · Учёба · Дела · Школа · Ещё и подсказка в поле ввода', kbd && kbd.keyboard.flat().length === 5 && /найди клетка/.test(kbd.input_field_placeholder || ''));
+  check('Новые кнопки: Сегодня · Учёба · Дела · Школа · Ещё, в поле ввода без подсказки', kbd && kbd.keyboard.flat().length === 5 && !kbd.input_field_placeholder);
   await bot.handleUpdate(msg('📆 Сегодня')); c = take();
   const day = c.find((x) => /sendRich|sendMessage/.test(x.method));
   check('Новые кнопки: «Сегодня» — прежний экран дня (◀ вчера · Сегодня · завтра ▶), без вкладок', kbOf(day).some((b) => b.callback_data?.startsWith('d:')) && !kbOf(day).some((b) => b.callback_data?.startsWith('lv:')));
@@ -1799,9 +1790,8 @@ check('Без сайта: можно записать своё задание', 
   check('/test: ещё раз — раздел спрятан', !kbOf(ed(c).at(-1)).some((b) => b.web_app) && kbOf(ed(c).at(-1)).some((b) => b.callback_data === 'tst:on'));
   await storage.put('settings', { ...(await bot.settings()), emojiTables: 2 });
   server.emojiSet = true; await storage.delete('emojiMap');
-  await sb.s.put('settings', { ...(await sb.settings()), emoji: false }); // как будто в демо выключили значки
+  await sb.s.put('settings', { ...(await sb.settings()), emoji: false }); // как будто в демо раньше выключили значки
   await bot.handleUpdate(tcb('tst:on')); c = take();
-  check('Демо: при входе значки оценок включаются', (await sb.settings()).emoji !== false);
   check('Демо: значки в таблицах — как у владельца', (await sb.s.get('ownerTables')) === 2);
   const kbx = c.find((x) => x.payload.reply_markup?.keyboard)?.payload.reply_markup;
   check('Демо: свои кнопки с «Выйти из демо», меню /test на месте', kbx?.keyboard.flat().some((b) => /Выйти из демо/.test(b.text)) && ed(c).length === 1);
@@ -1823,6 +1813,8 @@ check('Без сайта: можно записать своё задание', 
   check('Демо: «Поменять расписание» → сообщение об изменении', c.some((x) => /Расписание обновилось/.test(text(x))));
   await bot.handleUpdate(tcb('tst:list')); c = take();
   check('Что проверить: тот же месседж меняется, демо-сообщения убраны', ed(c).some((x) => /Что проверить/.test(text(x))) && c.some((x) => x.method === 'deleteMessages'));
+  { const { CHECKS } = await import('../src/checks.js'); // пункты из прошлых версий — для проверок кнопок
+    if (!CHECKS.items.some((x) => x[0] === 'year')) CHECKS.items.push(['year', 'Итог за год', { main: 'year' }]); }
   await bot.handleUpdate(tcb('tst:i:year')); c = take();
   const itp = ed(c)[0];
   check('Пункт: сразу кнопка проверки (Итог за год)', kbOf(itp).some((b) => b.callback_data === 'tst:run:year'));
@@ -1831,6 +1823,13 @@ check('Без сайта: можно записать своё задание', 
   const diagMd = server.gh.filter((g) => g.method === 'PUT').map((g) => decodeURIComponent(escape(atob(g.body.content)))).at(-1) || '';
   check('Итог из /test: диагностика значков записана на GitHub (наборы загружены)', /## Диагностика[\s\S]*значки: оценки [1-9]\d*, иконки [1-9]\d*, оценки 2–5 [1-9]\d*/.test(diagMd) && !/ВЫКЛЮЧЕНЫ/.test(diagMd));
   check('Итог из /test: оценки значками', c.some((x) => /Итог/.test(text(x)) && /emoji-id="E/.test(text(x))));
+  await storage.put('word:wd1', { id: 'wd1', w: 'apple', tr: 'яблоко', lang: 'en', box: 3, due: '2099-01-01', ok: 1, bad: 0 });
+  await storage.put('origin', 'https://bot.example');
+  await bot.handleUpdate(tcb('tst:i:wdigest')); take();
+  await bot.handleUpdate(tcb('tst:run:wdigest')); c = take();
+  const wdb = c.flatMap((x) => kbOf(x)).find((b) => b.web_app && /pack=1/.test(b.web_app.url));
+  check('/test: сводка сейчас — строка про слова и кнопка пака, даже если слова ещё «не созрели»', !!wdb && /Повторить слова · 1/.test(wdb.text) && c.some((x) => /пора повторить/.test(text(x))));
+  await storage.delete('word:wd1');
   // пункт с демо-действием (сжатие) — добавляем в список, если в этой версии его нет
   const { CHECKS } = await import('../src/checks.js');
   if (!CHECKS.items.some((x) => x[0] === 'packa')) CHECKS.items.push(['packa', 'Демо: сжатие «стопкой»', { op: 'packa' }]);

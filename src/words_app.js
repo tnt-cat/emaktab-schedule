@@ -49,7 +49,63 @@ ${THEME_CSS}
   .ava { width: 44px; height: 44px; border-radius: 22px; background: var(--accent); color: #fff; font: 800 19px system-ui, sans-serif; display: flex; align-items: center; justify-content: center; flex: none; }
   .me b { display: block; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .me small { color: var(--muted); font-size: 12px; }
   .fire { display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 12px; border-radius: 20px; background: var(--card); font: 800 16px system-ui, sans-serif; color: var(--text); border: 0; cursor: pointer; }
-  .fire svg { width: 22px; height: 22px; } .fire.off svg { filter: grayscale(1); opacity: .5; }
+  .fire .fl { width: 24px; height: 26px; } .fire.off { color: var(--muted); }
+  .fire:not(.off) { box-shadow: 0 0 0 1px rgba(255,150,0,.35), 0 0 14px rgba(255,140,0,.25); }
+  /* живой огонёк: слои пламени колышутся с разной скоростью, свечение пульсирует; потух — серый и неподвижный */
+  .fl { display: inline-block; position: relative; overflow: visible; }
+  .fl svg { width: 100%; height: 100%; overflow: visible; }
+  .fl .fo, .fl .fm, .fl .fi { transform-box: fill-box; transform-origin: 50% 100%; }
+  .fl.lit .fo { animation: flo 1.6s ease-in-out infinite; }
+  .fl.lit .fm { animation: flm 1.1s ease-in-out infinite; }
+  .fl.lit .fi { animation: fli .8s ease-in-out infinite; }
+  .fl.lit svg { animation: glow 2.2s ease-in-out infinite; }
+  .fl.dead svg { filter: grayscale(1) brightness(.75); opacity: .55; }
+  @keyframes flo { 0%,100% { transform: scale(1,1) skewX(0); } 30% { transform: scale(.97,1.05) skewX(-2deg); } 65% { transform: scale(1.03,.97) skewX(2deg); } }
+  @keyframes flm { 0%,100% { transform: scale(1,1) skewX(0); } 40% { transform: scale(1.04,.94) skewX(3deg); } 75% { transform: scale(.96,1.07) skewX(-3deg); } }
+  @keyframes fli { 0%,100% { transform: scale(1); } 50% { transform: scale(.88,1.12); } }
+  @keyframes glow { 0%,100% { filter: drop-shadow(0 0 3px rgba(255,150,0,.55)); } 50% { filter: drop-shadow(0 0 9px rgba(255,120,0,.85)); } }
+  .fl .sp { position: absolute; bottom: 30%; width: 5px; height: 5px; border-radius: 50%; background: #ffc800; opacity: 0; }
+  .fl.lit .sp { animation: spark 1.8s ease-out infinite; }
+  .fl .sp:nth-child(2) { left: 30%; animation-delay: .3s; } .fl .sp:nth-child(3) { left: 62%; animation-delay: .9s; width: 4px; height: 4px; }
+  .fl .sp:nth-child(4) { left: 46%; animation-delay: 1.4s; background: #ff9600; } .fl .sp:nth-child(5) { left: 20%; animation-delay: .6s; width: 3px; height: 3px; }
+  @keyframes spark { 0% { opacity: 0; transform: translate(0, 0) scale(1); } 15% { opacity: 1; } 100% { opacity: 0; transform: translate(var(--dx, 6px), -70px) scale(.3); } }
+  .fl .sp:nth-child(3), .fl .sp:nth-child(5) { --dx: -8px; }
+  /* карточка серии */
+  .streak { position: relative; overflow: hidden; display: flex; flex-direction: column; gap: 10px; }
+  .streak.lit { background: radial-gradient(circle at 82% 42%, rgba(255,140,0,.38), transparent 58%), var(--card); box-shadow: inset 0 0 0 1px rgba(255,150,0,.35); }
+  .streak.lit::after { content: ''; position: absolute; right: -10%; top: -20%; width: 70%; height: 140%; background: radial-gradient(circle, rgba(255,200,0,.22), transparent 60%); animation: halo 3s ease-in-out infinite; pointer-events: none; }
+  .streak.lit .sk-n { color: #ff9600; text-shadow: 0 0 18px rgba(255,140,0,.55); }
+  @keyframes halo { 0%,100% { opacity: .6; transform: scale(1); } 50% { opacity: 1; transform: scale(1.08); } }
+  .sk-top { display: flex; align-items: center; justify-content: space-between; position: relative; z-index: 1; }
+  .sk-n { font: 900 64px/1 system-ui, sans-serif; letter-spacing: -2px; }
+  .sk-t { font-weight: 800; font-size: 18px; opacity: .92; }
+  .streak:not(.lit) .sk-n, .streak:not(.lit) .sk-t { color: var(--muted); }
+  .sk-fire { width: 96px; height: 110px; } .sk-fire .fl { width: 96px; height: 110px; }
+  .sk-note { position: relative; z-index: 1; display: flex; align-items: center; gap: 10px; background: rgba(255,150,0,.14); border-radius: 14px; padding: 10px 12px; font-size: 14px; font-weight: 600; }
+  .streak:not(.lit) .sk-note { background: var(--soft); }
+  .sk-note button { margin-left: auto; border: 0; border-radius: 10px; padding: 8px 12px; font: 800 13px system-ui, sans-serif; background: #ff9600; color: #fff; cursor: pointer; white-space: nowrap; }
+  .streak:not(.lit) .sk-note button { background: var(--accent); color: #fff; }
+  .cal-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  .cal-h button { border: 0; background: var(--soft); color: var(--text); width: 34px; height: 34px; border-radius: 10px; font-size: 18px; cursor: pointer; }
+  .cal-h button:disabled { opacity: .3; }
+  .cal-g { display: grid; grid-template-columns: repeat(7, 1fr); row-gap: 8px; margin-top: 6px; }
+  .cd { position: relative; height: 38px; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: var(--muted); }
+  .cd.fut { opacity: .35; }
+  .cd.on::before { content: ''; position: absolute; top: 4px; bottom: 4px; left: 0; right: 0; background: rgba(255,150,0,.22); }
+  .cd.on.s::before { left: 50%; } .cd.on.e::before { right: 50%; } .cd.on.s.e::before { display: none; }
+  .cd.on span { position: relative; width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #fff;
+    background: radial-gradient(circle at 50% 35%, #ffc800, #ff9600 55%, #ff6a00); box-shadow: 0 0 10px rgba(255,140,0,.5); animation: pop .4s backwards; }
+  .cd.today span { outline: 2px solid var(--text); outline-offset: 2px; border-radius: 50%; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; }
+  .cd.today:not(.on) span { outline: 2px dashed #ff9600; color: #ff9600; }
+  /* вспышка в конце занятия: огонь разгорается, число серии перещёлкивается */
+  .ignite { position: relative; width: 140px; height: 150px; }
+  .ignite .fl { width: 140px; height: 150px; animation: burst .9s cubic-bezier(.2,1.4,.4,1) backwards; }
+  .ignite::before { content: ''; position: absolute; left: 50%; top: 55%; width: 20px; height: 20px; margin: -10px; border-radius: 50%; border: 3px solid #ff9600; opacity: 0; animation: ring 1s .25s ease-out; }
+  @keyframes burst { 0% { transform: scale(0) translateY(40px); opacity: 0; } 60% { transform: scale(1.15); opacity: 1; } 100% { transform: scale(1); } }
+  @keyframes ring { 0% { opacity: .9; transform: scale(1); } 100% { opacity: 0; transform: scale(9); } }
+  .flip { display: inline-block; overflow: hidden; height: 64px; vertical-align: bottom; }
+  .flip i { display: block; font: 900 64px/64px system-ui, sans-serif; font-style: normal; color: #ff9600; animation: roll .7s .7s cubic-bezier(.3,1.5,.5,1) forwards; }
+  @keyframes roll { to { transform: translateY(-64px); } }
   .card { background: var(--card); border-radius: 20px; padding: 16px; }
   .lang { display: flex; align-items: center; gap: 10px; border: 0; background: var(--card); color: var(--text); border-radius: 14px; padding: 10px 14px; cursor: pointer; font: 600 15px system-ui, sans-serif; }
   .lang .code, .lcode { font: 800 12px system-ui, sans-serif; background: var(--accent); color: #fff; border-radius: 6px; padding: 3px 6px; letter-spacing: .04em; }
@@ -112,10 +168,6 @@ ${THEME_CSS}
   .tile2 { background: var(--card); border-radius: 16px; padding: 12px; display: flex; gap: 10px; align-items: center; }
   .tile2 svg { width: 30px; height: 30px; flex: none; }
   .tile2 b { display: block; font-size: 20px; } .tile2 span { font-size: 12px; color: var(--muted); }
-  .heat { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-top: 6px; }
-  .heat i { aspect-ratio: 1; border-radius: 6px; background: var(--line); opacity: .6; }
-  .heat i.l1 { background: var(--good); opacity: .35; } .heat i.l2 { background: var(--good); opacity: .65; } .heat i.l3 { background: var(--good); opacity: 1; }
-  .heat i.today { outline: 2px solid var(--text); outline-offset: 1px; }
   .wd { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; font-size: 11px; color: var(--muted); text-align: center; }
   .lrow { display: flex; align-items: center; gap: 10px; padding: 6px 0; } .lrow span:nth-child(2) { flex: 1; } .lrow b { font-size: 15px; }
   /* занятие */
@@ -155,15 +207,14 @@ ${THEME_CSS}
   .say svg { width: 48px; height: 48px; }
   .res { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px; }
   .res b { font-size: 56px; display: block; }
-  .res .bigfire { width: 84px; height: 84px; animation: pop .6s; }
-  .res .bigfire svg { width: 84px; height: 84px; }
+
 </style>
 </head>
 <body class="t-dark">
 <div id="home" class="screen hide">
   <div class="bar">
     <button class="me" id="toMe"><span class="ava" id="ava">?</span><span><b id="myName">Ты</b><small>профиль и статистика</small></span></button>
-    <button class="fire off" id="fire">${I.flame}<span id="fireN">0</span></button>
+    <button class="fire off" id="fire"><span id="fireIc"></span><span id="fireN">0</span></button>
     <button class="tt ib" type="button" aria-label="Сменить тему">TOGGLE</button>
   </div>
   <button class="lang" id="langBtn"><span class="code" id="langCode">EN</span><span id="langName">Английский</span><span id="langCount"></span></button>
@@ -176,8 +227,10 @@ ${THEME_CSS}
 <div id="me" class="screen hide">
   <div class="bar"><button class="ib" id="meBack" aria-label="Назад">${I.back}</button><h1>Профиль</h1></div>
   <div class="hero"><span class="ava" id="ava2">?</span><b id="myName2">Ты</b></div>
+  <div class="card streak" id="streak"></div>
+  <div class="card"><div class="cal-h"><button id="calPrev" aria-label="Раньше">‹</button><b id="calT"></b><button id="calNext" aria-label="Позже">›</button></div>
+    <div class="wd" id="wdays"></div><div class="cal-g" id="calG"></div></div>
   <div class="stats" id="stats"></div>
-  <div class="card"><b>Активность за 4 недели</b><div class="wd" id="wdays" style="margin-top:10px"></div><div class="heat" id="heat"></div></div>
   <div class="card quests" id="quests2"></div>
   <div class="card"><b>Языки</b><div id="langStat" style="margin-top:6px"></div></div>
 </div>
@@ -285,6 +338,20 @@ export const WORDS_JS = `(function () {
   var name = user.first_name || 'Ты';
   function words() { return all.filter(function (w) { return w.lang === lang; }); }
   function fit(n) { return n > 24 ? 20 : n > 16 ? 24 : n > 10 ? 28 : 32; }
+  // живой огонёк: lit — горит (сегодня занимался), иначе потух (серый)
+  // у каждого огонька свои id градиентов: градиент из скрытого экрана браузер не рисует
+  var fid = 0;
+  function flame(lit, sparks) {
+    var o = 'fgo' + (++fid), m = 'fgm' + fid;
+    return '<span class="fl ' + (lit ? 'lit' : 'dead') + '"><svg viewBox="0 0 64 72">'
+      + '<defs><linearGradient id="' + o + '" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ff4b00"/><stop offset="1" stop-color="#ff9600"/></linearGradient>'
+      + '<linearGradient id="' + m + '" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ff9600"/><stop offset="1" stop-color="#ffc800"/></linearGradient></defs>'
+      + '<path class="fo" fill="url(#' + o + ')" d="M32 2c3 11 17 17 19 33 2 16-8 34-19 35C20 71 10 60 11 45c1-9 6-13 8-19 1 7 4 10 7 11-1-13 0-23 6-35z"/>'
+      + '<path class="fm" fill="url(#' + m + ')" d="M33 26c2 8 11 12 11 24 0 9-6 16-12 16s-12-6-12-14c0-6 4-9 6-13 0 4 2 6 4 7 0-8 0-13 3-20z"/>'
+      + '<path class="fi" fill="#fff3b0" d="M32 46c1 4 6 6 6 11a6 6 0 0 1-12 0c0-3 2-5 3-7 1 2 2 3 3 3 0-3-1-5 0-7z"/>'
+      + '</svg>' + (sparks ? '<i class="sp"></i><i class="sp"></i><i class="sp"></i><i class="sp"></i><i class="sp"></i>' : '') + '</span>';
+  }
+  function doneToday() { return !!(stat.day && stat.day.n); }
   function dayWord(n) { var a = n % 10, b = n % 100; return a === 1 && b !== 11 ? 'день' : a >= 2 && a <= 4 && (b < 12 || b > 14) ? 'дня' : 'дней'; }
   // задания на день (как в Duolingo)
   function quests() {
@@ -305,7 +372,8 @@ export const WORDS_JS = `(function () {
   function home() {
     var ws = words(), due = ws.filter(function (w) { return w.due <= today; }).length;
     $('ava').textContent = name.charAt(0).toUpperCase(); $('myName').textContent = name;
-    $('fireN').textContent = stat.streak; $('fire').classList.toggle('off', !(stat.day && stat.day.n));
+    $('fireN').textContent = stat.streak; $('fire').classList.toggle('off', !doneToday());
+    $('fireIc').innerHTML = flame(doneToday(), false);
     $('langCode').textContent = lang.toUpperCase(); $('langName').textContent = LANGS[lang][0];
     $('langCount').textContent = ws.length + ' сл.';
     $('quests').innerHTML = questsHtml();
@@ -322,29 +390,65 @@ export const WORDS_JS = `(function () {
     }).join('') : '<span class="hint">Пока пусто — нажми «Добавить слова».</span>';
     show('home');
   }
+  var calMonth = null; // какой месяц показывает календарь серии ('2026-11')
   function profile() {
     $('ava2').textContent = name.charAt(0).toUpperCase(); $('myName2').textContent = name;
     var learned = all.filter(function (w) { return w.box >= 5; }).length;
     var acc = stat.answers ? Math.round(stat.right / stat.answers * 100) : 0;
-    var t = [[I.flame, stat.streak, dayWord(stat.streak) + ' подряд'], [I.trophy, stat.best, 'рекорд серии'], [I.book, learned + ' / ' + all.length, 'выучено слов'],
-      [I.target, acc + '%', 'точность'], [I.bolt, (stat.day && stat.day.n) || 0, 'ответов сегодня'], [I.quiz, stat.answers, 'ответов всего']];
+    // серия: огонь горит, если сегодня занимался; число «накручивается»
+    var lit = doneToday(), n = stat.streak || 0;
+    var note = lit ? 'Серия продлена — возвращайся завтра!'
+      : n ? 'Позанимайся сегодня, чтобы огонь не потух' : 'Одно занятие в день — и огонь разгорится';
+    $('streak').className = 'card streak' + (lit ? ' lit' : '');
+    $('streak').innerHTML = '<div class="sk-top"><div><div class="sk-n" id="skN">0</div><div class="sk-t">' + dayWord(n) + ' подряд' + (lit ? '!' : '') + '</div></div>'
+      + '<div class="sk-fire">' + flame(lit, lit) + '</div></div>'
+      + '<div class="sk-note"><span>' + note + '</span>' + (lit ? '' : '<button id="skGo">Начать</button>') + '</div>';
+    countUp($('skN'), n);
+    if (!lit && $('skGo')) $('skGo').addEventListener('click', function () { if (words().length) start('mix', words().some(function (w) { return w.due <= today; })); });
+    var t = [[I.trophy, stat.best, 'рекорд серии'], [I.book, learned + ' / ' + all.length, 'выучено слов'],
+      [I.target, acc + '%', 'точность'], [I.bolt, (stat.day && stat.day.n) || 0, 'ответов сегодня'], [I.quiz, stat.answers, 'ответов всего'], [I.check, stat.days ? stat.days.filter(function (d) { return d.n; }).length : 0, 'дней с занятиями']];
     $('stats').innerHTML = t.map(function (x) { return '<div class="tile2">' + x[0] + '<div><b>' + x[1] + '</b><span>' + x[2] + '</span></div></div>'; }).join('');
-    // 4 недели, с понедельника; сегодня обведён
-    var map = {}; (stat.days || []).forEach(function (d) { map[d.d] = d.n || 0; });
-    var td = new Date(today + 'T00:00:00Z'), wd = (td.getUTCDay() + 6) % 7;
-    var start = new Date(td.getTime() - (21 + wd) * 864e5), cells = '';
-    for (var i = 0; i < 28; i++) {
-      var d = new Date(start.getTime() + i * 864e5).toISOString().slice(0, 10), n = map[d] || 0;
-      cells += '<i class="' + (n >= 20 ? 'l3' : n >= 10 ? 'l2' : n > 0 ? 'l1' : '') + (d === today ? ' today' : '') + '" title="' + d + ': ' + n + '"></i>';
-      if (d === today) break;
-    }
-    $('wdays').innerHTML = ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'].map(function (x) { return '<span>' + x + '</span>'; }).join('');
-    $('heat').innerHTML = cells;
+    calMonth = today.slice(0, 7); cal();
     $('quests2').innerHTML = questsHtml();
     var by = {}; all.forEach(function (w) { by[w.lang] = (by[w.lang] || 0) + 1; });
     var ls = Object.keys(by);
     $('langStat').innerHTML = ls.length ? ls.map(function (l) { return '<div class="lrow"><span class="lcode">' + l.toUpperCase() + '</span><span>' + LANGS[l][0] + '</span><b>' + by[l] + '</b></div>'; }).join('') : '<span class="hint">Слов пока нет</span>';
     show('me');
+  }
+  function countUp(el, to) {
+    var t0 = null, dur = Math.min(900, 200 + to * 40);
+    function step(ts) { if (!t0) t0 = ts; var k = Math.min(1, (ts - t0) / dur); el.textContent = Math.round(to * (1 - Math.pow(1 - k, 3))); if (k < 1) requestAnimationFrame(step); }
+    if (to > 0) requestAnimationFrame(step); else el.textContent = '0';
+  }
+  // календарь серии: дни с занятиями — огненные кружки, подряд идущие связаны полосой; сегодня обведён
+  var MONTHS = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
+  function cal() {
+    var on = {}; (stat.days || []).forEach(function (d) { if (d.n) on[d.d] = true; });
+    var y = +calMonth.slice(0, 4), m = +calMonth.slice(5, 7) - 1;
+    var first = new Date(Date.UTC(y, m, 1)), days = new Date(Date.UTC(y, m + 1, 0)).getUTCDate(), lead = (first.getUTCDay() + 6) % 7;
+    var iso = function (d) { return new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10); };
+    var cells = '';
+    for (var i = 0; i < lead; i++) cells += '<div class="cd"></div>';
+    for (var d = 1; d <= days; d++) {
+      var k = iso(d), col = (lead + d - 1) % 7, c = 'cd';
+      if (on[k]) {
+        c += ' on';
+        var prev = d > 1 ? iso(d - 1) : new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10), next = iso(d + 1);
+        if (!on[prev] || col === 0) c += ' s';
+        if (!on[next] || col === 6 || d === days) c += ' e';
+      }
+      if (k === today) c += ' today'; else if (k > today) c += ' fut';
+      cells += '<div class="' + c + '"><span>' + d + '</span></div>';
+    }
+    $('calT').textContent = MONTHS[m] + ' ' + y;
+    $('wdays').innerHTML = ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'].map(function (x) { return '<span>' + x + '</span>'; }).join('');
+    $('calG').innerHTML = cells;
+    var oldest = (stat.days || []).reduce(function (a, d) { return d.d < a ? d.d : a; }, today).slice(0, 7);
+    $('calPrev').disabled = calMonth <= oldest; $('calNext').disabled = calMonth >= today.slice(0, 7);
+  }
+  function shiftMonth(k) {
+    var y = +calMonth.slice(0, 4), m = +calMonth.slice(5, 7) - 1 + k;
+    calMonth = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 7); cal(); tap();
   }
   function langs() {
     var by = {}; all.forEach(function (w) { by[w.lang] = (by[w.lang] || 0) + 1; });
@@ -364,10 +468,11 @@ export const WORDS_JS = `(function () {
         window.__packed = true;
         var ql = (q.match(/[?&]l=([a-z]{2})/) || [])[1];
         if (ql && LANGS[ql]) { lang = ql; try { localStorage.setItem('wlang', lang); } catch (er) {} home(); }
-        if (words().some(function (w) { return w.due <= today; })) start('mix', true);
+        if (words().length) start('mix', words().some(function (w) { return w.due <= today; }));
       }
     });
   }
+  $('calPrev').addEventListener('click', function () { shiftMonth(-1); }); $('calNext').addEventListener('click', function () { shiftMonth(1); });
   $('toMe').addEventListener('click', profile); $('fire').addEventListener('click', profile); $('meBack').addEventListener('click', home);
   $('langBtn').addEventListener('click', langs); $('lgBack').addEventListener('click', home);
   $('lgList').addEventListener('click', function (e) {
@@ -603,7 +708,9 @@ export const WORDS_JS = `(function () {
     $('progBar').style.width = '100%';
     var p = ses.list.length ? ses.good / ses.list.length : 0;
     var newDay = !ses.hadToday; // первое занятие сегодня — серия выросла
-    $('resCard').innerHTML = (newDay ? '<span class="bigfire">' + I.flame + '</span><b>' + stat.streak + '</b><span>' + dayWord(stat.streak) + ' подряд!</span>' : '')
+    var sN = stat.streak || 1;
+    $('resCard').innerHTML = (newDay ? '<div class="ignite">' + flame(true, true) + '</div>'
+      + '<span class="flip"><i>' + (sN - 1) + '</i><i>' + sN + '</i></span><span style="font-weight:800">' + dayWord(sN) + ' подряд!</span>' : '')
       + '<span class="hint">Занятие окончено</span><b style="font-size:' + (newDay ? 36 : 56) + 'px">' + ses.good + '/' + ses.list.length + '</b>'
       + '<span>' + (p >= 0.9 ? 'Отлично!' : p >= 0.6 ? 'Хорошо, ошибки повторим завтра' : 'Ничего, слова с ошибками будут завтра снова') + '</span>';
     show('done'); if (newDay) hap('success');

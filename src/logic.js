@@ -160,7 +160,7 @@ export class BotLogic {
       // не вышло — присылаем всю страницу входа, чтобы разобраться
       if (r.captcha?.html) {
         await this.tg.sendFileBytes(this.owner, new TextEncoder().encode(r.captcha.html), 'login.html',
-          'Страница входа eMaktab, как её видит бот. Перешли этот файл Claude.');
+          'Страница входа eMaktab, как её видит бот.');
       }
     }
     if (!auth.notified || force) {
@@ -828,7 +828,7 @@ export class BotLogic {
       if (u.callback_query) await this.onCallback(u.callback_query);
       else if (u.message?.photo) await this.onPhoto(u.message);
       else if (u.message?.document) await this.onDocument(u.message);
-      else if (u.message?.text) { this.msgId = u.message.message_id; this.voiceHeard = u.message.fromVoice ? u.message.text : null; await this.onText(u.message.text.trim()); }
+      else if (u.message?.text) { this.msgId = u.message.message_id; this.voiceHeard = u.message.fromVoice ? u.message.text : null; await this.withHourglass(() => this.onText(u.message.text.trim())); }
     } catch (e) {
       if (u.callback_query) await this.tg.call('answerCallbackQuery', { callback_query_id: u.callback_query.id });
       if (e instanceof AuthBlocked) {
@@ -1058,6 +1058,15 @@ export class BotLogic {
     const iso = parseDateQuery(text, today);
     if (iso) return this.showDay(iso);
     await this.reply(`Не понял 🤔${this.voiceHeard ? `\n🎤 Услышал: «${esc(this.voiceHeard)}»` : ''}\n\n${this.help()}`);
+  }
+
+  // ⏳ на любой текст: если ответа нет через 0,8 с (сайт eMaktab, ИИ, Excel…), шлём «⏳» и убираем, когда ответ ушёл.
+  // Книжный ⏳ внутри (hourglass в books) в это время молчит — второй не нужен.
+  async withHourglass(fn) {
+    if (this._hgOn || !this.hourglass) return fn();
+    const prev = this.hgMs;
+    this._hgOn = true; this.hgMs = 2e9;
+    try { return await this.hourglass(fn, prev ?? 800); } finally { this.hgMs = prev; this._hgOn = false; }
   }
 
   // Голосовое → текст (Whisper в Workers AI). До минуты, 60 в день на человека. Не вышло — говорим и молчим дальше.
@@ -1401,14 +1410,6 @@ export class BotLogic {
       drop_pending_updates: true,
     });
     const cmds = await this.tg.call('setMyCommands', { commands: this.commandList() });
-    // один раз: «🎨 Значки оценок» были случайно выключены (28.11 оценки везде шли цифрами) — включаем обратно
-    if (!this.lite && !(await this.s.get('mig:emojiOn'))) {
-      const st = await this.settings();
-      if (st.emoji === false) { await this.s.put('settings', { ...st, emoji: true }); await this.s.delete('emojiMap'); }
-      await this.s.put('mig:emojiOn', true);
-    }
-    await this.bookDupScan().catch((e) => console.log('bookDupScan', e)); // один раз: дубли книг на GitHub
-    await this.bookAutoUpdate().catch((e) => console.log('bookAutoUpdate', e)); // новая версия обработки книг — перечитать все самому
     await this.announceChecks().catch(() => {});
     // /pult — скрытая команда: ни в одном меню её нет (убираем старые личные меню с ней)
     await this.setAdminCommands(this.owner);
