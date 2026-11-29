@@ -1,4 +1,5 @@
 # Проверка разбора структуры книги (books/book.py) на придуманных страницах: python3 books/book_test.py
+import re
 import os, sys
 os.environ.update(BOT_TOKEN="x", OWNER_ID="1", GITHUB_REPOSITORY="a/b", BOOK_ID="1", BOOK_CALLBACK="http://x")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -98,7 +99,8 @@ flag, drop = book.crop_flag(im, (0, 0, 100, 40), book.crop_lines(page, 0.09, 0.1
 assert drop and "нет ни одной строки" in flag, flag  # обрывок плашки «ТВОРЧЕСКОЕ» — выбросить
 assert book.crop_flag(im, (0, 0, 100, 90), book.crop_lines(page, 0.09, 0.19)) == (None, False)
 cut = book.cut_lines(page, 0.09, 0.14)  # край проходит через середину строки «1. Чем…»
-assert len(cut) == 1 and book.crop_flag(im, (0, 0, 100, 50), book.crop_lines(page, 0.09, 0.14), cut)[1] is False
+assert len(cut) == 1 and book.crop_flag(im, (0, 0, 100, 50), book.crop_lines(page, 0.09, 0.14), cut, "q")[1] is False
+assert book.crop_flag(im, (0, 0, 100, 50), book.crop_lines(page, 0.09, 0.14), cut, "t")[1] is True  # у задания такая полоска — мусор
 cut2 = book.cut_lines(page, 0.14, 0.17)
 assert len(cut2) == 2 and book.crop_flag(im, (0, 0, 100, 30), page, cut2)[1] is True  # кусок чужого текста
 g = book.gap_around(page, 0.155)
@@ -139,3 +141,46 @@ opts = {1: [(0.10, 0.10, 0.6, 0.115, "3. Укажите строку, где е�
             (0.12, 0.14, 0.3, 0.155, "2) днём, ночью;"), (0.10, 0.16, 0.6, 0.175, "4. Укажите предложение с антонимами.")]}
 assert [t[0] for t in book.find_tasks(opts)[1]] == ["3", "4"]  # «1)», «2)» — варианты ответа
 print("✅ Задания: соседняя колонка отрезается, строку задания не режет, варианты ответа — не задания")
+
+# ---------- учебные случаи из настоящих книг (books/cases/crops.json) ----------
+# Каждый раз, когда ИИ по листам review находит плохую вырезку и чинит обрезку, сюда добавляется случай:
+# строки той страницы + чего ждём. Так обрезка «учится» и не забывает старое: правка, ломающая прошлый случай, не пройдёт.
+import json as _json  # noqa: E402
+_cases = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cases", "crops.json")))
+_blank = f"{tmp}/blank.jpg"
+Image.new("RGB", (1121, 1600), "white").save(_blank)
+book.WORK = tmp
+_bad = []
+for c in _cases:
+    ls = {int(k): [tuple(l) for l in v] for k, v in c["lines"].items()}
+    e = c["expect"]
+    if c["kind"] == "q":
+        n = max(ls)
+        q = book.para_parts({"k": c["para"]}, {"k": (c["para"][0], 0.0)}, ls, n).get("k", {}).get("q", [])
+        ok = bool(q) or e.get("count_min", 1) == 0
+        if ok and "first_bottom_min" in e: ok = q[0][2] >= e["first_bottom_min"]
+        if ok and "first_right_max" in e: ok = q[0][4] <= e["first_right_max"]
+        if ok and "last_bottom_min" in e: ok = q[-1][2] >= e["last_bottom_min"]
+        if ok and "no_top_on" in e: ok = not any(s[0] == e["no_top_on"] and s[1] < 0.05 for s in q)  # нет «продолжения» сверху страницы
+        if ok and "count_min" in e: ok = len(q) >= e["count_min"]
+        got = q
+    elif c["kind"] == "t":
+        book.REVIEW.clear()
+        pages = [_blank] * max(ls)
+        tasks = book.find_tasks(ls)
+        book.crop_tasks(pages, ls, tasks)
+        boxes = [r[5] for r in book.REVIEW if r[1].endswith(f"-{e['task']}") and not r[4]]
+        ok = bool(boxes)
+        if ok and "right_max" in e: ok = boxes[0][2] <= e["right_max"]
+        if ok and "right_min" in e: ok = boxes[0][2] >= e["right_min"]
+        if ok and "bottom_max" in e: ok = boxes[0][3] <= e["bottom_max"]
+        got = boxes[:1]
+    else:
+        tasks = book.find_tasks(ls)
+        paren = {(round(l[0], 3), round(l[1], 3)) for p in ls.values() for l in p if re.match(r"^\d{1,2}\)", l[4].strip())}
+        got = [t for v in tasks.values() for t in v if (round(t[1], 3), round(t[2], 3)) in paren]
+        ok = not got
+    if not ok:
+        _bad.append(f"{c['name']}: {got}")
+assert not _bad, "\n".join(_bad)
+print(f"✅ Учебные случаи вырезок: {len(_cases)} из настоящих книг")

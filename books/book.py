@@ -238,6 +238,38 @@ def ocr(img):
     return words
 
 
+def fix_tall(ls, img):
+    """Текстовый слой с «высокими» строками (биология 10: рамка строки в ~3 раза выше самой строки — так задан шрифт):
+    из-за них вырезки резали строки пополам. Находим по картинке, где в рамке сама строка, и сужаем все рамки страницы.
+    Сдвиг один на страницу: у первой строки колонки выше пусто, у последней — ниже пусто; верный сдвиг тот,
+    при котором и у первых, и у последних строк в окне есть «чернила». → исправленные строки (или те же)"""
+    import statistics
+    body = sorted([l for l in ls if len(l[4]) > 12], key=lambda l: (round(l[0], 1), l[1]))
+    hs = [l[3] - l[1] for l in body]
+    sp = [b[1] - a[1] for a, b in zip(body, body[1:]) if 0.005 < b[1] - a[1] < 0.04 and abs(b[0] - a[0]) < 0.05]
+    if len(hs) < 5 or len(sp) < 5:
+        return ls
+    H0, S = statistics.median(hs), statistics.median(sp)
+    if H0 < 1.6 * S:
+        return ls
+    from PIL import Image
+    import numpy as np
+    g = np.asarray(Image.open(img).convert("L").resize((400, 600))) < 140
+    h = 0.8 * S
+    def ink(l, off):
+        a, b = int((l[1] + off) * 600), int((l[1] + off + h) * 600)
+        x0, x1 = int(l[0] * 400), max(int(l[0] * 400) + 1, int(l[2] * 400))
+        return g[max(0, a):max(a + 1, b), x0:x1].mean() if b > a else 0.0
+    near = lambda l, d: any(abs(m[0] - l[0]) < 0.08 and 0 < (m[1] - l[1]) * d < 1.5 * S for m in body)  # noqa: E731
+    first = [l for l in body if not near(l, -1)]
+    last = [l for l in body if not near(l, 1)]
+    if not first or not last:
+        return ls
+    offs = [k * 0.002 for k in range(int((H0 - h) / 0.002) + 1)]
+    best = max(offs, key=lambda o: min(np.mean([ink(l, o) for l in first]), np.mean([ink(l, o) for l in last])))
+    return [(l[0], l[1] + best, l[2], l[1] + best + h, l[4]) if l[3] - l[1] > 1.6 * S else l for l in ls]
+
+
 def pmap(fn, items, pct=None, what=""):
     """fn по всем items в CPU потоков, по порядку. pct = (от, до) — проценты двигаются по мере готовности страниц."""
     items, out = list(items), []
@@ -319,10 +351,12 @@ def analyse(pdf, pages):
     n = len(pages)
     layer = text_layer(pdf)
     need_ocr = [i for i in range(1, n + 1) if sum(len(l[4]) for l in layer.get(i, [])) < 40]
+    OCR_PAGES.update(need_ocr)
     log(f"текстовый слой: {n - len(need_ocr)} стр., распознаю: {len(need_ocr)} стр.")
     ocred = dict(zip(need_ocr, pmap(lambda i: ocr_lines(pages[i - 1]), need_ocr, (30, 42), "распознаю стр.")))
     edges = dict(zip(need_ocr, pmap(lambda i: edge_numbers(pages[i - 1]), need_ocr, (42, 44), "номера стр.")))
     lines = {i: (ocred[i] if i in ocred else layer.get(i, [])) for i in range(1, n + 1)}
+    lines = dict(zip(lines, pmap(lambda i: fix_tall(lines[i], pages[i - 1]), list(lines))))  # «высокие» строки текстового слоя
 
     # номера страниц: числа у верхнего/нижнего края → самый частый сдвиг
     votes = Counter()
@@ -536,7 +570,7 @@ def block_extent(lines, pg, y, x0, stop, last_pg, np_=None, ny=None):
     (центрированный заголовок, отступы — не мешают; текст, обтекающий врезку сбоку, — не входит), без разрыва больше
     3,5% страницы и не дальше следующего заголовка (stop). Узкая врезка режется по своей ширине.
     Дошёл до низа страницы — продолжается на следующей, пока строки идут сплошь. → [(стр, y_от, y_до, x_от, x_до)]"""
-    segs, first = [], True
+    segs, first, had_body = [], True, False
     ls = lines.get(pg, [])
     head = [l for l in ls if abs(l[1] - y) < 0.006 and abs(l[0] - x0) < 0.03]  # только сам заголовок, не текст правее
     xa, xb = min([l[0] for l in head] or [x0]), max([l[2] for l in head] or [x0 + 0.2])
@@ -560,22 +594,36 @@ def block_extent(lines, pg, y, x0, stop, last_pg, np_=None, ny=None):
             if l[1] <= top + (0.004 if first else 0) or l[3] >= 0.93 or (stop is not None and l[1] >= stop - 0.003) or l in head \
                     or re.fullmatch(r"\d{1,3}", l[4].strip()):  # номер страницы — не текст блока (иначе «оборвано» на «11»)
                 continue
-            if (got or first) and l[1] - last > 0.035:
-                ended = True  # разрыв — блок кончился
+            # разрыв — блок кончился; между заголовком на плашке и первой строкой бывает отступ побольше (ОГП: 0,035)
+            if (got or first) and l[1] - last > (0.035 if got else 0.06):
+                ended = True
                 break
-            if not first and not got and l[1] > 0.2 and min(l[2], xb) - max(l[0], xa) > 0.02:
-                break  # на следующей странице сверху рисунок, а текст ниже — это уже не продолжение блока
+            caps = re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4])
+            if got and (len(caps) >= 8 and caps.isupper() and len(l[4]) <= 45 or re.match(r"^\s*[§$]\s*\d", l[4])):  # или «§ 15. Практическое занятие»
+                ended = True  # заголовок ЗАГЛАВНЫМИ («ЗАДАНИЯ К ГЛАВЕ VII») — уже другой раздел
+                break
+            if not first and not got and min(l[2], xb) - max(l[0], xa) > 0.02 \
+                    and (l[1] > 0.2 or (had_body and not re.match(r"^\s*(?:[а-яёa-z]|\d{1,2}\s*[.)])", l[4]))):
+                # на следующей странице сверху рисунок или заголовок главы, а не продолжение фразы/следующий пункт — блок кончился
+                break
             if min(l[2], xb) - max(l[0], xa) > 0.02:  # под блоком (пересекается по ширине)
                 # ширину задают заголовок и первые строки; дальше строка намного шире — это уже обычный текст под врезкой
-                if got and (l[2] > xb + 0.1 or l[0] < xa - 0.1):
+                # (но пункт списка «3. …» и продолжение недописанной фразы — это ещё блок: в биологии первые вопросы короткие)
+                if got and (l[2] > xb + 0.1 or l[0] < xa - 0.1) \
+                        and not re.match(r"^(?:\d{1,2}[.)]|[а-яa-z]\))\s", l[4].strip()) and re.search(r"[.?!:»)]\s*$", tail) \
+                        and not re.match(r"^[А-ЯЁA-Z][а-яёa-z]+(?:\s[а-яёa-z]+){0,2}[.:]\s", l[4].strip()):  # «Применение. …», «Анализ. …» — подраздел того же блока
                     ended = True
                     break
                 last, xa, xb, got = max(last, l[3]), min(xa, l[0]), max(xb, l[2]), True
                 tail = l[4].strip()
         if not first and not got:
             break
+        had_body = had_body or got
         beside = [l for l in ls if (l[0] > xb + 0.01 or l[2] < xa - 0.01) and l[3] > top and l[1] < last]
         x_from, x_to = (max(0.0, xa - 0.03), min(1.0, xb + 0.03)) if xb - xa < 0.6 and beside else (0.0, 1.0)
+        if beside and xb - xa < 0.6:  # поле до соседней колонки — не больше промежутка (иначе в вырезку попадают её первые буквы)
+            x_to = min([x_to] + [m[0] - 0.004 for m in beside if m[0] > xb])
+            x_from = max([x_from] + [m[2] + 0.004 for m in beside if m[2] < xa])
         y_from = gap_top([l for l in ls if l[0] < x_to and l[2] > x_from], y) if first else 0.0
         y_to = min(last + 0.012, gap_top(ls, stop) if stop is not None else 1.0)
         if y_to - y_from > 0.03:
@@ -640,7 +688,7 @@ def para_parts(paras, heads, lines, n):
 # Каждую вырезку бот проверяет сам: без строки текста (обрывок плашки «ТВОРЧЕСКОЕ», кусок рисунка) — выбрасывает,
 # буквы разрезаны по краю — помечает. Всё складывается в REVIEW → листы-превью в релиз `review` (их смотрит ИИ)
 # и строка в журнал learn/structure.md.
-REVIEW = []  # (вид: t|q|head|tail, ключ, путь, пометка или None, выброшена?)
+REVIEW = []  # (вид: t|q|head|tail, ключ, путь, пометка или None, выброшена?, (x0, y0, x1, y1) в долях страницы)
 BODY = re.compile(r"[a-zа-яёʻ'’]{3,}")
 
 
@@ -661,18 +709,41 @@ def gap_around(ls, y, x0=0.0, x1=1.0):
 
 def cut_lines(ls, y0, y1, x0=0.0, x1=1.0):
     """Строки, через которые проходит край вырезки (разрезаны пополам)."""
-    return [l for l in ls if l[2] > x0 + 0.01 and l[0] < x1 - 0.01 and BODY.search(l[4]) and l[3] - l[1] < 0.03  # высокие «строки» — надписи на рисунках
+    return [l for l in ls if min(l[2], x1) - max(l[0], x0) > 0.5 * (l[2] - l[0])  # строка хотя бы наполовину в вырезке (кусок соседней колонки у края — не в счёт)
+            and BODY.search(l[4]) and l[3] - l[1] < 0.03  # высокие «строки» — надписи на рисунках
             and any(l[1] + 0.3 * (l[3] - l[1]) < y < l[3] - 0.3 * (l[3] - l[1]) for y in (y0, y1))]
 
 
-def crop_flag(im, box, ls, cut=()):
+def two_texts(ls):
+    """Две колонки текста рядом в одной вырезке: есть вертикальный промежуток, слева и справа от него
+    по 2+ строки обычного текста, и ни одна строка его не пересекает. → x промежутка или None."""
+    body = [l for l in ls if BODY.search(l[4]) and l[3] - l[1] < 0.03]
+    if len(body) < 4:
+        return None
+    for x in sorted({round(l[0], 3) for l in body}):
+        right = [l for l in body if abs(l[0] - x) < 0.012]
+        left = [l for l in body if l[2] < x - 0.015]
+        if len(right) >= 2 and len(left) >= 2 and not any(l[0] < x - 0.01 and l[2] > x + 0.01 for l in body) \
+                and any(min(r[3], q[3]) > max(r[1], q[1]) for r in right for q in left):  # стоят рядом, а не друг под другом
+            return x
+    return None
+
+
+def crop_flag(im, box, ls, cut=(), kind="t"):
     """→ (пометка, выбросить?). ls — строки в вырезке, cut — строки, разрезанные краем."""
     if not any(BODY.search(l[4]) for l in ls):
         return "нет ни одной строки текста (обрывок заголовка или рисунка)", True
+    if kind == "q" and len(ls) < 2:
+        return "только заголовок блока, без вопросов", True
     if box[3] - box[1] < 8:
         return "слишком низкая", True
+    gutter = two_texts(ls) if kind in ("t", "q") else None  # начало/конец темы — целая страница, там колонки нормальны
+    if gutter:
+        return f"в вырезке две колонки текста (промежуток на {gutter:.2f})", False
     if len(cut) >= 2:  # край проходит сквозь несколько строк — вырезали кусок чужого текста или подписи к рисунку
         return f"край режет {len(cut)} строки («{cut[0][4][:30]}»)", True
+    if cut and kind == "t" and (box[3] - box[1]) < 0.06 * im.size[1]:
+        return f"узкая полоска, край режет строку «{cut[0][4][:30]}» (пункт списка или подпись, а не задание)", True
     if cut:
         return f"край режет строку «{cut[0][4][:30]}»", False
     return None, False
@@ -680,22 +751,21 @@ def crop_flag(im, box, ls, cut=()):
 
 def keep_crop(kind, key, im, box, path, ls, cut=(), quality=86):
     """Сохранить вырезку и записать в REVIEW. → путь или None (выброшена)."""
-    flag, drop = crop_flag(im, box, ls, cut)
+    flag, drop = crop_flag(im, box, ls, cut, kind)
     im.crop(box).convert("RGB").save(path, quality=quality)
-    REVIEW.append((kind, key, path, flag, drop))
+    W, H = im.size
+    REVIEW.append((kind, key, path, flag, drop, (box[0] / W, box[1] / H, box[2] / W, box[3] / H)))
     return None if drop else path
 
 
 def review_notes():
     """Строки для журнала: сколько вырезок выброшено и помечено."""
-    dropped = [r for r in REVIEW if r[4]]
-    marked = [r for r in REVIEW if r[3] and not r[4]]
-    out = []
-    if dropped:
-        out.append(f"вырезки: выбросил {len(dropped)} (без текста или кусок чужого текста) — " + ", ".join(f"{r[0]} {r[1]}" for r in dropped[:8]))
-    if marked:
-        out.append(f"вырезки: край режет строку у {len(marked)} — " + ", ".join(f"{r[0]} {r[1]}" for r in marked[:8]))
-    return out
+    groups = {}
+    for r in REVIEW:
+        if r[3]:
+            what = ("выбросил: " if r[4] else "пометил: ") + re.sub(r"\d+", "N", re.sub(r"\s*[(«].*$", "", r[3]))
+            groups.setdefault(what, []).append(f"{r[0]} {r[1]}")
+    return [f"вырезки — {what}: {len(v)} ({', '.join(v[:8])}{'…' if len(v) > 8 else ''})" for what, v in groups.items()]
 
 
 def review_sheets(name):
@@ -706,7 +776,7 @@ def review_sheets(name):
     items = sorted(REVIEW, key=lambda r: (not r[4], not r[3], r[0] != "q", r[1]))
     W, CAP, COLS, MAXH = 380, 260, 3, 2400
     tiles = []
-    for kind, key, path, flag, drop in items:
+    for kind, key, path, flag, drop, *_ in items:
         try:
             im = Image.open(path).convert("RGB")
         except OSError:
@@ -1017,6 +1087,13 @@ def find_tasks(lines):
                 # «5 класс», «12 лет» без точки — не задание; без точки берём только номера вида 4.17
                 if m and ("." in m.group(1) or re.match(r"^\d{1,3}\s*[.)]", t)):
                     bare.setdefault(i, []).append((m.group(1), x0, y0, bool(re.match(r"^\d{1,3}\s*\)", t))))
+    # оглавление и указатели («16. Архаизмы ..... 187») — не задания
+    def listing_page(ls):  # строк «название … номер страницы» много и это большая часть страницы (не таблица с цифрами)
+        k = sum(1 for l in ls if re.search(r"[A-Za-zА-Яа-яЁё]{3}.*[\s.…]\d{1,3}\s*$", l[4].strip()) and l[2] > 0.6)
+        return k >= 8 and k >= 0.4 * len(ls)
+    listing = {i for i, ls in lines.items() if listing_page(ls)}
+    explicit = {i: v for i, v in explicit.items() if i not in listing}
+    bare = {i: v for i, v in bare.items() if i not in listing}
     total = sum(len(v) for v in explicit.values())
     if total >= 10:
         return explicit
@@ -1140,13 +1217,14 @@ def side_bounds(ls, col, x0, top, bottom, y0=None):
         if any(inside(l) and l[0] < x - 0.01 and l[2] > x + 0.01 for l in ls):
             return False  # какая-то строка задания проходит через эту границу — это не промежуток между колонками
         rows = [l for l in ls if inside(l) and abs((l[0] if right else l[2]) - x) < 0.01]
-        for r in rows:  # слово той же строки вплотную (текстовый слой режет строку на куски) — это не колонка
+        # слово той же строки вплотную (текстовый слой режет строку на куски) — это не колонка;
+        # у большинства строк, а не у одной (в узкой колонке длинная строка тоже подходит к соседней почти вплотную)
+        glued = 0
+        for r in rows:
             cy = (r[1] + r[3]) / 2
-            near = [l for l in ls if l is not r and abs((l[1] + l[3]) / 2 - cy) < 0.006
-                    and (0 <= x - l[2] < 0.025 if right else 0 <= l[0] - x < 0.025)]
-            if near:
-                return False
-        return len(rows) >= 2
+            glued += any(l is not r and abs((l[1] + l[3]) / 2 - cy) < 0.006
+                         and (0 <= x - l[2] < 0.025 if right else 0 <= l[0] - x < 0.025) for l in ls)
+        return len(rows) >= 2 and glued * 2 < len(rows)
     own = [l for l in ls if abs(l[1] - (top if y0 is None else y0)) < 0.01 and abs(l[0] - x0) < 0.03]  # строка самого задания — граница не может её резать
     rights = sorted({round(l[0], 3) for l in ls if inside(l) and l[0] > x0 + 0.15 and a < l[0] < b
                      and not any(o[0] < l[0] - 0.01 < o[2] for o in own)})
@@ -1160,6 +1238,56 @@ def side_bounds(ls, col, x0, top, bottom, y0=None):
             a = max(a, x + 0.008)
             break
     return (a, b) if b - a > 0.15 else col
+
+
+def icon_left(im, x0, x1, y):
+    """Цветной значок слева от строки (квадрат упражнения): заметная доля насыщенных пикселей в полосе."""
+    if x1 - x0 < 0.03:
+        return False
+    W, H = im.size
+    box = (int(x0 * W), int(max(0, y - 0.005) * H), int(x1 * W), int(min(1, y + 0.035) * H))
+    hsv = im.crop(box).convert("RGB").resize((40, 20)).convert("HSV")
+    sat = [p[1] > 90 and p[2] > 60 for p in hsv.getdata()]
+    return sum(sat) / len(sat) > 0.15
+
+
+OCR_PAGES = set()  # страницы, строки которых взяты из распознавания (там колонки бывают склеены в одну строку)
+
+
+def pixel_side(im, col, x0, top, bottom):
+    """То же, что side_bounds, но по картинке: распознавание иногда склеивает две колонки в одну строку
+    (русский язык 10: вопросы в серой рамке в две колонки). Ищем справа от начала задания пустой вертикальный
+    промежуток (≥ 2,5% ширины), который идёт и выше или ниже задания, а за ним — текст. → (x_от, x_до)"""
+    import numpy as np
+    W, H = im.size
+    k = 600 / W
+    g = np.asarray(im.convert("L").resize((600, max(1, int(H * k))))) < 150
+    h = g.shape[0]
+    r0, r1 = int(top * h), max(int(top * h) + 1, int(bottom * h))
+    a, b = int(col[0] * 600), int(col[1] * 600)
+    band = g[r0:r1, a:b]
+    if band.size == 0:
+        return col
+    ink = band.mean(axis=0) > 0.003
+    start = int((x0 + 0.12) * 600) - a
+    run = 0
+    for c in range(max(0, start), len(ink)):
+        if not ink[c]:
+            run += 1
+            continue
+        if run >= 15:  # пустой промежуток кончился, дальше текст
+            gl, gr = a + c - run, a + c
+            ok = False
+            for y0, y1 in ((max(0, r0 - int(0.08 * h)), r0), (r1, min(h, r1 + int(0.08 * h)))):
+                if y1 - y0 < 5:
+                    continue
+                gap = g[y0:y1, gl + 2:gr - 2].mean() < 0.003
+                txt = g[y0:y1, gr:min(600, gr + 30)].mean() > 0.01
+                ok = ok or (gap and txt)
+            if ok:
+                return (col[0], (gl + 3) / 600)
+        run = 0
+    return col
 
 
 def crop_tasks(pages, lines, tasks):
@@ -1190,6 +1318,9 @@ def crop_tasks(pages, lines, tasks):
                    and block_kind(re.match(r"([^.:]{4,50})[.:]", l[4].strip()).group(1))[0]] \
                 + [l[1] for l in ls if l[1] > y0 + 0.02 and len(l[4]) <= 45 and min(l[2], col[1]) - max(l[0], col[0]) > 0.05  # заголовок ЗАГЛАВНЫМИ («СТОРОНЫ ОБЯЗАТЕЛЬСТВ») — новый раздел
                    and len(re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4])) >= 6 and re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4]).isupper()]
+            # упражнение со значком (русский язык 10: цветной квадрат слева, текст правее) — новое задание
+            stops += [l[1] for l in col_ls if y0 + 0.01 < l[1] < (min(stops) if stops else 0.93) and l[0] > x0 + 0.1
+                      and icon_left(im, max(col[0], x0 - 0.03), l[0] - 0.01, l[1])]
             stop = min(stops) if stops else 0.93
             # конец задания — где кончается его сплошной текст (не тянуть до низа страницы с картинками)
             last = max([l[3] for l in col_ls if abs(l[1] - y0) < 0.006] or [y0 + 0.02])
@@ -1203,6 +1334,8 @@ def crop_tasks(pages, lines, tasks):
             lo, hi = gap_span(col_ls, y0)
             top = snap_row(im, (lo + hi) / 2, *col, lo=lo, hi=hi)
             col = side_bounds(ls, col, x0, top, y_end, y0)
+            if i in OCR_PAGES:  # у текстового слоя строки точные — там хватает side_bounds (а таблицы с пустыми клетками давали ложный «промежуток»)
+                col = pixel_side(im, col, x0, top, y_end)
             box = (int(col[0] * W), max(0, int(top * H)), int(col[1] * W), min(H, int(y_end * H)))
             if box[3] - box[1] < 20:
                 continue
@@ -1637,7 +1770,7 @@ def main():
             else:
                 c[what] = fid
     log("частей параграфов:", len(pfiles), "с вопросами:", sum(1 for c in para_crops.values() if c.get("q")))
-    for kind_, key, _, _, drop in REVIEW:
+    for kind_, key, _, _, drop, *_ in REVIEW:
         if kind_ == "tail" and drop and key in paras and paras[key][1] > paras[key][0]:
             paras[key] = [paras[key][0], paras[key][1] - 1]
     notes += review_notes()  # самопроверка вырезок: выброшенные и помеченные
