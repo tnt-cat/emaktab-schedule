@@ -663,13 +663,20 @@ await bot.handleUpdate({ message: { chat: { id: 42 }, document: { file_id: 'DOCW
 check('Книга без канала: ждёт и объясняет, как подключить', /подключи канал/.test(text(c[0])) && !server.gh.some((g) => g.method !== 'GET'));
 await bot.handleUpdate({ my_chat_member: { chat: { id: -100777, type: 'channel', title: 'Книги' }, from: { id: 42 }, new_chat_member: { status: 'administrator', can_post_messages: true } } }); c = take();
 check('Бота добавили в канал: подключён и книга пошла в обработку', /Канал «Книги» подключён/.test(text(c[0])) && server.gh.some((g) => g.body?.inputs?.chat === '-100777' && g.body.inputs.file_id === 'DOCW'));
-{ // ещё каналы (до 5): картинки новых книг грузятся во все разом
+{ // ещё каналы (до 10): картинки новых книг грузятся во все разом
   await bot.handleUpdate({ my_chat_member: { chat: { id: -100778, type: 'channel', title: 'Книги 2' }, from: { id: 42 }, new_chat_member: { status: 'administrator', can_post_messages: true } } }); c = take();
-  check('Второй канал — дополнительный («всего 2 из 5»), основной остался', /всего 2 из 5/.test(text(c[0])) && String((await storage.get('bookChannel')).id) === '-100777');
+  check('Второй канал — дополнительный («всего 2 из 10»), основной остался', /всего 2 из 10/.test(text(c[0])) && String((await storage.get('bookChannel')).id) === '-100777');
   const inp = (await bot.dispatchBook({ id: 'zz9', fileId: 'F', name: 'x.pdf' }, await storage.get('bookChannel')), server.gh.at(-1).body.inputs);
   check('…в обработку уходят оба канала через запятую', inp.chat === '-100777,-100778');
   await bot.handleUpdate({ my_chat_member: { chat: { id: -100778, type: 'channel', title: 'Книги 2' }, from: { id: 42 }, new_chat_member: { status: 'left' } } }); c = take();
   check('…убрали бота из второго — он больше не используется, основной на месте', !(await storage.get('bookExtra'))?.length && !!(await storage.get('bookChannel')));
+  const add = (id) => bot.handleUpdate({ my_chat_member: { chat: { id, type: 'channel', title: `К${id}` }, from: { id: 42 }, new_chat_member: { status: 'administrator', can_post_messages: true } } });
+  for (let k = 1; k <= 9; k++) await add(-100800 - k);
+  c = take();
+  check('Каналов до 10: десятый подключился', /всего 10 из 10/.test(text(c.at(-1))) && (await storage.get('bookExtra')).length === 9);
+  await add(-100900); c = take();
+  check('…одиннадцатый — «Каналов уже 10», не подключён', /Каналов уже 10/.test(text(c[0])) && (await storage.get('bookExtra')).length === 9);
+  await storage.delete('bookExtra');
 }
 server.gh.length = 0; take();
 const docMsg = (name, size) => ({ message: { chat: { id: 42 }, document: { file_id: 'DOC1', file_name: name, mime_type: 'application/pdf', file_size: size } } });
@@ -981,6 +988,16 @@ check('«англ курсы стр 3» — слова в любом поряд�
   r = await bot.bookDone({ id: did, kind: 'dup', of: sid, sha: 'abc' }); c = take();
   check('Дубль: «Эта книга уже есть» с кнопкой открыть, второй раз не грузит', r.dup === true && !(await storage.get(`bookjob:${did}`))
     && c.some((x) => /Эта книга уже есть/.test(text(x)) && kbOf(x).some((b) => b.callback_data === `bo:${sid}`)));
+  // одну книгу прислали два раза подряд: в релизе её ещё нет, первая уже обрабатывается с тем же отпечатком
+  server.gh.length = 0;
+  await bot.handleUpdate(docMsg('Алгебра 10.pdf', 5 * MB)); take();
+  await bot.handleUpdate(docMsg('Алгебра 10 (2).pdf', 5 * MB)); take();
+  const [t1, t2] = server.gh.map((g) => g.body.inputs.id);
+  r = await bot.bookDone({ id: t1, kind: 'dup', of: null, sha: 'twin' });
+  const r2 = await bot.bookDone({ id: t2, kind: 'dup', of: null, sha: 'twin' }); c = take();
+  check('Дубль: та же книга дважды подряд — первая обрабатывается, вторая «уже обрабатывается»', r.dup === false && r2.dup === true
+    && !!(await storage.get(`bookjob:${t1}`)) && !(await storage.get(`bookjob:${t2}`)) && c.some((x) => /уже обрабатывается/.test(text(x))));
+  await storage.delete(`bookjob:${t1}`);
 
   const mk = (id, asset, target, at) => ({ id, name: `${id}.pdf`, pages: ['P'], asset, at, ...(target ? { target } : {}) });
   await storage.put('book:dA', mk('dA', 101, { type: 's', id: '1', name: 'Физика' }, 1));

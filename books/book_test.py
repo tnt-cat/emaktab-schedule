@@ -180,6 +180,7 @@ for c in _cases:
         if ok and "last_bottom_min" in e: ok = q[-1][2] >= e["last_bottom_min"]
         if ok and "no_top_on" in e: ok = not any(s[0] == e["no_top_on"] and s[1] < 0.05 for s in q)  # нет «продолжения» сверху страницы
         if ok and "count_min" in e: ok = len(q) >= e["count_min"]
+        if ok and "first_right_min" in e: ok = q[0][4] >= e["first_right_min"]
         got = q
     elif c["kind"] == "t":
         book.REVIEW.clear()
@@ -191,6 +192,8 @@ for c in _cases:
         if ok and "right_max" in e: ok = boxes[0][2] <= e["right_max"]
         if ok and "right_min" in e: ok = boxes[0][2] >= e["right_min"]
         if ok and "bottom_max" in e: ok = boxes[0][3] <= e["bottom_max"]
+        if ok and "bottom_min" in e: ok = boxes[0][3] >= e["bottom_min"]
+        if ok and "left_min" in e: ok = boxes[0][0] >= e["left_min"]
         got = boxes[:1]
     elif c["kind"] == "answers":
         got = book.answers_start(ls)
@@ -204,6 +207,9 @@ for c in _cases:
     elif c["kind"] == "tasks_nums":
         got = [t[0] for t in book.find_tasks(ls).get(e["page"], [])]
         ok = got[:len(e["nums"])] == e["nums"]
+    elif c["kind"] == "toc":
+        got = len(book.toc_paras(ls, e["n"], 0)[0])
+        ok = got >= e["min"]
     elif c["kind"] == "tasks_not":
         tl = [l for l in ls[e["page"]] if l[4].startswith(e["text"])]
         got = [t for t in book.find_tasks(ls).get(e["page"], []) if any(abs(t[2] - l[1]) < 1e-6 for l in tl)]
@@ -261,3 +267,24 @@ assert book.collage(_pages, _paras, {"1": (1, 0.45)}, _lines, "x") is None  # з
 _top = {i: [(0.1, 0.05, 0.9, 0.08, "НАЗВАНИЕ ТЕМЫ"), (0.1, 0.12, 0.9, 0.14, "Обычный абзац текста темы, который идёт сразу под названием.")] for i in range(1, 7)}
 assert book.collage(_pages, _paras, {str(i): (i, 0.05) for i in range(1, 7)}, _top, "x") is None  # тема без картинки сверху — коллажа нет
 print("✅ Коллаж тем: квадрат на каждую тему; без картинок над темами или без заголовков — не делается")
+
+# ---------- водяные знаки сайтов: вырезаются из самого PDF, остальной текст на месте ----------
+import pikepdf  # noqa: E402
+import subprocess  # noqa: E402
+_wm = os.path.join(tmp, "wm.pdf")
+_doc = pikepdf.new()
+_font = pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name.Helvetica)
+for _k in range(2):
+    _c = (b"BT /F1 9 Tf 400 820 Td (skachano s saita www.idum.uz) Tj ET "  # знак сайта сверху (латиницей — у Helvetica нет кириллицы)
+          b"q 1 0 0 1 50 700 cm BT /F1 12 Tf 0 0 Td (Respublika ta'lim markazi) Tj 0 -20 Td (Uchebnik dlya shkoly) Tj ET Q")
+    _doc.pages.append(pikepdf.Page(pikepdf.Dictionary(Type=pikepdf.Name.Page, MediaBox=[0, 0, 595, 842],
+                                                     Resources=pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=_font)),
+                                                     Contents=_doc.make_stream(_c))))
+_doc.save(_wm)
+import rules as _rules  # noqa: E402
+_rules.WATERMARK_SET.append(_rules.squash("skachano s saita"))  # латинская запись того же знака — только для проверки
+assert book.unmark(_wm) == 2
+_txt = subprocess.run(["pdftotext", _wm, "-"], capture_output=True, text=True).stdout
+assert "idum" not in _txt and "skachano" not in _txt and "Uchebnik dlya shkoly" in _txt and "Respublika" in _txt, _txt
+assert book.unmark(_wm) == 0  # знаков больше нет — файл не трогаем
+print("✅ Водяные знаки сайтов: вырезаются из PDF, текст страницы и знак издателя на месте")

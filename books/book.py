@@ -29,7 +29,7 @@ import requests
 os.environ.setdefault("OMP_THREAD_LIMIT", "1")
 CPU = max(2, os.cpu_count() or 2)
 
-from rules import block_kind, cyr, fix_mixed, is_garbage, is_intro, junk_line, named_block, squash  # noqa: E402  правила (books/rules.py)
+from rules import block_kind, cyr, fix_mixed, is_garbage, is_intro, junk_line, named_block, squash, watermark_line  # noqa: E402  правила (books/rules.py)
 
 TOKEN = os.environ["BOT_TOKEN"]
 OWNER = os.environ["OWNER_ID"]
@@ -190,6 +190,174 @@ def asset_id(name):
     out = subprocess.run(["gh", "api", f"repos/{REPO}/releases/tags/books", "--jq",
                           f'.assets[] | select(.name=="{name}") | .id'], capture_output=True, text=True, check=True)
     return int(out.stdout.strip().splitlines()[0]) if out.stdout.strip() else 0
+
+
+def junk_boxes(pdf):
+    """Где на страницах водяные знаки сайтов («скачано с сайта www.idum.uz»): {страница: [(x0, y0, x1, y1) в пунктах,
+    отсчёт сверху]}. Строки текстового слоя склеиваем по высоте и проверяем правилом watermark_line (rules.WATERMARKS)."""
+    import html
+    n = int((re.search(r"Pages:\s+(\d+)", subprocess.run(["pdfinfo", pdf], capture_output=True, text=True).stdout) or [0, 0])[1])
+    if n < 1:
+        return {}
+    # pdftotext — в одно ядро; кусками по 40 страниц во все ядра (литература 10: 312 стр. — 35 с в одно ядро)
+    def part(a):
+        return subprocess.run(["pdftotext", "-bbox", "-f", str(a), "-l", str(min(n, a + 39)), pdf, "-"],
+                              capture_output=True, text=True).stdout
+    with ThreadPoolExecutor(CPU) as ex:
+        texts = list(ex.map(part, range(1, n + 1, 40)))
+    out, page = {}, 0
+    words = []
+    def flush():
+        rows = []
+        for w in words:
+            row = next((x for x in rows if abs(x["y"] - w[1]) < 3), None)
+            if row:
+                row["w"].append(w)
+            else:
+                rows.append({"y": w[1], "w": [w]})
+        for row in rows:
+            ws = sorted(row["w"])
+            if not watermark_line(" ".join(w[4] for w in ws)):
+                continue
+            # строка водяного знака бывает в одной строке с текстом страницы — берём только слова, из которых он состоит:
+            # каждое слово, которое входит в кусок из 1–6 слов подряд, похожий на знак
+            mark = [False] * len(ws)
+            for a in range(len(ws)):
+                for b in range(a + 1, min(len(ws), a + 8) + 1):
+                    if watermark_line(" ".join(w[4] for w in ws[a:b])):
+                        mark[a:b] = [True] * (b - a)
+                        break
+            k = 0
+            while k < len(ws):
+                if not mark[k]:
+                    k += 1
+                    continue
+                j = k
+                while j + 1 < len(ws) and mark[j + 1]:
+                    j += 1
+                out.setdefault(page, []).append((ws[k][0], min(w[1] for w in ws[k:j + 1]), ws[j][2], max(w[3] for w in ws[k:j + 1])))
+                k = j + 1
+    for line in "\n".join(texts).splitlines():
+        if "<page " in line:
+            if words:
+                flush()
+            page, words = page + 1, []
+        m = re.search(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*)</word>', line)
+        if m:
+            words.append((float(m[1]), float(m[2]), float(m[3]), float(m[4]), html.unescape(m[5])))
+    if words:
+        flush()
+    return out
+
+
+def unmark(pdf):
+    """Убрать водяные знаки сайтов из самого PDF (владелец, 29.11: «скачано с сайта www.idum.uz» на страницах).
+    Знак — обычный текст поверх страницы: выкидываем команды рисования текста, которые начинаются внутри его рамки
+    (остальная страница не меняется), и ссылки на этот сайт. Знак картинкой (скан) так не убрать. → сколько страниц почищено"""
+    boxes = junk_boxes(pdf)
+    if not boxes:
+        return 0
+    import pikepdf
+    done = 0
+    with pikepdf.open(pdf, allow_overwriting_input=True) as doc:
+        for pno, bs in boxes.items():
+            if pno < 1 or pno > len(doc.pages):
+                continue
+            page = doc.pages[pno - 1]
+            box = page.obj.get("/CropBox") or page.obj.get("/MediaBox")
+            px0, py0, px1, py1 = [float(v) for v in box]
+            H = py1 - py0
+            # рамки знака в координатах PDF (снизу вверх), с запасом (слева 4 пт: начало буквы левее её рамки)
+            rects = [(px0 + b[0] - 4, py0 + H - b[3] - 2, px0 + b[2] + 2, py0 + H - b[1] + 2) for b in bs]
+            inside = lambda x, y: any(a <= x <= c and b <= y <= d for a, b, c, d in rects)  # noqa: E731
+            if int(page.obj.get("/Rotate", 0)) % 360:
+                continue  # повёрнутая страница — координаты другие, не рискуем
+            ops = pikepdf.parse_content_stream(page)
+            mul = lambda m, n: [m[0] * n[0] + m[1] * n[2], m[0] * n[1] + m[1] * n[3], m[2] * n[0] + m[3] * n[2],  # noqa: E731
+                                m[2] * n[1] + m[3] * n[3], m[4] * n[0] + m[5] * n[2] + n[4], m[4] * n[1] + m[5] * n[3] + n[5]]
+            ctm, stack, tm, tlm, lead, out, cut = [1, 0, 0, 1, 0, 0], [], None, None, 0.0, [], 0
+            blocks, blk = [], None  # текстовые объекты BT…ET: [(ops, позиции показов)] — решаем на ET
+            for operands, op in ops:
+                o = str(op)
+                if o == "q":
+                    stack.append(ctm[:])
+                elif o == "Q" and stack:
+                    ctm = stack.pop()
+                elif o == "cm":
+                    ctm = mul([float(v) for v in operands], ctm)
+                elif o == "BT":
+                    tm = tlm = [1, 0, 0, 1, 0, 0]
+                    blk = {"ops": [], "at": [], "start": len(out)}
+                elif o == "Tm":
+                    tm = tlm = [float(v) for v in operands]
+                elif o in ("Td", "TD") and tlm is not None:
+                    tx, ty = float(operands[0]), float(operands[1])
+                    if o == "TD":
+                        lead = -ty
+                    tm = tlm = mul([1, 0, 0, 1, tx, ty], tlm)
+                elif o == "TL":
+                    lead = float(operands[0])
+                elif o in ("T*", "'", '"') and tlm is not None:
+                    tm = tlm = mul([1, 0, 0, 1, 0, -lead], tlm)
+                pos = None
+                if o in ("Tj", "TJ", "'", '"') and tm is not None:
+                    m = mul(tm, ctm)
+                    pos = (m[4], m[5])
+                out.append((operands, op))
+                if blk is not None:
+                    blk["ops"].append(len(out) - 1)
+                    if pos:
+                        blk["at"].append((len(out) - 1, pos, o))
+                if o == "ET" and blk is not None:
+                    blocks.append(blk)
+                    blk = None
+            # что убрать: показ текста, который начинается в рамке знака; если текстовый объект — одна строка
+            # (знак — отдельная строка), то и всю строку: буквы без юникода (кириллица знака uzedu) pdftotext не видит,
+            # и рамка знака их не покрывает
+            drop = set()
+            hit_lines = []
+            for bl in blocks:
+                ins = [k for k, (x, y), _ in bl["at"] if inside(x, y)]
+                if not ins:
+                    continue
+                ys = [y for _, (x, y), _ in bl["at"]]
+                edge = all(y - py0 < 25 or y - py0 > H - 25 for y in ys)  # весь объект — у самого края страницы (знак в 2 строки)
+                if max(ys) - min(ys) < 3 or edge:
+                    drop |= {k for k, _, _ in bl["at"]}
+                    hit_lines.append(min(ys))
+                else:
+                    drop |= set(ins)
+            # строка у самого края страницы (в 25 пт), одна, рядом с убранным знаком — его вторая строка
+            # («*Книга предоставлена исключительно…» над «UZEDU.ONLINE»); номер страницы и колонтитул дальше от края
+            for bl in blocks:
+                ys = [y for _, (x, y), _ in bl["at"]]
+                if not ys or max(ys) - min(ys) >= 3 or all(k in drop for k, _, _ in bl["at"]):
+                    continue
+                y = min(ys) - py0
+                if (y < 25 or y > H - 25) and any(abs(min(ys) - h) < 16 for h in hit_lines):
+                    drop |= {k for k, _, _ in bl["at"]}
+            if drop:
+                kept = []
+                for k, (operands, op) in enumerate(out):
+                    if k in drop:
+                        if str(op) in ("'", '"'):
+                            kept.append(([], pikepdf.Operator("T*")))  # перенос строки остаётся, текста нет
+                        continue
+                    kept.append((operands, op))
+                out, cut = kept, len(drop)
+            annots = page.obj.get("/Annots")
+            if annots is not None:
+                keep = [a for a in annots if not watermark_line(str((a.get("/A") or {}).get("/URI", "")))]
+                if len(keep) != len(annots):
+                    page.obj.Annots = pikepdf.Array(keep)
+                    cut += 1
+            if cut:
+                page.obj.Contents = doc.make_stream(pikepdf.unparse_content_stream(out))
+                done += 1
+        if done:
+            doc.save(pdf, compress_streams=True, object_stream_mode=pikepdf.ObjectStreamMode.generate)
+    log(f"водяные знаки убраны: {done} стр.")
+    return done
 
 
 def to_release(path, sha=None, replace=False):
@@ -409,8 +577,14 @@ def book_parts(paras, heads, lines, n):
     язык 10: упражнения со значками), а найденное — ложное («Вопросы: какой? какая?» в таблице) — не вырезаем."""
     parts = para_parts(paras, heads, lines, n) if heads else {}
     if parts and sum(1 for p in parts.values() if p["q"]) < 0.2 * len(paras):
+        # ложными бывают только голые «Вопросы»/«Задания» (таблица «Вопросы: какой? какая?» в русском);
+        # «ПРОВЕРЬТЕ СЕБЯ» в конце главы геометрии — настоящий блок, хоть он и не в каждой теме
+        generic = {squash(x) for x in ("Вопросы", "Задания", "Questions", "Savollar")}
+        def real(q):
+            hs = [h for h in block_heads(lines.get(q[0], [])) if h[1] == "q" and abs(h[0] - q[1]) < 0.03]
+            return any(squash(h[2].rstrip(":.!?")) not in generic for h in hs)
         for p in parts.values():
-            p["q"] = []
+            p["q"] = [q for q in p["q"] if real(q)]
     return parts
 
 
@@ -646,7 +820,7 @@ def block_extent(lines, pg, y, x0, stop, last_pg, np_=None, ny=None):
         ls = lines.get(pg, [])
         top = y if first else 0.0
         last = max([l[3] for l in head] or [y + 0.02]) if first else 0.0
-        got, ended, tail = False, False, ""
+        got, ended, tail, body = False, False, "", []
         for l in sorted(ls, key=lambda l: l[1]):
             if l[1] <= top + (0.004 if first else 0) or l[3] >= 0.93 or (stop is not None and l[1] >= stop - 0.003) or l in head \
                     or re.fullmatch(r"\d{1,3}", l[4].strip()):  # номер страницы — не текст блока (иначе «оборвано» на «11»)
@@ -676,10 +850,21 @@ def block_extent(lines, pg, y, x0, stop, last_pg, np_=None, ny=None):
                     break
                 last, xa, xb, got = max(last, l[3]), min(xa, l[0]), max(xb, l[2]), True
                 tail = l[4].strip()
+                body.append(l)
         if not first and not got:
             break
         had_body = had_body or got
         beside = [l for l in ls if (l[0] > xb + 0.01 or l[2] < xa - 0.01) and l[3] > top and l[1] < last]
+        # вторая колонка внутри самой плашки (узбекский 10: «Ko‘chirma gap | O‘zlashtirma gap», пары пословиц):
+        # строки справа стоят на тех же строках, что и строки блока, а над заголовком в той колонке текста нет
+        pair = [m for m in beside if m[0] > xb and any(abs((m[1] + m[3]) / 2 - (b[1] + b[3]) / 2) < 0.006 for b in body)]
+        caps_right = any(l[0] > xb and y - 0.03 < l[1] < last and len(re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4])) >= 5
+                         and re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4]).isupper() for l in ls)  # своя плашка «ДЛЯ ИНФОРМАЦИИ» справа
+        if len(pair) >= 2 and len(pair) >= 0.7 * len([m for m in beside if m[0] > xb]) and not caps_right and not any(
+                l[3] <= y and l[3] > y - 0.06 and l[0] > xb and min(l[2], max(m[2] for m in pair)) - max(l[0], min(m[0] for m in pair)) > 0.02
+                for l in ls if first):
+            xb = max(xb, max(m[2] for m in pair))
+            beside = [l for l in ls if (l[0] > xb + 0.01 or l[2] < xa - 0.01) and l[3] > top and l[1] < last]
         x_from, x_to = (max(0.0, xa - 0.03), min(1.0, xb + 0.03)) if xb - xa < 0.6 and beside else (0.0, 1.0)
         if beside and xb - xa < 0.6:  # поле до соседней колонки — не больше промежутка (иначе в вырезку попадают её первые буквы)
             x_to = min([x_to] + [m[0] - 0.004 for m in beside if m[0] > xb])
@@ -784,7 +969,8 @@ BODY = re.compile(r"[a-zа-яёʻ'’]{3,}")
 
 def crop_lines(ls, y0, y1, x0=0.0, x1=1.0):
     """Строки, которые целиком попали в вырезку (по середине строки)."""
-    return [l for l in ls if y0 - 0.003 <= (l[1] + l[3]) / 2 <= y1 + 0.003 and l[2] > x0 + 0.01 and l[0] < x1 - 0.01]
+    # середина — по верху строки и обычной высоте: у строки с формулой рамка бывает втрое выше (геометрия 10, «3.41. … √3»)
+    return [l for l in ls if y0 - 0.003 <= (l[1] + min(l[3], l[1] + 0.025)) / 2 <= y1 + 0.003 and l[2] > x0 + 0.01 and l[0] < x1 - 0.01]
 
 
 def gap_around(ls, y, x0=0.0, x1=1.0):
@@ -819,6 +1005,14 @@ def two_texts(ls):
     return None
 
 
+def formula(ls):
+    """Упражнение из одной формулы (алгебра 10: «10. 2·3ˣ⁺¹ − 4·3ˣ⁻² = 150» — слов нет, текстовый слой даёт
+    «10. 2 3 x 1 4 3 x 2 150»): номер упражнения и заметный кусок цифр/знаков рядом. Подпись рисунка «1» — нет."""
+    text = " ".join(l[4] for l in ls)
+    return any(re.match(r"^\s*\d{1,3}(?:\.\d{1,3})?[.)]", l[4]) for l in ls) and \
+        len(re.sub(r"\s", "", text)) >= 5 and len(re.findall(r"[\dA-Za-z=<>≤≥+−\-∙·√()]", text)) >= 4
+
+
 def crop_flag(im, box, ls, cut=(), kind="t"):
     """→ (пометка, выбросить?). ls — строки в вырезке, cut — строки, разрезанные краем."""
     short = (box[3] - box[1]) < 0.06 * im.size[1]
@@ -826,7 +1020,7 @@ def crop_flag(im, box, ls, cut=(), kind="t"):
         if len(ls) < 2 and short:
             return "только заголовок блока", True
         return (f"край режет строку «{cut[0][4][:30]}»", False) if cut else (None, False)
-    if not any(BODY.search(l[4]) for l in ls):
+    if not any(BODY.search(l[4]) for l in ls) and not (kind == "t" and formula(ls)):
         return "нет ни одной строки текста (обрывок заголовка или рисунка)", True
     if kind == "q" and len(ls) < 2:
         return "только заголовок блока, без вопросов", True
@@ -1064,40 +1258,51 @@ def toc_paras(lines, n, offset):
             pages.append(j)
             j += 1
     entries, pending, pending_t, chapter = [], None, "", 0  # (номер или None, страница, название, глава, это глава)
+    def toc_cols(ls):
+        """Оглавление в две колонки (узбекский 10: темы 5–90 слева, 94–194 справа) → [(строки, правый край колонки)]:
+        сначала левая, потом правая — иначе строки двух колонок склеивались в одну, а левые номера страниц не видны."""
+        endnum = lambda l: re.search(r"[\s.…]\d{1,3}\s*$", l[4].strip())  # noqa: E731
+        left = [l for l in ls if endnum(l) and l[0] < 0.3 and 0.35 < l[2] < 0.56]
+        right = [l for l in ls if endnum(l) and l[0] > 0.44 and l[2] > 0.6]
+        if len(left) >= 5 and len(right) >= 5:
+            mid = (max(l[2] for l in left) + min(l[0] for l in right)) / 2
+            return [([l for l in ls if l[2] <= mid + 0.01], 0.3), ([l for l in ls if l[2] > mid + 0.01], 0.6)]
+        return [(ls, 0.6)]
     for i in sorted(set(pages)):
-        # номер страницы часто отдельный кусок справа — склеиваем всё, что на одной высоте
-        rows = []
-        for l in sorted(lines[i], key=lambda l: (l[1], l[0])):
-            if l[1] < 0.05 or l[1] > 0.93:
-                continue  # колонтитулы и номер самой страницы
-            cy = (l[1] + l[3]) / 2
-            row = next((r for r in rows if abs(r["cy"] - cy) < 0.008), None)
-            if row:
-                row["parts"].append(l)
-            else:
-                rows.append({"cy": cy, "parts": [l]})
-        merged = []
-        for r in rows:
-            ps = sorted(r["parts"], key=lambda l: l[0])
-            merged.append((ps[0][0], min(p[1] for p in ps), max(p[2] for p in ps), max(p[3] for p in ps), " ".join(p[4] for p in ps)))
-        for x0, y0, x1, y1, t in merged:
-            t = t.strip()
-            c = chapter_num(t)
-            if c:
-                chapter = c
-            key = re.match(r"(?i)^(?:(?:тема|урок|параграф|§|mavzu|dars)\s*)?(\d{1,2}(?:\.\d{1,2})?)\.?\s+\S", t)
-            pg = re.search(r"(?:^|[\s.…])(\d{1,3})\s*$", t)
-            if key and re.fullmatch(r"\d{1,3}", t):
-                key = None
-            if c:
-                key = None  # «Глава 2. …» — граница, а не тема
-            if pg and x1 > 0.6:
-                k = key.group(1) if key else pending
-                title = t if key or not pending else pending_t
-                entries.append((k, int(pg.group(1)) + offset, title, chapter, bool(c)))
-                pending = None
-            elif key:
-                pending, pending_t = key.group(1), t  # название перенеслось, страница будет строкой ниже
+        for col_ls, pg_x in toc_cols(lines[i]):
+            # номер страницы часто отдельный кусок справа — склеиваем всё, что на одной высоте
+            rows = []
+            for l in sorted(col_ls, key=lambda l: (l[1], l[0])):
+                if l[1] < 0.05 or l[1] > 0.93:
+                    continue  # колонтитулы и номер самой страницы
+                cy = (l[1] + l[3]) / 2
+                row = next((r for r in rows if abs(r["cy"] - cy) < 0.008), None)
+                if row:
+                    row["parts"].append(l)
+                else:
+                    rows.append({"cy": cy, "parts": [l]})
+            merged = []
+            for r in rows:
+                ps = sorted(r["parts"], key=lambda l: l[0])
+                merged.append((ps[0][0], min(p[1] for p in ps), max(p[2] for p in ps), max(p[3] for p in ps), " ".join(p[4] for p in ps)))
+            for x0, y0, x1, y1, t in merged:
+                t = t.strip()
+                c = chapter_num(t)
+                if c:
+                    chapter = c
+                key = re.match(r"(?i)^(?:(?:тема|урок|параграф|§|mavzu|dars)\s*)?(\d{1,2}(?:\.\d{1,2})?)\.?\s+\S", t)
+                pg = re.search(r"(?:^|[\s.…])(\d{1,3})\s*$", t)
+                if key and re.fullmatch(r"\d{1,3}", t):
+                    key = None
+                if c:
+                    key = None  # «Глава 2. …» — граница, а не тема
+                if pg and x1 > pg_x:
+                    k = key.group(1) if key else pending
+                    title = t if key or not pending else pending_t
+                    entries.append((k, int(pg.group(1)) + offset, title, chapter, bool(c)))
+                    pending = None
+                elif key:
+                    pending, pending_t = key.group(1), t  # название перенеслось, страница будет строкой ниже
     # номера повторяются в разных главах — ключ «глава.номер»
     seen, reset = set(), False
     for k, pg, title, ch, is_ch in entries:
@@ -1222,6 +1427,17 @@ def toc_heads(paras, titles, lines):
         key = squash(re.split(r"\.{3,}|…|\s\d{1,3}\s*$", t)[0])[:16]
         if len(key) < 5:
             continue
+        # сначала крупные строки (заголовок темы набран крупно и бывает у самого верха — узбекский 10: «Renessans»
+        # на y 0,054, а ниже в тексте «Renessans g‘oyalarining…» совпадал раньше заголовка)
+        allp = lines.get(a, [])
+        med_h = sorted(l[3] - l[1] for l in allp)[len(allp) // 2] if allp else 0
+        big = sorted([l for l in allp if l[3] - l[1] >= 1.8 * med_h and 0.02 <= l[1] and l[3] <= 0.95 and len(squash(l[4])) >= 4],
+                     key=lambda l: l[1])
+        hit = next((l for l in big if squash(re.sub(r"^\W*(?:(?:тема|урок|§)\s*)?\d{1,2}(?:\.\d{1,2})?\.?\s*", "", cyr(l[4]), flags=re.I)).startswith(key)
+                    or (len(squash(l[4])) >= 5 and key.startswith(squash(l[4])))), None)
+        if hit:
+            heads[k] = (a, round(hit[1], 4))
+            continue
         for j, l in enumerate(ls):
             s = squash(re.sub(r"^\W*(?:(?:тема|урок|§)\s*)?\d{1,2}(?:\.\d{1,2})?\.?\s*", "", cyr(" ".join(x[4] for x in ls[j:j + 3])), flags=re.I))
             # начало названия; распознавание путает 1–2 буквы («БАНТРИИ»), а оглавление склеивает колонки — сравниваем начало нечётко
@@ -1252,7 +1468,7 @@ EXPLICIT = [
     re.compile(r"(?i)^" + NUM + r"\s*[-–]\s*(?:mashq|topshiriq|упражнение|задание)"),
     re.compile(r"^№\s*" + NUM + r"(?![\d.]\d)"),
 ]
-BARE = re.compile(r"^(\d{1,3}\.\d{1,3}|\d{1,3})(?:\s*[.)]\s*|\s+)(?=\S)")
+BARE = re.compile(r"^(\d{1,3}\.\d{1,3}|\d{1,3})(?:\s*[.)](?!\d)\s*|\s+)(?=\S)")  # «2.2» в таблице — не «2.»
 
 
 def next_num(a, b):
@@ -1273,10 +1489,19 @@ def answers_start(lines):
 
 def find_tasks(lines):
     """Начала заданий на страницах: {страница: [(номер, x0, y0)]}."""
-    explicit, bare = {}, {}
+    explicit, bare, boxed = {}, {}, {}
     for i, ls in lines.items():
         for x0, y0, x1, y1, t in ls:
             t = t.strip()
+            # номер в цветном квадрате отдельным куском, правее — короткое указание (узбекский 10: «1  O‘qing.»,
+            # «3  O‘ylang va toping. Yozing.»); строка таблицы «1  Alloma  Fikr yurituvchi…» не такая — нет точки в конце
+            if re.fullmatch(r"\d{1,2}", t) and x1 - x0 < 0.03:
+                cy = (y0 + y1) / 2
+                right = [m for m in ls if abs((m[1] + m[3]) / 2 - cy) < 0.008 and 0.005 < m[0] - x1 < 0.08]
+                if len(right) == 1 and re.match(r"^[A-ZА-ЯЁ]", right[0][4].strip()) and re.search(r"[.!?:]$", right[0][4].strip()) \
+                        and len(right[0][4]) <= 80 and not any(abs((m[1] + m[3]) / 2 - cy) < 0.008 and m[0] > right[0][2] + 0.01 for m in ls):
+                    boxed.setdefault(i, []).append((t, x0, y0))
+                    continue
             # «…the words in / Exercise 1 or its opposite.» — ссылка, перенесённая на новую строку, а не заголовок упражнения
             above = [m for m in ls if m[1] < y0 - 0.006 and -0.006 < y0 - m[3] < 0.012 and abs(m[0] - x0) < 0.06 and m[2] - m[0] > 0.25]  # строка того же абзаца
             ref = bool(above) and bool(re.search(r"(?i)(?:^|\s)(?:in|to|from|at|of|the|for|with|и|в|из|к|на|по|упр\.?)\s*$", above[-1][4].strip()))
@@ -1289,10 +1514,19 @@ def find_tasks(lines):
                     break
             else:
                 m = BARE.match(t)
+                if not m and re.fullmatch(r"\d{1,3}\.", t):
+                    # «5.» отдельным куском, правее — формула (текстовый слой алгебры); в таблице правее — текст строки
+                    cy = (y0 + y1) / 2
+                    row = [l for l in ls if abs((l[1] + l[3]) / 2 - cy) < 0.008 and l[0] > x1]
+                    if row and not any(BODY.search(l[4]) for l in row):
+                        m = re.fullmatch(r"(\d{1,3})\.", t)
+                if m and re.fullmatch(r"0+(?:\.\d+)?", m.group(1)):
+                    m = None  # «0 решим…» — кусок формулы, а не номер
                 # «5 класс», «12 лет» без точки — не задание; без точки берём только номера вида 4.17
                 # «4 Read the descriptions…» (английский: номер упражнения без точки, дальше слово с большой буквы)
                 if m and ("." in m.group(1) or re.match(r"^\d{1,3}\s*[.)]", t) or re.match(r"^\d{1,2}\s+[A-Z][a-z]{2,}", t)):
-                    bare.setdefault(i, []).append((m.group(1), x0, y0, bool(re.match(r"^\d{1,3}\s*\)", t))))
+                    bare.setdefault(i, []).append((m.group(1), x0, y0, bool(re.match(r"^\d{1,3}\s*\)", t)),
+                                                   bool(re.match(r"^\d{1,2}\s+[A-Z][a-z]{2,}", t))))
     # оглавление и указатели («16. Архаизмы ..... 187») — не задания
     def listing_page(ls):  # строк «название … номер страницы» много и это большая часть страницы (не таблица с цифрами)
         k = sum(1 for l in ls if re.search(r"[A-Za-zА-Яа-яЁё]{3}.*[\s.…]\d{1,3}\s*$", l[4].strip()) and l[2] > 0.6)
@@ -1304,6 +1538,13 @@ def find_tasks(lines):
         listing |= {i for i in lines if i >= ans}
     explicit = {i: v for i, v in explicit.items() if i not in listing}
     bare = {i: v for i, v in bare.items() if i not in listing}
+    # номера в квадратах идут по порядку внутри темы (1, 2 | 3, 4, 5 на следующей странице); одиночный — если рядом есть соседний номер
+    nums = {(i, int(n)) for i, v in boxed.items() for n, *_ in v}
+    boxed = {i: [b for b in v if any((j, int(b[0]) + d) in nums for j in (i - 1, i, i + 1) for d in (-1, 1))]
+             for i, v in boxed.items() if i not in listing}
+    boxed = {i: sorted(v, key=lambda b: b[2]) for i, v in boxed.items() if v}
+    if sum(len(v) for v in boxed.values()) >= 10:
+        bare = {i: v for i, v in bare.items() if i not in boxed}  # «1. Daho deganda…» под заданием 2 — пункты, а не задания
     total = sum(len(v) for v in explicit.values())
     # настоящие «Задача 1, 2, 3…» идут по порядку; ссылки «Exercise 3 …» в тексте — вразнобой
     flat = [n for i in sorted(explicit) for n, *_ in explicit[i]]
@@ -1318,9 +1559,15 @@ def find_tasks(lines):
         # «3. Укажите строку…» и под ним «1) хорошо, плохо; 2) …» — «1)» это варианты ответа, а не задания
         if any(not it[3] for it in items):
             items = [it for it in items if not it[3]]
+        nodot = {(it[1], it[2]) for it in items if len(it) > 4 and it[4]}  # «4 Read» — номер без точки
         items = [it[:3] for it in items]
         lefts = [l[0] for l in lines[i]]
         col_lefts = [min([x for x in lefts if x < 0.45] or [1]), min([x for x in lefts if x >= 0.45] or [1])]
+        # правая колонка начинается чуть левее середины (алгебра 10: упражнения на x 0,438) — край колонки там,
+        # где с одной x начинаются хотя бы 3 строки
+        edge = [x for x in lefts if 0.38 <= x < 0.45 and sum(1 for y in lefts if abs(y - x) < 0.006) >= 3]
+        if edge:
+            col_lefts.append(min(edge))
         # или номер крупнее обычной строки (английский 10: «1 Look», «4 Read» — номер упражнения жирный и высокий)
         import statistics
         med_h = statistics.median([l[3] - l[1] for l in lines[i]] or [0.02])
@@ -1330,12 +1577,22 @@ def find_tasks(lines):
             nxt = [l for l in lines[i] if 0.005 < l[1] - it[2] < 0.03 and abs(l[0] - it[1]) < 0.2]
             return any(0.02 < it[1] - c < 0.05 for c in col_lefts) and any(abs(l[0] - c) < 0.01 for l in nxt for c in col_lefts)
         good = [it for it in items if any(abs(it[1] - c) < 0.03 for c in col_lefts) or (round(it[1], 4), round(it[2], 4)) in tall or red_line(it)]
-        seq = [it for j, it in enumerate(good)
-               if (j > 0 and next_num(good[j - 1][0], it[0])) or (j + 1 < len(good) and next_num(it[0], good[j + 1][0]))]
+        # английский 10: упражнения «1 Read» — крупным номером, а пункты внутри «1 Have you got…» — обычным;
+        # если на странице есть крупные номера без точки, обычные номера без точки — пункты, а не упражнения
+        if any((it[1], it[2]) in nodot and (round(it[1], 4), round(it[2], 4)) in tall for it in good):
+            good = [it for it in good if (it[1], it[2]) not in nodot or (round(it[1], 4), round(it[2], 4)) in tall]
+        # соседний номер (n−1 или n+1) на этой же странице — строки идут не по порядку (две колонки упражнений алгебры:
+        # 9 слева, 10 справа, 11 слева…), поэтому сравниваем с любым номером страницы, а не с соседом в списке
+        nums_here = [it[0] for it in good]
+        seq = [it for it in good if any(next_num(o, it[0]) or next_num(it[0], o) for o in nums_here if o != it[0])]
+        seq.sort(key=lambda it: (it[1] >= 0.45, it[2]))  # порядок чтения: левая колонка, потом правая
         if len(seq) >= 2 or (len(seq) == 1 and explicit.get(i)):
             out[i] = seq
     for i, v in explicit.items():
         out.setdefault(i, []).extend(v)
+    if sum(len(v) for v in boxed.values()) >= 10:
+        for i, v in boxed.items():
+            out[i] = v + [e for e in explicit.get(i, [])]
     return out
 
 
@@ -1524,17 +1781,36 @@ def crop_tasks(pages, lines, tasks):
         ls = lines[i]
         cols = two_columns(ls)
         split = min([l[0] for l in ls if l[0] > 0.45] or [0.5]) - 0.008
+        # правая колонка упражнений чуть левее середины (алгебра 10: x 0,438) — граница по её краю
+        lefts = [l[0] for l in ls]
+        edge = [x for x in lefts if 0.38 <= x < 0.45 and sum(1 for y in lefts if abs(y - x) < 0.006) >= 3]
+        if edge and cols:
+            split = min(split, min(edge) - 0.008)
         heads = block_heads(ls)  # «Обсудите и сделайте выводы», «Вопросы…» — задача на них заканчивается
         for it in items:
             n, x0, y0 = it[0], it[1], it[2]
             typ = it[3] if len(it) > 3 else None
             # колонка — только если строка самой задачи не пересекает середину (рядом может быть просто рисунок с подписями)
-            own = [l for l in ls if abs(l[1] - y0) < 0.01 and abs(l[0] - x0) < 0.03]
-            in_col = cols and not any(l[0] < split - 0.03 and l[2] > split + 0.03 for l in own)
-            col = ((0.0, split) if x0 < 0.45 else (split, 1.0)) if in_col else (0.0, 1.0)
-            side = lambda x: (not in_col) or ((x < 0.45) == (x0 < 0.45))  # noqa: E731
+            # строка самой задачи — и номер, и текст правее на той же строке (узбекский 10: номер в квадрате отдельно,
+            # «Savollarga javob bering…» правее — иначе задание резалось по левой колонке посреди строки)
+            own = [l for l in ls if abs(l[1] - y0) < 0.01 and x0 - 0.03 < l[0] < x0 + 0.1]
+            # и строки самого задания до следующего (любой колонки): строка через середину («Kalla – ________» в
+            # узбекском 10) — страница не в две колонки, просто таблица ниже дала «вторую колонку»
+            nxt_any = min([t[2] for t in items if t[2] > y0 + 0.005] + [0.93])
+            span = [l for l in ls if y0 - 0.002 <= l[1] < nxt_any and (l[0] < split) == (x0 < split)]
+            in_col = cols and not any(l[0] < split - 0.03 and l[2] > split + 0.03 for l in own + span)
+            # номер чуть левее середины, а сама строка — в правой колонке (геометрия 10, стр. 100: «13.3.» на x 0,425,
+            # слева — рисунок с подписями): колонка правая, иначе вырезался рисунок слева
+            right_side = x0 >= 0.45 or x0 >= split - 0.01 or (x0 > split - 0.05 and max([l[2] for l in own] or [0]) > split + 0.15)
+            thr = min(0.45, split - 0.05)
+            col = ((min(split, x0 - 0.01), 1.0) if right_side else (0.0, split)) if in_col else (0.0, 1.0)
+            side = lambda x: (not in_col) or ((x >= thr) == right_side)  # noqa: E731
             col_ls = [l for l in ls if side(l[0])]
-            same = [t for t in items if side(t[1]) and t[2] > y0 + 0.005]
+            # задание другой колонки, строка которого идёт через всю ширину (алгебра 10, стр. 103: «30. Найдите сумму…»
+            # под колонками) — тоже конец этого задания
+            wide = [t for t in items if not side(t[1]) and t[2] > y0 + 0.005 and any(
+                abs(l[1] - t[2]) < 0.01 and abs(l[0] - t[1]) < 0.03 and l[0] < split - 0.03 and l[2] > split + 0.03 for l in ls)]
+            same = [t for t in items if side(t[1]) and t[2] > y0 + 0.005] + wide
             stops = [t[2] for t in same] + [h[0] for h in heads if h[0] > y0 + 0.01 and side(h[3])] \
                 + [l[1] for l in col_ls if l[1] > y0 + 0.01 and SECTION.match(l[4].strip())] \
                 + [l[1] for l in col_ls if l[1] > y0 + 0.01 and re.match(r"[^.:]{4,50}[.:]", l[4].strip())  # «Обсудите и сделайте выводы. Обмен…» в одной строке
@@ -1554,9 +1830,27 @@ def crop_tasks(pages, lines, tasks):
             nxt = min([l[1] for l in col_ls if l[1] > last - 0.002 and l[1] >= y0 + 0.004] + [stop, 0.95])
             y_end = min(snap_row(im, min((last + nxt) / 2, last + 0.006), *col, lo=last, hi=min(nxt, last + 0.012)),
                         stop if stops else 1.0)  # начало следующей задачи / раздела — жёсткий предел
+            if stops and y_end >= stop - 0.001 and last > stop:
+                # рамки строк с индексами налезают друг на друга (геометрия 10: последняя строка «14.23» кончается
+                # на 0,660, а «14.24» начинается с 0,651) — режем по настоящему промежутку около начала следующей
+                y_end = snap_row(im, stop, *col, lo=stop - 0.006, hi=stop + 0.008)
+            # пункты a) b) | c) d) идут через обе колонки (алгебра 10: «2. Решите уравнения.» и под ним a)…l) сеткой),
+            # а в другой колонке рядом нет своих заданий — задание на всю ширину
+            if in_col and any(not side(l[0]) and y0 - 0.005 < l[1] < y_end and re.match(r"^[a-zа-яё]\s*\)", l[4].strip()) for l in ls) \
+                    and not any(not side(t[1]) and y0 - 0.01 < t[2] < y_end for t in items):
+                col, grid = (0.0, 1.0), True
+            else:
+                grid = False
             lo, hi = gap_span(col_ls, y0)
+            lo = max(lo, y0 - 0.025)  # над заданием картинка без строк — верх не уходит в неё (узбекский 10, стр. 131)
+            # строки другой колонки, которые заходят в эту (таблица задания 13.5 на всю ширину над «13.6» справа) —
+            # верх не выше их низа
+            over = [l[3] for l in ls if not side(l[0]) and l[2] > col[0] + 0.02 and l[3] <= y0 + 0.002 and l[1] < y0 - 0.006]
+            if over and max(over) > lo:
+                lo = min(max(over), hi)
             top = snap_row(im, (lo + hi) / 2, *col, lo=lo, hi=hi)
-            col = side_bounds(ls, col, x0, top, y_end, y0)
+            if not grid:
+                col = side_bounds(ls, col, x0, top, y_end, y0)
             if i in OCR_PAGES:  # у текстового слоя строки точные — там хватает side_bounds (а таблицы с пустыми клетками давали ложный «промежуток»)
                 col = pixel_side(im, col, x0, top, y_end)
             box = (int(col[0] * W), max(0, int(top * H)), int(col[1] * W), min(H, int(y_end * H)))
@@ -1571,7 +1865,7 @@ def crop_tasks(pages, lines, tasks):
 
 
 # ---------- 4. в Telegram ----------
-# каналы для картинок (основной + до 4 дополнительных через запятую); без канала — чат с владельцем.
+# каналы для картинок (основной + до 9 дополнительных через запятую); без канала — чат с владельцем.
 # Telegram ограничивает скорость в каждом канале отдельно, поэтому несколько каналов грузят быстрее.
 CHATS = [c for c in (os.environ.get("BOOK_CHAT") or OWNER).split(",") if c.strip()] or [OWNER]
 CHAT = CHATS[0]
@@ -1928,9 +2222,17 @@ def main():
         sha = file_sha(path)
         if not again:
             other = same_book(sha)
-            if other and ask({"id": BOOK_ID, "kind": "dup", "of": other, "sha": sha}).get("dup"):
-                log("эта книга уже есть:", other)
+            # спрашиваем всегда: бот помнит отпечатки книг, которые сейчас обрабатываются (одну книгу прислали дважды подряд)
+            if ask({"id": BOOK_ID, "kind": "dup", "of": other, "sha": sha}).get("dup"):
+                log("эта книга уже есть или уже обрабатывается:", other or "(та же сейчас в обработке)")
                 return
+    # знаки сайтов («скачано с сайта www.idum.uz») — из самого PDF, до сжатия и рисования страниц (отпечаток выше — от оригинала)
+    progress(6, "убираю водяные знаки")
+    try:
+        unmark(path)
+    except Exception as e:  # noqa: BLE001  не вышло — книга важнее знака
+        log("водяные знаки не убрал:", e)
+    if sha is not None:
         import compress
         progress(7, "проверяю, можно ли сжать")
         squeeze = compress.run(path, WORK, {"id": BOOK_ID, "name": name})

@@ -15,7 +15,9 @@ const CHANNEL_HELP = 'Как подключить канал:\n1. Создай �
 export const BOOKS_LIMIT = 2 * 1024 ** 3; // 2 ГБ на все книги
 // Версия обработки книг (book.py, rules.py, library.py). Поменял обработку — подними: после выкладки бот САМ
 // перечитает все книги (тихо, одно сообщение в конце), владельцу не нужно жать «🔄 Обновить все книги».
-export const BOOK_V = '29.11-p';
+export const BOOK_V = '29.11-q';
+// каналов для картинок (основной + дополнительные): Telegram ограничивает скорость в каждом канале отдельно
+export const MAX_CHANNELS = 10;
 const TG_LIMIT = 20 * 1024 * 1024;        // столько бот может скачать из Telegram
 const MAX_PAGES = 40;                     // больше за раз не присылаем
 
@@ -223,6 +225,7 @@ export function squeezeLine(q) {
   if (q.st === 'kept') return `<i>оставил как было: ${esc(q.note || '')}</i>`;
   return `<i>не вышло: ${esc(String(q.note || '').slice(0, 80))}</i>`;
 }
+const bookTwinHtml = (name, twin) => `<p><b>📚 Эта книга уже обрабатывается</b></p><p>${esc(prettyName(name))} — та же, что ${esc(prettyName(twin || ''))}, её я уже обрабатываю. Второй раз не загружаю.</p>`;
 const bookDupHtml = (name, other) => `<p><b>📚 Эта книга уже есть</b></p><p>${esc(prettyName(name))} — та же, что ${bookIc(other)} <b>${bookTitle(other)}</b>. Второй раз не загружаю.</p>`;
 const bookIc = (b) => (b.kind === 'collection' ? '📸' : (b.target?.type === 's' && subjIc(b.target.name)) || '📚');
 const bookTitle = (b) => esc(b.target?.name || prettyName(b.name));
@@ -280,10 +283,10 @@ export const bookMethods = {
       }
       if (cur && String(cur.id) !== String(ch.id)) { // уже есть основной — это дополнительный: картинки грузятся во все каналы разом, быстрее
         const extra = ((await this.s.get('bookExtra')) || []).filter((x) => String(x.id) !== String(ch.id));
-        if (extra.length >= 4) return void await this.reply('📦 Каналов уже 5 — больше не нужно. Этот не подключил.');
+        if (extra.length >= MAX_CHANNELS - 1) return void await this.reply(`📦 Каналов уже ${MAX_CHANNELS} — больше не нужно. Этот не подключил.`);
         extra.push({ id: ch.id, title: ch.title || 'канал' });
         await this.s.put('bookExtra', extra);
-        return void await this.reply(`✅ Ещё один канал для картинок: «${esc(ch.title)}» (всего ${extra.length + 1} из 5). Новые книги будут загружаться быстрее — Telegram ограничивает скорость в каждом канале отдельно.`);
+        return void await this.reply(`✅ Ещё один канал для картинок: «${esc(ch.title)}» (всего ${extra.length + 1} из ${MAX_CHANNELS}). Новые книги будут загружаться быстрее — Telegram ограничивает скорость в каждом канале отдельно.`);
       }
       await this.s.put('bookChannel', { id: ch.id, title: ch.title || 'канал' });
       await this.reply(`✅ Канал «${esc(ch.title)}» подключён — страницы книг будут складываться туда, в этот чат ничего не придёт.`);
@@ -391,7 +394,7 @@ export const bookMethods = {
     return this.ghDispatch('books.yml', {
       id: job.id, file_id: job.fileId || '', url: job.url || '', name: job.name || '',
       callback: (await this.s.get('origin')) || '', release: job.src === 'release' ? '1' : '',
-      // основной канал и дополнительные (до 4): картинки грузятся во все разом
+      // основной канал и дополнительные (до 9): картинки грузятся во все разом
       chat: [channel.id, ...(channel.id ? ((await this.s.get('bookExtra')) || []).map((x) => x.id) : [])].map(String).join(','),
       ...(job.textOnly ? { text_only: '1' } : {}),
       ...(job.squeeze ? { squeeze: '1' } : {}), // повторная обработка: сжатие ещё ни разу не проверялось
@@ -565,7 +568,17 @@ export const bookMethods = {
       return { ok: true };
     }
     if (data.kind === 'dup') { // GitHub нашёл ту же книгу (отпечаток совпал): есть ли она в боте?
-      const other = await this.s.get(`book:${data.of}`);
+      // одну и ту же книгу прислали дважды подряд (29.11: две «Алгебры» за секунду) — в релизе её ещё нет,
+      // но первая уже обрабатывается с тем же отпечатком: вторую не обрабатываем
+      const twin = data.sha && (await this.listPrefix('bookjob:')).find((j) => j.sha === data.sha && j.id !== data.id);
+      if (twin) {
+        await this.s.delete(`bookjob:${data.id}`);
+        await this.showBookRich(job.msgId, bookTwinHtml(job.name, twin.name), kb([[btn('📚 Все книги', 'bkm')]]));
+        await this.logEv(`книга уже обрабатывается: ${job.name || ''}`);
+        return { ok: true, dup: true };
+      }
+      if (data.sha) await this.s.put(`bookjob:${data.id}`, { ...((await this.s.get(`bookjob:${data.id}`)) || job), sha: data.sha });
+      const other = data.of ? await this.s.get(`book:${data.of}`) : null;
       if (!other?.pages?.length) return { ok: true, dup: false }; // файл остался без книги — обрабатываем как новую
       await this.s.delete(`bookjob:${data.id}`);
       await this.showBookRich(job.msgId, bookDupHtml(job.name, other), kb([[btn('📖 Открыть', `bo:${other.id}`), btn('📚 Все книги', 'bkm')]]));
