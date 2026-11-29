@@ -95,6 +95,44 @@ function kwOf(word, nextIsNum) {
   return null;
 }
 
+// Запросы со значками по порядку слов: страница («стр 57», «страница 57», «с 57»), за ней значки («перо», «дом»),
+// за значком — номера заданий с этим значком («дом 1-2, 5-7»). Значок до страницы — к следующей странице.
+// → [{ from, to, icon, task?, taskTo? }] (пусто — значков в тексте нет)
+export function iconQueries(text, isIcon) {
+  const toks = [...norm(text).matchAll(/(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?|([a-zа-яё]+)/g)];
+  const out = [];
+  let page = null, pageKw = false, icon = null, waiting = [], iconTasks = false;
+  const addIcon = (w) => {
+    if (!page) { waiting.push(w); return; }
+    icon = { from: page[0], to: page[1], icon: w };
+    out.push(icon);
+    iconTasks = false;
+  };
+  for (const m of toks) {
+    if (m[3]) {
+      const w = m[3];
+      if (/^(?:стр|страниц[аеуы]?|с|bet|page)$/.test(w)) { pageKw = true; icon = null; continue; }
+      if (isIcon(w)) { addIcon(w); continue; }
+      continue; // предмет, «и», «упр» — пропускаем
+    }
+    const a = Number(m[1]), b = m[2] ? Number(m[2]) : a;
+    if (pageKw || (!icon && !page)) { // номер страницы
+      page = [a, Math.max(a, Math.min(b, a + 10))];
+      pageKw = false;
+      icon = null;
+      for (const w of waiting.splice(0)) addIcon(w);
+      continue;
+    }
+    if (icon) { // номера заданий со значком: «дом 1-2, 5-7»
+      const q = { from: icon.from, to: icon.to, icon: icon.icon, task: String(a), ...(b !== a ? { taskTo: String(b) } : {}) };
+      if (!iconTasks) { Object.assign(icon, q); iconTasks = true; } else out.push(q);
+      continue;
+    }
+    page = [a, Math.max(a, Math.min(b, a + 10))]; // «стр 51, 53» — ещё страница
+  }
+  return out;
+}
+
 // → { words: [{ w, part }], qs: [запросы] } или null. loose — разбор текста домашки: вопросы и значки не ищем
 export function parseBookText(text, { loose = false } = {}) {
   const out = { words: [], qs: [] };
@@ -930,10 +968,10 @@ export const bookMethods = {
       return true;
     }
     let list = books, used = new Set();
+    const iconNames = new Set(books.flatMap((b) => (b.icons || []).flatMap((ic) => ic.names || [])));
+    const isIcon = (w) => [...iconNames].some((n) => n === w || (w.length >= 3 && (n.startsWith(w) || w.startsWith(n)))); // «до» — не «дом»
     if (words.length) {
       const m = this.matchTargets(await this.bookTargets(), words);
-      const iconNames = new Set(books.flatMap((b) => (b.icons || []).flatMap((ic) => ic.names || [])));
-      const isIcon = (w) => [...iconNames].some((n) => n === w || n.startsWith(w) || w.startsWith(n));
       const rest = words.filter((w, i) => !m.used.has(i));
       if (!m.hits.length && !rest.every(isIcon)) return false; // это не про книги
       if (m.hits.length) {
@@ -945,8 +983,10 @@ export const bookMethods = {
         }
       }
     }
-    // оставшиеся слова части — название значка
-    const qs = P.qs.map(({ iw, ...q }) => {
+    // оставшиеся слова части — название значка. Значки разбираем отдельно, по порядку слов (русский 10, 30.11:
+    // «страница 56, перо, страница 57, перо, страница 57, дом» и «стр 57 перо и дом» — каждый значок своим запросом)
+    const iq = iconNames.size ? iconQueries(text, isIcon) : [];
+    const qs = iq.length ? iq : P.qs.map(({ iw, ...q }) => {
       const ic = (iw || []).filter((i) => !used.has(i)).map((i) => words[i]).join(' ');
       return ic ? { ...q, icon: ic } : q;
     });
