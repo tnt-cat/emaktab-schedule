@@ -808,6 +808,11 @@ check('…«Обработал заново» — в том же сообщен�
     const ids = server.gh.filter((g) => g.body?.inputs).map((g) => g.body.inputs.id);
     check('Новая версия книг: перечитывает все сам, без сообщений', started && ids.includes('zz2') && ids.includes('zz4') && !c.some((x) => x.method === 'sendMessage'));
     check('…второй раз (та же версия) — не перечитывает', (await bot.bookAutoUpdate()) === false);
+    { // вышла ещё версия, пока перечитывает: дождётся и перечитает ещё раз, сообщение одно в конце
+      await storage.put('bookV', 'старая');
+      check('Новая версия во время перечитывания — запомнил «ещё раз»', (await bot.bookAutoUpdate()) === true && (await storage.get('bookBatch')).again === true);
+      const bb = await storage.get('bookBatch'); delete bb.again; await storage.put('bookBatch', bb); // дальше — как обычно
+    }
     await bot.bookDone({ id: 'zz2', ok: true, name: 'химия.pdf', size: 1, asset: 12, pages: ['A', 'B'], offset: 0, paras: { 1: [1, 2], 2: [2, 2] }, title: 'Химия - 10 класс (2022)' }); c = take();
     check('…готова одна — тишина', !c.some((x) => x.method === 'sendMessage' || x.method === 'editMessageText'));
     await bot.bookDone({ id: 'zz4', ok: true, name: 'kimyo.pdf', size: 1, asset: 45, pages: ['C', 'D'], offset: 0, paras: { 1: [1, 2] }, title: 'Химия - 10 класс (2022)' });

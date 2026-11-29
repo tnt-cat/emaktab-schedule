@@ -15,7 +15,7 @@ const CHANNEL_HELP = 'Как подключить канал:\n1. Создай �
 export const BOOKS_LIMIT = 2 * 1024 ** 3; // 2 ГБ на все книги
 // Версия обработки книг (book.py, rules.py, library.py). Поменял обработку — подними: после выкладки бот САМ
 // перечитает все книги (тихо, одно сообщение в конце), владельцу не нужно жать «🔄 Обновить все книги».
-export const BOOK_V = '29.11-g';
+export const BOOK_V = '29.11-h';
 const TG_LIMIT = 20 * 1024 * 1024;        // столько бот может скачать из Telegram
 const MAX_PAGES = 40;                     // больше за раз не присылаем
 
@@ -678,6 +678,12 @@ export const bookMethods = {
     const channel = await this.s.get('bookChannel');
     if (!channel) return false;
     await this.s.put('bookV', BOOK_V);
+    const cur = await this.s.get('bookBatch');
+    if (cur?.kind === 'auto' && Object.values(cur.items || {}).some((it) => it.s === 'wait')) {
+      // прошлое перечитывание ещё идёт (старой версией) — как закончится, сразу ещё раз новой; сообщение одно, в самом конце
+      await this.s.put('bookBatch', { ...cur, again: true });
+      return true;
+    }
     const ids = await this.reprocessAll(channel);
     if (!ids.length) return false;
     await this.s.put('bookBatch', { kind: 'auto', msgId: null, items: Object.fromEntries(ids.map((id) => [id, { s: 'wait' }])), at: Date.now() });
@@ -686,8 +692,17 @@ export const bookMethods = {
 
   // Все книги перечитались сами: убрать копии одной и той же книги, сказать итог, прислать «что проверить»
   async bookAutoDone() {
+    let b = await this.s.get('bookBatch');
+    if (b?.again) { // вышла новая версия, пока шло перечитывание — перечитать ещё раз, молча
+      const channel = await this.s.get('bookChannel');
+      const ids = channel ? await this.reprocessAll(channel) : [];
+      if (ids.length) {
+        await this.s.put('bookBatch', { kind: 'auto', msgId: null, items: Object.fromEntries(ids.map((id) => [id, { s: 'wait' }])), at: Date.now() });
+        return;
+      }
+      b = { ...b, again: false };
+    }
     const twins = await this.bookTwinScan();
-    const b = await this.s.get('bookBatch');
     if (b?.kind === 'auto') await this.s.put('bookBatch', { ...b, kind: 'autodone' });
     const { text, markup } = await this.batchHtml({ ...b, kind: 'auto' });
     await this.tg.send(this.owner, text + (twins.length ? `\n\n🗑 Убрал копии (такая же книга уже есть): ${twins.map((t) => `«${esc(t)}»`).join(', ')}` : ''), { reply_markup: markup });

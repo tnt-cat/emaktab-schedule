@@ -234,7 +234,7 @@ def ocr(img):
         if len(c) < 12 or not c[11].strip():
             continue
         words.append({"block": int(c[2]), "par": int(c[3]), "line": int(c[4]), "x": int(c[6]), "y": int(c[7]),
-                      "h": int(c[9]), "conf": float(c[10]), "t": c[11].strip()})
+                      "w": int(c[8]), "h": int(c[9]), "conf": float(c[10]), "t": c[11].strip()})
     return words
 
 
@@ -282,7 +282,8 @@ def ocr_lines(img):
         x0 = min(w["x"] for w in ws) / W
         y0 = min(w["y"] for w in ws) / H
         y1 = max(w["y"] + w["h"] for w in ws) / H
-        out.append((x0, y0, x0 + 0.01 * len(" ".join(w["t"] for w in ws)), y1, " ".join(w["t"] for w in ws)))
+        x1 = max(w["x"] + w.get("w", 0) for w in ws) / W  # настоящий правый край (раньше прикидка по числу букв — строки «залезали» в соседнюю колонку)
+        out.append((x0, y0, max(x1, x0 + 0.005), y1, " ".join(w["t"] for w in ws)))
     return sorted(out, key=lambda l: (l[1], l[0]))
 
 
@@ -790,7 +791,9 @@ def toc_paras(lines, n, offset):
     pages = [i for i in list(range(1, min(n, 12) + 1)) + list(range(max(1, n - 11), n + 1))
              if any(re.search(r"(?i)содержание|оглавление|mundarija", re.sub(r"\s", "", l[4])) for l in lines.get(i, []))]
     # продолжение оглавления на следующих страницах (уже без слова «Содержание»)
-    toc_like = lambda i: sum(1 for l in lines.get(i, []) if re.search(r"[\s.…]\d{1,3}\s*$", l[4]) and l[2] > 0.6) >= 5
+    # (у распознанных строк правый край прикидочный — номер страницы часто отдельной строкой справа)
+    toc_like = lambda i: sum(1 for l in lines.get(i, []) if re.search(r"(?:^|[\s.…])\d{1,3}\s*$", l[4].strip())
+                             and (l[2] > 0.6 or l[0] > 0.55)) >= 5
     for i in list(pages):
         j = i + 1
         while j <= n and j <= i + 4 and toc_like(j):
@@ -1124,6 +1127,41 @@ def two_columns(ls):
 SECTION = re.compile(r"(?i)^(?:работа|опыт|лабораторная\s+работа|практическая\s+работа|практическое\s+занятие)\s*№?\s*\d+\s*[.:]")
 
 
+def side_bounds(ls, col, x0, top, bottom, y0=None):
+    """Соседняя колонка рядом с заданием (3 колонки, или «две колонки» не распознались) — ширину режем по ней.
+    Колонка — это строки правее (или левее) задания, которые идут и выше или ниже него: варианты ответа
+    в две колонки внутри самого задания так не режутся."""
+    a, b = col
+    inside = lambda l: top + 0.003 < (l[1] + l[3]) / 2 < bottom - 0.003  # noqa: E731
+    outside = lambda l: (l[3] < top - 0.01 or l[1] > bottom + 0.01) and l[1] > 0.05 and l[3] < 0.95  # noqa: E731
+    def runs_on(x, right):  # строки этой колонки есть и вне задания, а внутри задания между колонками — пустой промежуток
+        if sum(1 for l in ls if outside(l) and abs((l[0] if right else l[2]) - x) < 0.02) < 2:
+            return False
+        if any(inside(l) and l[0] < x - 0.01 and l[2] > x + 0.01 for l in ls):
+            return False  # какая-то строка задания проходит через эту границу — это не промежуток между колонками
+        rows = [l for l in ls if inside(l) and abs((l[0] if right else l[2]) - x) < 0.01]
+        for r in rows:  # слово той же строки вплотную (текстовый слой режет строку на куски) — это не колонка
+            cy = (r[1] + r[3]) / 2
+            near = [l for l in ls if l is not r and abs((l[1] + l[3]) / 2 - cy) < 0.006
+                    and (0 <= x - l[2] < 0.025 if right else 0 <= l[0] - x < 0.025)]
+            if near:
+                return False
+        return len(rows) >= 2
+    own = [l for l in ls if abs(l[1] - (top if y0 is None else y0)) < 0.01 and abs(l[0] - x0) < 0.03]  # строка самого задания — граница не может её резать
+    rights = sorted({round(l[0], 3) for l in ls if inside(l) and l[0] > x0 + 0.15 and a < l[0] < b
+                     and not any(o[0] < l[0] - 0.01 < o[2] for o in own)})
+    for x in rights:
+        if runs_on(x, True):
+            b = min(b, x - 0.008)
+            break
+    lefts = sorted({round(l[2], 3) for l in ls if inside(l) and l[2] < x0 - 0.02 and l[2] > a}, reverse=True)
+    for x in lefts:
+        if runs_on(x, False):
+            a = max(a, x + 0.008)
+            break
+    return (a, b) if b - a > 0.15 else col
+
+
 def crop_tasks(pages, lines, tasks):
     """Вырезает каждое задание (от его начала до следующего в той же колонке). → [(страница, номер, файл)]"""
     from PIL import Image
@@ -1147,7 +1185,11 @@ def crop_tasks(pages, lines, tasks):
             col_ls = [l for l in ls if side(l[0])]
             same = [t for t in items if side(t[1]) and t[2] > y0 + 0.005]
             stops = [t[2] for t in same] + [h[0] for h in heads if h[0] > y0 + 0.01 and side(h[3])] \
-                + [l[1] for l in col_ls if l[1] > y0 + 0.01 and SECTION.match(l[4].strip())]  # «Работа 2: …» — новый раздел
+                + [l[1] for l in col_ls if l[1] > y0 + 0.01 and SECTION.match(l[4].strip())] \
+                + [l[1] for l in col_ls if l[1] > y0 + 0.01 and re.match(r"[^.:]{4,50}[.:]", l[4].strip())  # «Обсудите и сделайте выводы. Обмен…» в одной строке
+                   and block_kind(re.match(r"([^.:]{4,50})[.:]", l[4].strip()).group(1))[0]] \
+                + [l[1] for l in ls if l[1] > y0 + 0.02 and len(l[4]) <= 45 and min(l[2], col[1]) - max(l[0], col[0]) > 0.05  # заголовок ЗАГЛАВНЫМИ («СТОРОНЫ ОБЯЗАТЕЛЬСТВ») — новый раздел
+                   and len(re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4])) >= 6 and re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4]).isupper()]
             stop = min(stops) if stops else 0.93
             # конец задания — где кончается его сплошной текст (не тянуть до низа страницы с картинками)
             last = max([l[3] for l in col_ls if abs(l[1] - y0) < 0.006] or [y0 + 0.02])
@@ -1160,10 +1202,12 @@ def crop_tasks(pages, lines, tasks):
                         stop if stops else 1.0)  # начало следующей задачи / раздела — жёсткий предел
             lo, hi = gap_span(col_ls, y0)
             top = snap_row(im, (lo + hi) / 2, *col, lo=lo, hi=hi)
+            col = side_bounds(ls, col, x0, top, y_end, y0)
             box = (int(col[0] * W), max(0, int(top * H)), int(col[1] * W), min(H, int(y_end * H)))
             if box[3] - box[1] < 20:
                 continue
-            path = f"{WORK}/t/{i}-{str(n).replace('.', '_')}.jpg"
+            # номер в имени файла не уникален («1.» в двух упражнениях на странице) — иначе вторая вырезка затирала первую
+            path = f"{WORK}/t/{i}-{str(n).replace('.', '_')}-{len(out)}.jpg"
             if keep_crop("t", f"стр{i}-{n}", im, box, path, crop_lines(ls, top, y_end, *col), cut_lines(ls, top, y_end, *col), quality=88):
                 out.append((i, n, path, typ))
     log("заданий вырезано:", len(out))
