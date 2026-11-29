@@ -949,6 +949,7 @@ export class BotLogic {
       const cap = await this.s.get('captcha');
       if (cap && Date.now() - cap.at < 10 * 60 * 1000 && await this.solveCaptcha(text)) return;
     }
+    if (!isMenu && this.replyTo && (await this.bookWrongReply(text))) return; // «не то» свайпом на ответ по книге
     if (!isMenu && this.replyTo && (await this.aiFollowText(text))) return; // ответ на сообщение ИИ
     if (state?.step === 'ai_chat' && !isMenu && (await this.aiChatText(state, text))) return;
     if (state?.step === 'bk_icon' && !isMenu) return this.onIconName(state, text);

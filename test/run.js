@@ -746,6 +746,46 @@ check('Посторонний текст с «стр» — не книга', !c.
 }
 await bot.handleUpdate(msg('химия стр 4')); c = take();
 check('Нет книги по предмету — так и пишет', /книги нет/.test(text(c[0])));
+{ // тема по названию, части учебника, «❌ не то»
+  const T = await bot.bookTargets();
+  const lit = T.find((t) => /Литер/.test(t.name)), vos = T.find((t) => /Воспит/.test(t.name));
+  const tg = (t) => ({ type: t.type, id: t.id, name: t.name });
+  await storage.put('book:vos1', { id: 'vos1', name: 'v.pdf', pages: ['V1', 'V2', 'V3', 'V4', 'V5', 'V6'], offset: 0, target: tg(vos), paraKind: 'para',
+    paras: { 1: [1, 2], 2: [3, 4], 4: [5, 6] }, paraTitles: { 1: 'РОДИНА ЕДИНА', 2: 'СЕМЬЯ - ЭТО МАЛАЯ ЧАСТИЦА РОДИНЫ', 4: 'СЕМЬЯ - ОСНОВА СЧАСТЬЯ' }, tasks: {} });
+  await bot.handleUpdate(msg('воспит тема родина едина')); c = take();
+  check('Тема по названию: «воспит тема родина едина» — тема 1', c.some((x) => x.method === 'sendMediaGroup' && x.payload.media.map((m) => m.media).join() === 'V1,V2'));
+  await bot.handleUpdate(msg('воспит тема семья')); c = take();
+  check('…«воспит тема семья» — две темы со словом «семья»: кнопки на выбор', c.some((x) => /несколько тем/.test(text(x)) && kbOf(x).length === 2 && kbOf(x).every((b) => /^bq:vos1:/.test(b.callback_data))));
+  await bot.handleUpdate(msg('воспит тема космос')); c = take();
+  check('…нет такой темы — так и пишет', /не нашёл/.test(text(c[0])));
+  // две части литературы
+  await storage.put('book:lit1', { id: 'lit1', name: 'l1.pdf', part: 1, title: 'Литература - 10 класс, часть 1 (2024)', pages: ['A1', 'A2', 'A3'], offset: 0, target: tg(lit), paras: { 1: [1, 1], 2: [2, 3] }, tasks: {} });
+  await storage.put('book:lit2', { id: 'lit2', name: 'l2.pdf', part: 2, title: 'Литература - 10 класс, часть 2 (2024)', pages: ['B1', 'B2'], offset: 0, target: tg(lit), paras: { 30: [1, 2] }, tasks: { 2: [['4', 'T4']] } });
+  await bot.handleUpdate(msg('лит п30')); c = take();
+  check('Части учебника: «лит п30» — сам находит часть 2 (там есть тема 30)', c.some((x) => x.method === 'sendMediaGroup' && x.payload.media.map((m) => m.media).join() === 'B1,B2'));
+  await bot.handleUpdate(msg('лит ч1 стр 2')); c = take();
+  check('…«лит ч1 стр 2» — часть 1', c.some((x) => x.method === 'sendPhoto' && x.payload.photo === 'A2'));
+  await bot.handleUpdate(msg('лит стр 1')); c = take();
+  check('…страница есть в обеих частях — «в какой части?»', c.some((x) => /в какой части/.test(text(x)) && kbOf(x).length === 2));
+  // «❌ не то»: под одиночной картинкой кнопка; нажал — страница целиком + запись в журнал на GitHub
+  await bot.handleUpdate(msg('лит стр 2 №4')); c = take();
+  const ph = c.find((x) => x.method === 'sendPhoto' && x.payload.photo === 'T4');
+  const nb = ph && kbOf(ph).find((b) => /^bnt:/.test(b.callback_data));
+  check('«❌ не то»: кнопка под вырезкой задания', !!nb);
+  server.gh.length = 0;
+  await bot.handleUpdate(cb(nb.callback_data)); c = take();
+  check('…нажал — присылает страницу целиком и пишет в checks/books/wrong.md',
+    c.some((x) => x.method === 'sendPhoto' && x.payload.photo === 'B2' && /целиком/.test(x.payload.caption))
+    && server.gh.some((g) => g.method === 'PUT' && /checks\/books\/wrong\.md/.test(g.path) && /лит стр 2 №4/.test(Buffer.from(g.body.content, 'base64').toString('utf8')))
+    && (await storage.get('bntlog')).length === 1);
+  await bot.handleUpdate(msg('лит ч1 п2')); c = take();
+  const alb = c.find((x) => x.method === 'sendMediaGroup');
+  const albId = alb && Math.max(...Object.keys((await storage.get('bntmap')) || {}).map(Number)); // альбом — последний ответ
+  await bot.handleUpdate({ message: { message_id: 9001, chat: { id: 42 }, from: { id: 42 }, text: 'не то', reply_to_message: { message_id: albId } } }); c = take();
+  check('…на альбом — ответ свайпом «не то» делает то же', c.some((x) => x.method === 'sendMediaGroup' && /целиком/.test(x.payload.media[0].caption || '')) && (await storage.get('bntlog')).length === 2);
+  for (const k of ['vos1', 'lit1', 'lit2']) await storage.delete(`book:${k}`);
+  await storage.delete('bntlog');
+}
 // домашка: «Начать» присылает страницы из задания
 const rusId = (await bot.bookTargets()).find((t) => /Рус/.test(t.name)).id;
 await storage.put('myhw:bk1', { id: 'bk1', subj: 'Рус.яз', subjId: rusId, date: '2026-11-18', n: 1, text: 'упр на стр 3', diff: 2, imp: 1, done: false, photos: [] });

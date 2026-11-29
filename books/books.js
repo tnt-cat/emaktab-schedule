@@ -2,6 +2,7 @@
 // страницы к домашке/проекту по кнопке «▶️ Начать».
 import { esc, subjName, subjIc } from '../src/render.js';
 import { todayISO, addDays } from '../src/time.js';
+import { stem } from './stem.js';
 
 const kb = (rows) => ({ inline_keyboard: rows });
 const decorateFree = (m) => m;
@@ -15,7 +16,7 @@ const CHANNEL_HELP = 'Как подключить канал:\n1. Создай �
 export const BOOKS_LIMIT = 2 * 1024 ** 3; // 2 ГБ на все книги
 // Версия обработки книг (book.py, rules.py, library.py). Поменял обработку — подними: после выкладки бот САМ
 // перечитает все книги (тихо, одно сообщение в конце), владельцу не нужно жать «🔄 Обновить все книги».
-export const BOOK_V = '29.11-r';
+export const BOOK_V = '29.11-s';
 // каналов для картинок (основной + дополнительные): Telegram ограничивает скорость в каждом канале отдельно
 export const MAX_CHANNELS = 10;
 const TG_LIMIT = 20 * 1024 * 1024;        // столько бот может скачать из Telegram
@@ -615,7 +616,7 @@ export const bookMethods = {
         const upd = {
           ...old, pages: data.pages, offset: data.offset || 0, paras: data.paras || {}, tasks: data.tasks || {}, asset: data.asset || old.asset,
           taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons, failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0,
-          paraCrops: data.paraCrops || {}, paraAlias: data.paraAlias || {}, structNotes: data.structNotes || 0,
+          paraCrops: data.paraCrops || {}, paraAlias: data.paraAlias || {}, structNotes: data.structNotes || 0, paraTitles: data.paraTitles || {},
           ...(data.squeeze ? { squeeze: { ...data.squeeze, cv: SQUEEZE_CHECK_V } } : {}), ...(data.sha && !old.sha ? { sha: data.sha } : {}),
           ...(data.squeeze?.st === 'done' && data.size ? { size: data.size } : {}), ...(data.fids ? { fids: data.fids } : {}),
           ...(data.title ? { title: data.title } : {}), ...(data.library ? { library: data.library } : {}),
@@ -640,6 +641,7 @@ export const bookMethods = {
       offset: data.offset || 0, paras: data.paras || {}, tasks: data.tasks || {}, asset: data.asset || null, at: Date.now(), target: null,
       taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons: data.icons || [],
       failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0, paraCrops: data.paraCrops || {}, paraAlias: data.paraAlias || {}, structNotes: data.structNotes || 0,
+      paraTitles: data.paraTitles || {}, // названия тем — для «воспит тема семья»
       ...(data.sha ? { sha: data.sha } : {}), ...(data.squeeze ? { squeeze: { ...data.squeeze, cv: SQUEEZE_CHECK_V } } : {}), ...(data.library ? { library: data.library } : {}),
       ...(data.title ? { title: data.title } : {}), // «Русский язык - 10 класс (2022)» — по титулу, вместо имени файла
       ...(data.fids ? { fids: data.fids } : {}), // <id>.fids.json в релизе — какие картинки уже в Telegram (повторная обработка их не грузит)
@@ -909,10 +911,17 @@ export const bookMethods = {
 
   async bookQueryNow(text) {
     if (this.lite) return false;
+    if (await this.topicByTitle(text)) return true;
+    // «лит ч2 п30», «лит 2 часть стр 5» — учебник из нескольких частей (кнопка «📘 Часть книги»)
+    let wantPart = null;
+    const PART_RX = /(?:^|\s)(?:ч|часть|части|qism)\.?\s*([1-4])(?=\s|$)|(?:^|\s)([1-4])\s*-?\s*(?:я\s+)?(?:ч|часть|qism)\.?(?=\s|$)/;
+    const pm = norm(text).match(PART_RX);
+    if (pm && (await this.books()).some((b) => b.part)) { wantPart = Number(pm[1] || pm[2]); text = norm(text).replace(PART_RX, ' '); }
     const P = parseBookText(text);
     if (!P) return false;
     const busy = await this.bookBusy('query');
     if (busy) { await this.reply(busy); return true; }
+    this.bntText = text;
     const books = await this.books();
     const words = P.words.map((x) => x.w);
     if (!books.length) {
@@ -941,6 +950,21 @@ export const bookMethods = {
       const ic = (iw || []).filter((i) => !used.has(i)).map((i) => words[i]).join(' ');
       return ic ? { ...q, icon: ic } : q;
     });
+    // один учебник в нескольких частях (литература: часть 1 и часть 2) — ищем в нужной части
+    const sameSubj = list.length > 1 && new Set(list.map((b) => `${b.target?.type}:${b.target?.id}`)).size === 1 && list.some((b) => b.part);
+    if (wantPart && sameSubj) {
+      const one = list.filter((b) => b.part === wantPart);
+      if (!one.length) { await this.reply(`📚 Части ${wantPart} нет — есть: ${list.map((b) => b.part || '—').join(', ')}.`); return true; }
+      list = one;
+    } else if (sameSubj) {
+      for (const q of qs.slice(0, 8)) {
+        const has = list.filter((b) => this.bookHas(b, q));
+        if (has.length === 1) { await this.sendBookQuery(has[0], q); continue; }
+        const rows = (has.length ? has : list).slice(0, 4).map((b) => [btn(`📘 ${b.part ? `Часть ${b.part}` : (b.title || b.name)}`.slice(0, 40), `bq:${b.id}:${qCode(q)}`)]);
+        await this.reply(`📚 ${esc(list[0].target?.name || '')}: в какой части?`, kb(rows));
+      }
+      return true;
+    }
     if (list.length > 1) {
       if (qs.length === 1) {
         const rows = list.slice(0, 10).map((b) => [btn(`📚 ${b.target?.name || b.name}`.slice(0, 40), `bq:${b.id}:${qCode(qs[0])}`)]);
@@ -970,8 +994,149 @@ export const bookMethods = {
     return m.length ? { ask: m } : null;
   },
 
-  // Задание: ищем по номеру среди страниц запроса (или по всей книге)
+  // Есть ли в книге то, что спросили (для частей учебника): тема, страница, задание
+  bookHas(book, q) {
+    if (q.para) { const k = this.resolvePara(book, q.para); return typeof k === 'string' || !!k?.ask; }
+    const isT = ([n]) => String(n) === String(q.task);
+    if (q.task && q.from) return Array.from({ length: (q.to || q.from) - q.from + 1 }, (_, i) => book.tasks?.[q.from + i + (book.offset || 0)] || []).flat().some(isT);
+    if (q.task) return Object.values(book.tasks || {}).some((l) => l.some(isT));
+    if (q.from) return q.from + (book.offset || 0) <= (book.pages || []).length;
+    return true;
+  },
+
+  // «воспит тема семья» — тема по словам из её названия (названия тем присылает book.py)
+  async topicByTitle(text) {
+    const ws = norm(text).match(/[a-zа-яёўқғҳ0-9']+/g) || [];
+    const ti = ws.findIndex((w) => /^(?:тем[аеуы]|mavzu)$/.test(w));
+    if (ti < 0 || ws.length > 8 || ws.some((w) => /^\d/.test(w))) return false;
+    const rest = ws.filter((_, i) => i !== ti);
+    const books = (await this.books()).filter((b) => Object.keys(b.paraTitles || {}).length);
+    if (!books.length || !rest.length) return false;
+    const m = this.matchTargets(await this.bookTargets(), rest);
+    const list = m.hits.length ? m.hits.flatMap((t) => books.filter((b) => b.target?.type === t.type && String(b.target.id) === String(t.id))) : books;
+    const want = rest.filter((w, i) => !m.used.has(i) && !STOP.has(w) && w.length >= 3).map(stem);
+    if (!want.length || !list.length) return false;
+    const busy = await this.bookBusy('query');
+    if (busy) { await this.reply(busy); return true; }
+    const hits = [];
+    for (const b of list) {
+      for (const [k, title] of Object.entries(b.paraTitles || {})) {
+        const tw = (norm(title).match(/[a-zа-яёўқғҳ0-9']+/g) || []).map(stem);
+        if (want.every((w) => tw.some((t) => t === w || t.startsWith(w) || (t.length >= 4 && w.startsWith(t))))) hits.push({ b, k, title });
+      }
+    }
+    if (!hits.length) {
+      if (!m.hits.length) return false; // ни предмета, ни темы — это не про книги
+      await this.reply(`📚 Темы со словами «${esc(rest.filter((_, i) => !m.used.has(i)).join(' '))}» не нашёл${list.length === 1 ? ` в «${esc(list[0].title || list[0].target?.name || list[0].name)}»` : ''}.`);
+      return true;
+    }
+    this.bntText = text;
+    if (hits.length === 1) { await this.sendBookQuery(hits[0].b, { para: hits[0].k }); return true; }
+    const lab = (h) => `${h.b.part ? `ч${h.b.part} ` : ''}${h.b.paraKind === 'toc' ? '' : '§'}${h.k} ${h.title}`;
+    await this.reply('📚 Нашёл несколько тем:', kb(hits.slice(0, 10).map((h) => [btn(lab(h).slice(0, 40), `bq:${h.b.id}:${qCode({ para: h.k })}`)])));
+    return true;
+  },
+
+  // Ответ по книге. У одиночной картинки — кнопка «❌ не то» (у альбома кнопок не бывает — на него отвечают свайпом «не то»):
+  // бот присылает страницы целиком и записывает плохую вырезку в журнал для ИИ (ветка checks, checks/books/wrong.md)
   async sendBookQuery(book, q) {
+    if (this.bntCtx || book.kind === 'collection') return this.sendBookQueryNow(book, q);
+    const tok = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    this.bntCtx = { tok, msgs: [] };
+    try {
+      return await this.sendBookQueryNow(book, q);
+    } finally {
+      const ctx = this.bntCtx;
+      this.bntCtx = null;
+      if (ctx.msgs.length) {
+        await this.s.put(`bnt:${tok}`, { book: book.id, q, text: String(this.bntText || '').slice(0, 100), at: Date.now() });
+        const map = (await this.s.get('bntmap')) || {};
+        for (const id of ctx.msgs) map[id] = tok;
+        const ids = Object.keys(map);
+        const drop = ids.slice(0, Math.max(0, ids.length - 60));
+        const left = new Set(ids.slice(drop.length).map((id) => map[id]));
+        for (const id of drop) { if (!left.has(map[id])) await this.s.delete(`bnt:${map[id]}`); delete map[id]; }
+        await this.s.put('bntmap', map);
+      }
+    }
+  },
+
+  async bookCall(method, payload) {
+    const ctx = this.bntCtx;
+    if (ctx && method === 'sendPhoto' && !payload.reply_markup) payload = { ...payload, reply_markup: kb([[btn('❌ не то', `bnt:${ctx.tok}`)]]) };
+    const r = await this.tg.call(method, payload);
+    if (ctx && r?.ok) ctx.msgs.push(...(Array.isArray(r.result) ? r.result : [r.result]).map((m) => m?.message_id).filter(Boolean));
+    return r;
+  },
+
+  // Свайп-ответ «не то» на картинку/альбом из книги
+  async bookWrongReply(text) {
+    if (!/^\s*(?:❌\s*)?не\s*то(?![а-яё])/i.test(text) || !this.replyTo) return false;
+    const tok = ((await this.s.get('bntmap')) || {})[this.replyTo];
+    if (!tok) return false;
+    await this.bookWrong(tok, null);
+    return true;
+  },
+
+  async bookWrong(tok, msgId) {
+    const ctx = await this.s.get(`bnt:${tok}`);
+    if (msgId) await this.tg.call('editMessageReplyMarkup', { chat_id: this.owner, message_id: msgId, reply_markup: { inline_keyboard: [] } }).catch(() => {});
+    if (!ctx) { await this.reply('📚 Это старый ответ — пришли запрос ещё раз.'); return; }
+    const book = await this.s.get(`book:${ctx.book}`);
+    if (!book) { await this.reply('📚 Этой книги уже нет.'); return; }
+    if (ctx.done) return;
+    const off = book.offset || 0;
+    const pages = this.wrongPages(book, ctx.q);
+    const ids = pages.map((p) => book.pages?.[p - 1]).filter(Boolean);
+    const cap = `📄 ${book.title || book.target?.name || prettyName(book.name)} · целиком: стр. ${pages.map((p) => p - off).join(', ')} · записал, что вырезка не та`;
+    if (ids.length === 1) await this.tg.call('sendPhoto', { chat_id: this.owner, photo: ids[0], caption: cap });
+    else if (ids.length) await this.tg.call('sendMediaGroup', { chat_id: this.owner, media: ids.map((f, i) => ({ type: 'photo', media: f, ...(i ? {} : { caption: cap }) })) });
+    else await this.reply('📄 Записал, что вырезка не та. Целую страницу не определил — напиши её номер: <code>стр 51</code>.');
+    await this.s.put(`bnt:${tok}`, { ...ctx, done: true });
+    const log = (await this.s.get('bntlog')) || [];
+    log.push({ at: Date.now(), book: book.id, title: book.title || book.target?.name || book.name, text: ctx.text, q: ctx.q, pages: pages.map((p) => p - off) });
+    await this.s.put('bntlog', log.slice(-200));
+    const g = await this.syncWrong(log.slice(-200));
+    if (!g.ok) await this.logErr('«не то» → GitHub', new Error(g.error));
+    await this.logEv(`книги: «не то» — ${ctx.text || qCode(ctx.q)}`);
+  },
+
+  // Какие страницы прислать целиком вместо неудачной вырезки (номера PDF-страниц, до 10)
+  wrongPages(book, q) {
+    const off = book.offset || 0, n = (book.pages || []).length;
+    const rng = (a, b) => Array.from({ length: Math.max(0, Math.min(b, a + 9, n) - a + 1) }, (_, i) => a + i);
+    if (q.para) { const k = this.resolvePara(book, q.para); const r = typeof k === 'string' && book.paras?.[k]; if (r) return rng(r[0], r[1]); }
+    if (q.from) return rng(q.from + off, (q.to || q.from) + off);
+    if (q.task) return Object.entries(book.tasks || {}).filter(([, l]) => l.some(([x]) => String(x) === String(q.task))).map(([p]) => Number(p)).slice(0, 10);
+    return [];
+  },
+
+  async syncWrong(log) {
+    const api = this.env.GH_API || 'https://api.github.com', repo = this.env.GH_REPO, token = this.env.GH_TOKEN;
+    if (!token || !repo) return { ok: false, error: 'нет GH_TOKEN' };
+    const h = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'emaktab-bot', 'Content-Type': 'application/json' };
+    const when = (t) => new Date(t + 5 * 3600e3).toISOString().slice(0, 16).replace('T', ' ');
+    const cell = (x) => String(x || '').replace(/\|/g, '/').replace(/\n/g, ' ');
+    const md = '# Книги: «❌ не то»\n\nЧто бот прислал не то — владелец нажал «❌ не то» под ответом (или ответил «не то» на альбом).\n'
+      + 'ИИ (книжный чат): посмотри эти места в книге (`dev.py look <книга> <стр>`), почини обрезку, добавь учебный случай; '
+      + 'разобранные строки отсюда можно удалить.\n\n| Когда | Книга | Запрос | Страницы |\n|---|---|---|---|\n'
+      + log.map((e) => `| ${when(e.at)} | ${cell(e.title)} (\`${e.book}\`) | ${cell(e.text || JSON.stringify(e.q))} | ${e.pages.join(', ') || '—'} |`).join('\n') + '\n';
+    const b64 = (t) => { const u = new TextEncoder().encode(t); let s = ''; for (const c of u) s += String.fromCharCode(c); return btoa(s); };
+    try {
+      const path = 'checks/books/wrong.md';
+      const cur = await this.http(`${api}/repos/${repo}/contents/${path}?ref=checks`, { headers: h });
+      const sha = cur.ok ? (await cur.json()).sha : undefined;
+      const put = await this.http(`${api}/repos/${repo}/contents/${path}`, {
+        method: 'PUT', headers: h, body: JSON.stringify({ message: 'Книги: «не то»', content: b64(md), branch: 'checks', ...(sha ? { sha } : {}) }),
+      });
+      return put.ok ? { ok: true } : { ok: false, error: `GitHub ${put.status}` };
+    } catch (e) {
+      return { ok: false, error: String(e.message || e) };
+    }
+  },
+
+  // Задание: ищем по номеру среди страниц запроса (или по всей книге)
+  async sendBookQueryNow(book, q) {
     const name = book.target?.name || book.name;
     if (book.kind === 'collection') return this.sendCollectionQuery(book, q);
     q = { ...q };
@@ -1040,13 +1205,13 @@ export const bookMethods = {
     const list = found.slice(0, 30);
     const cap = (f) => `📚 ${name} · №${f.num}${f.label ? ` (${f.label})` : f.pg ? ` (стр. ${f.pg - offset})` : ''}`;
     if (list.length === 1) {
-      await this.tg.call('sendPhoto', { chat_id: this.owner, photo: list[0].fid, caption: cap(list[0]) });
+      await this.bookCall('sendPhoto', { chat_id: this.owner, photo: list[0].fid, caption: cap(list[0]) });
       return;
     }
     for (let i = 0; i < list.length; i += 10) {
       const part = list.slice(i, i + 10);
-      if (part.length === 1) { await this.tg.call('sendPhoto', { chat_id: this.owner, photo: part[0].fid, caption: cap(part[0]) }); continue; }
-      await this.tg.call('sendMediaGroup', {
+      if (part.length === 1) { await this.bookCall('sendPhoto', { chat_id: this.owner, photo: part[0].fid, caption: cap(part[0]) }); continue; }
+      await this.bookCall('sendMediaGroup', {
         chat_id: this.owner,
         media: part.map((f, k) => ({ type: 'photo', media: f.fid, ...(i === 0 && k === 0 ? { caption: `📚 ${name} · ${title || `№${part[0].num}…`}${found.length > 30 ? ' (первые 30)' : ''}` } : {}) })),
       });
@@ -1164,10 +1329,10 @@ export const bookMethods = {
       return false;
     }
     if (found.length === 1) {
-      await this.tg.call('sendPhoto', { chat_id: this.owner, photo: found[0].fid, caption: `📚 ${name} · ${q.icon} (стр. ${found[0].pg - (book.offset || 0)})` });
+      await this.bookCall('sendPhoto', { chat_id: this.owner, photo: found[0].fid, caption: `📚 ${name} · ${q.icon} (стр. ${found[0].pg - (book.offset || 0)})` });
       return true;
     }
-    await this.tg.call('sendMediaGroup', { chat_id: this.owner, media: found.slice(0, 10).map((f, k) => ({ type: 'photo', media: f.fid,
+    await this.bookCall('sendMediaGroup', { chat_id: this.owner, media: found.slice(0, 10).map((f, k) => ({ type: 'photo', media: f.fid,
       ...(k === 0 ? { caption: `📚 ${name} · ${q.icon}${q.task ? ` ${q.task}${q.taskTo && q.taskTo !== q.task ? `–${q.taskTo}` : ''}` : ''} (${r.title})` } : {}) })) });
     return true;
   },
@@ -1184,7 +1349,7 @@ export const bookMethods = {
     }
     await this.s.put('state', { step: 'bk_icon', book: bookId, i });
     const ic = book.icons[i];
-    await this.tg.call('sendPhoto', {
+    await this.bookCall('sendPhoto', {
       chat_id: this.owner, photo: ic.fid,
       caption: `🏷 Значок ${i + 1} из ${book.icons.length} (заданий с ним: ${ic.count}). Как ты его называешь? Напиши слова через запятую, например: дом, домик`,
       reply_markup: decorateFree(kb([[btn('Пропустить', `bn:${bookId}:${i + 1}`)]])),
@@ -1337,8 +1502,8 @@ export const bookMethods = {
       const media = ids.slice(i, i + 10).map((fid, k) => ({
         type: 'photo', media: fid, ...(i === 0 && k === 0 ? { caption: `📚 ${name} · ${r.title}${note}` } : {}),
       }));
-      if (media.length === 1) await this.tg.call('sendPhoto', { chat_id: this.owner, photo: media[0].media, caption: media[0].caption });
-      else await this.tg.call('sendMediaGroup', { chat_id: this.owner, media });
+      if (media.length === 1) await this.bookCall('sendPhoto', { chat_id: this.owner, photo: media[0].media, caption: media[0].caption });
+      else await this.bookCall('sendMediaGroup', { chat_id: this.owner, media });
     }
     return true;
   },
@@ -1355,8 +1520,8 @@ export const bookMethods = {
       const fids = book.paraCrops?.[k]?.q || [];
       const cap = `📚 ${name} · ${book.paraKind === 'toc' ? `урок ${k}` : `§${k}`} · вопросы и задания`;
       if (!fids.length) continue;
-      if (fids.length === 1) await this.tg.call('sendPhoto', { chat_id: this.owner, photo: fids[0], caption: cap });
-      else await this.tg.call('sendMediaGroup', { chat_id: this.owner, media: fids.slice(0, 10).map((f, i) => ({ type: 'photo', media: f, ...(i === 0 ? { caption: cap } : {}) })) });
+      if (fids.length === 1) await this.bookCall('sendPhoto', { chat_id: this.owner, photo: fids[0], caption: cap });
+      else await this.bookCall('sendMediaGroup', { chat_id: this.owner, media: fids.slice(0, 10).map((f, i) => ({ type: 'photo', media: f, ...(i === 0 ? { caption: cap } : {}) })) });
       sent = true;
     }
     if (sent) return true;
@@ -1381,8 +1546,8 @@ export const bookMethods = {
       const cap = `📚 ${name} · ${book.paraKind === 'toc' ? `урок ${k}` : `§${k}`} · ${label}`;
       for (let i = 0; i < fids.length; i += 10) {
         const part = fids.slice(i, i + 10);
-        if (part.length === 1) await this.tg.call('sendPhoto', { chat_id: this.owner, photo: part[0], caption: i ? undefined : cap });
-        else await this.tg.call('sendMediaGroup', { chat_id: this.owner, media: part.map((f, j) => ({ type: 'photo', media: f, ...(i === 0 && j === 0 ? { caption: cap } : {}) })) });
+        if (part.length === 1) await this.bookCall('sendPhoto', { chat_id: this.owner, photo: part[0], caption: i ? undefined : cap });
+        else await this.bookCall('sendMediaGroup', { chat_id: this.owner, media: part.map((f, j) => ({ type: 'photo', media: f, ...(i === 0 && j === 0 ? { caption: cap } : {}) })) });
       }
       sent = true;
     }
@@ -1599,8 +1764,8 @@ export const bookMethods = {
         for (let i = 0; i < cards.length; i += 10) {
           const part = cards.slice(i, i + 10);
           const cap = `🖼 ${name} · ${part[0][0] ? `темы ${part[0][0]}–${part.at(-1)[0]}` : 'темы'}`;
-          if (part.length === 1) await this.tg.call('sendPhoto', { chat_id: this.owner, photo: part[0][1], caption: cap });
-          else await this.tg.call('sendMediaGroup', { chat_id: this.owner, media: part.map(([, f], j) => ({ type: 'photo', media: f, ...(j ? {} : { caption: cap }) })) });
+          if (part.length === 1) await this.bookCall('sendPhoto', { chat_id: this.owner, photo: part[0][1], caption: cap });
+          else await this.bookCall('sendMediaGroup', { chat_id: this.owner, media: part.map(([, f], j) => ({ type: 'photo', media: f, ...(j ? {} : { caption: cap }) })) });
         }
         return true;
       }
@@ -1697,6 +1862,7 @@ export const bookMethods = {
         await this.sendBookQueries(book, pend.qs);
         return true;
       }
+      case 'bnt': await this.bookWrong(a, msgId); return 'Записал'; // «❌ не то» под ответом по книге
       case 'bq': { // выбрали книгу (или место задания) для запроса
         const book = await this.s.get(`book:${a}`);
         if (!book) return 'Книга не найдена';
@@ -1704,12 +1870,13 @@ export const bookMethods = {
         if (book.kind === 'collection') { const q = qDecode(b); if (q) await this.sendCollectionQuery(book, q); return true; }
         if (k) {
           const hit = (book.tasks?.[k[2]] || []).find(([n]) => String(n) === k[1]);
-          if (hit) await this.tg.call('sendPhoto', { chat_id: this.owner, photo: hit[1], caption: `📚 ${book.target?.name || book.name} · №${k[1]} (стр. ${Number(k[2]) - (book.offset || 0)})` });
+          if (hit) await this.bookCall('sendPhoto', { chat_id: this.owner, photo: hit[1], caption: `📚 ${book.target?.name || book.name} · №${k[1]} (стр. ${Number(k[2]) - (book.offset || 0)})` });
           return true;
         }
         const q = qDecode(b);
         if (!q) return true;
         await editText(`📚 ${esc(book.target?.name || book.name)}`);
+        this.bntText = `${book.part ? `ч${book.part} ` : ''}${b}`;
         await this.sendBookQuery(book, q);
         return true;
       }

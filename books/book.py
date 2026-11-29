@@ -588,6 +588,37 @@ def book_parts(paras, heads, lines, n):
     return parts
 
 
+TOC_TITLES = {}  # названия тем из оглавления последнего topics() — для para_titles
+
+
+def para_titles(paras, heads, lines):
+    """Названия тем для поиска «воспит тема семья»: из оглавления, иначе — строка заголовка на странице темы
+    (и строки заголовка ниже, если он в 2–3 строки). → {ключ: название}"""
+    num = r"^\W*(?:(?:§|тема|темы|урок|параграф|mavzu|dars|unit)\s*)?\d{1,2}(?:\.\d{1,2})?(?:\s*[-–]\s*\d{1,2})?\.?\s*"
+    out = {}
+    for k in paras:
+        t = TOC_TITLES.get(k, "")
+        t = re.split(r"\.{3,}|…|\s\d{1,3}\s*$", t)[0] if t else ""
+        if not t and k in heads:
+            pg, y = heads[k]
+            ls = sorted(lines.get(pg, []), key=lambda l: l[1])
+            first = [l for l in ls if abs(l[1] - y) < 0.008]
+            if first:
+                t = " ".join(l[4] for l in sorted(first, key=lambda l: l[0]))
+                bottom = max(l[3] for l in first)
+                h0 = max(l[3] - l[1] for l in first)
+                caps = lambda x: re.sub(r"[^A-Za-zА-Яа-яЁё]", "", x).isupper()  # noqa: E731
+                for l in ls:  # продолжение заголовка: сразу ниже, тем же крупным шрифтом и так же (ЗАГЛАВНЫМИ или нет)
+                    if bottom - 0.004 < l[1] < bottom + 0.02 and len(l[4]) <= 60 and l not in first \
+                            and l[3] - l[1] >= 0.9 * h0 and caps(l[4]) == caps(t):
+                        t += " " + l[4]
+                        bottom = l[3]
+        t = re.sub(r"\s+", " ", re.sub(num, "", cyr(t), flags=re.I)).strip(" .:-–")
+        if len(t) >= 3:
+            out[k] = t[:120]
+    return out
+
+
 def topics(lines, n, offset):
     """Темы по строкам страниц: «§»/«Тема N» или оглавление, заголовки тем, раздел ответов.
     → (темы {ключ: [стр_от, стр_до]}, 'para'|'toc', заголовки {ключ: (стр, y)}). Его же зовёт books/dev/dev.py."""
@@ -597,7 +628,9 @@ def topics(lines, n, offset):
         toc, titles = toc_paras(lines, n, offset)
         if len(toc) >= 3 and len(toc) > 2 * len(paras):
             paras, kind = toc, "toc"
+    TOC_TITLES.clear()
     if kind == "toc":
+        TOC_TITLES.update(titles)
         heads = toc_heads(paras, titles, lines)  # заголовки тем — по названиям из оглавления
         log("заголовков тем по оглавлению:", len(heads), "из", len(paras))
     log("параграфов:", len(paras), kind)
@@ -2371,7 +2404,7 @@ def main():
         log("коллаж не вышел:", e)
     fids = save_fids()
     report({"id": BOOK_ID, "ok": True, "fids": fids, "collage": col, "name": name, "size": size, "asset": asset, "pages": ids, "sha": sha, "squeeze": squeeze,
-            "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind, "paraCrops": para_crops, "paraAlias": alias, "structNotes": len(notes) + search_n, "library": shelf, "title": title,
+            "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind, "paraCrops": para_crops, "paraAlias": alias, "paraTitles": para_titles(paras, heads, lines), "structNotes": len(notes) + search_n, "library": shelf, "title": title,
             "failedPages": failed_pages, "failedTasks": failed_tasks, "search": send_search(search)})
     review_sheets(name)  # после отчёта: бот уже ответил, листы — только для ИИ
 
