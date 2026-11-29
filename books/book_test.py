@@ -230,3 +230,32 @@ assert os.environ.get("OCR_LANGS") == "rus+eng"
 os.environ.pop("OCR_LANGS", None)
 book.ocr = _real_ocr
 print("✅ Распознавание: кириллическая книга — rus+eng")
+
+# ---------- блоки-чтение, части учебника, «Другое», коллаж ----------
+from rules import named_block  # noqa: E402
+assert named_block("Для размышления") == "think" and named_block("[Р Для размышления") == "think" and named_block("Сокровищница мудр") == "wise"
+assert named_block("для размышления.") is None and named_block("«Сокровищница мудрости».") is None  # строки текста, не плашки
+assert library.place({"subject": "Литература", "grade": 10, "year": 2022, "part": 1}, "x.pdf")[0] == "Учебники/10 класс/Литература - 10 класс, часть 1 (2022).pdf"
+assert library.place({"subject": None, "grade": None, "year": None}, "usmanov.pdf") == ("Учебники/Другое/usmanov.pdf", True)  # не школьный
+print("✅ «Для размышления»/«Сокровищница» — плашки, а не строки текста; часть учебника и папка «Другое» в хранилище")
+from PIL import Image as _I, ImageDraw as _D  # noqa: E402
+_pg = _I.new("RGB", (600, 850), "white")
+_D.Draw(_pg).rectangle((100, 400, 420, 418), fill=(231, 80, 110))           # плашка: цветная полоса на белом
+_D.Draw(_pg).rectangle((0, 600, 600, 780), fill=(60, 160, 60))              # большая цветная картинка — не плашка
+bars = book.color_bars(_pg)
+assert len(bars) == 1 and abs(bars[0][0] - 400 / 850) < 0.01, bars
+print("✅ Цветные плашки на странице находятся, картинки за них не считаются")
+_cw = tempfile.mkdtemp()
+book.WORK = _cw
+_pages, _lines, _heads, _paras = [], {}, {}, {}
+for i in range(1, 7):
+    im = _I.new("RGB", (600, 850), (250, 240, 230))
+    _D.Draw(im).rectangle((0, 0, 600, 380), fill=(90 + i * 20, 120, 160))  # картинка над «ТЕМА N»
+    f = f"{_cw}/p-{i}.jpg"; im.save(f); _pages.append(f)
+    _lines[i] = [(0.4, 0.45, 0.6, 0.48, f"ТЕМА {i}"), (0.2, 0.52, 0.8, 0.55, "Название темы номер"),
+                 (0.1, 0.70, 0.9, 0.72, "АКТИВИРУЮЩИЕ ВОПРОСЫ И ЗАДАНИЯ"), (0.1, 0.74, 0.9, 0.76, "1. Какие черты эпохи вы знаете и почему они важны сегодня?")]
+    _paras[str(i)] = [i, i]; _heads[str(i)] = (i, 0.45)
+_col = book.collage(_pages, _paras, _heads, _lines, "Всемирная история - 10 класс (2022)")
+assert _col and os.path.exists(_col) and _I.open(_col).size[0] > 800
+assert book.collage(_pages, _paras, {"1": (1, 0.45)}, _lines, "x") is None  # заголовков почти нет — коллажа нет
+print("✅ Коллаж тем: картинка собирается; если заголовки тем не найдены — не делается")

@@ -14,7 +14,7 @@ on:
       release: { description: "1 — взять PDF из релиза (повторная обработка)", required: false, default: "" }
       text_only: { description: "1 — только текст для поиска по словам", required: false, default: "" }
       squeeze: { description: "1 — при повторной обработке проверить сжатие (ещё ни разу не проверялось)", required: false, default: "" }
-      year: { description: "год издания, если его нет в самой книге (указал владелец)", required: false, default: "" }
+      year: { description: "год издания (если его нет в книге) и часть: «2022», «2022|1», «|1» — указал владелец", required: false, default: "" }
 
 permissions:
   contents: write
@@ -35,7 +35,7 @@ jobs:
       - name: Установка
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq poppler-utils tesseract-ocr tesseract-ocr-rus tesseract-ocr-uzb > /dev/null
+          sudo apt-get install -y -qq poppler-utils tesseract-ocr tesseract-ocr-rus tesseract-ocr-uzb fonts-dejavu-core > /dev/null
           pip install -q pillow requests gdown numpy scipy pikepdf
 
       - name: Обработка книги

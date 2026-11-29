@@ -15,7 +15,7 @@ const CHANNEL_HELP = 'Как подключить канал:\n1. Создай �
 export const BOOKS_LIMIT = 2 * 1024 ** 3; // 2 ГБ на все книги
 // Версия обработки книг (book.py, rules.py, library.py). Поменял обработку — подними: после выкладки бот САМ
 // перечитает все книги (тихо, одно сообщение в конце), владельцу не нужно жать «🔄 Обновить все книги».
-export const BOOK_V = '29.11-l';
+export const BOOK_V = '29.11-n';
 const TG_LIMIT = 20 * 1024 * 1024;        // столько бот может скачать из Telegram
 const MAX_PAGES = 40;                     // больше за раз не присылаем
 
@@ -75,8 +75,11 @@ const KW = [
   ['task', /^(?:упр|упражнени\S*|задани\S*|задач\S*|зад|номер\S*|mashq|topshiriq\S*|н)$/, /^з$/],
 ];
 const QWORD = /^(?:вопрос\S*|savol\S*)$/;
+// Блоки-чтение темы (book.py: rules.NAMED): «п2 для размышления», «п3 сокровищница мудрости»
+export const XBLOCKS = { think: 'Для размышления', wise: 'Сокровищница мудрости' };
+const XWORD = [['think', /^(?:размышлен\S*|размышля\S*)$/], ['wise', /^(?:сокровищ\S*|мудрост\S*)$/]];
 const RANGE_WORD = /^(?:по|до)$/;
-const STOP = new Set(['язык', 'яз', 'языку', 'тили', 'tili', 'книга', 'книги', 'книгу', 'книге', 'учебник', 'учебника', 'учебнике', 'по', 'из', 'в', 'на', 'и', 'а', 'с',
+const STOP = new Set(['для', 'язык', 'яз', 'языку', 'тили', 'tili', 'книга', 'книги', 'книгу', 'книге', 'учебник', 'учебника', 'учебнике', 'по', 'из', 'в', 'на', 'и', 'а', 'с',
   'мне', 'дай', 'скинь', 'кинь', 'покажи', 'пришли', 'отправь', 'надо', 'нужно', 'нужна', 'нужен', 'пж', 'пожалуйста', 'плиз', 'please', 'задали', 'дз', 'домашка',
   'что', 'где', 'то', 'там', 'это', 'еще', 'ещё', 'тоже', 'плз', 'пжл', 'фото', 'скрин', 'сфоткай']);
 const TOK = /(§|№|#)|(\d{1,4}(?:\.\d{1,3})?)(?:\s*[-–—]\s*(\d{1,4}(?:\.\d{1,3})?))?|([a-zа-я']+)/g;
@@ -92,12 +95,12 @@ function kwOf(word, nextIsNum) {
 // → { words: [{ w, part }], qs: [запросы] } или null. loose — разбор текста домашки: вопросы и значки не ищем
 export function parseBookText(text, { loose = false } = {}) {
   const out = { words: [], qs: [] };
-  const st = { kind: null, ctx: null, ch: null, iw: [], qn: false };
+  const st = { kind: null, ctx: null, ch: null, iw: [], qn: false, xb: null };
   for (const [pi, raw] of String(text || '').split(/[,;\n]+/).entries()) {
     const t = norm(raw);
     if (!t) continue;
     const toks = [...t.matchAll(TOK)].map((m) => ({ sym: m[1], num: m[2], to: m[3], word: m[4], at: m.index, end: m.index + m[0].length }));
-    let pend = null, ctxPending = false, ownCtx = false, words = [], qn = false, rangeNext = false, since = 0;
+    let pend = null, ctxPending = false, ownCtx = false, words = [], qn = false, xb = null, rangeNext = false, since = 0;
     const loneTasks = []; // задания этой части без страницы — страница может прийти позже («№5 стр 51»)
     const partQs = [];
     for (let i = 0; i < toks.length; i++) {
@@ -108,6 +111,8 @@ export function parseBookText(text, { loose = false } = {}) {
         const kw = kwOf(k.word, !!next?.num && next.at <= k.end + 1);
         if (kw) { pend = kw; continue; }
         if (!loose && QWORD.test(k.word)) { qn = true; continue; }
+        const xw = loose ? null : XWORD.find(([, rx]) => rx.test(k.word));
+        if (xw) { xb = xw[0]; continue; }
         if (RANGE_WORD.test(k.word) && next?.num && st.ctx && ['page', 'para'].includes(st.kind) && ctxPending) { rangeNext = true; continue; }
         if (STOP.has(k.word) || k.word.length < 2) continue;
         words.push(out.words.length);
@@ -158,11 +163,12 @@ export function parseBookText(text, { loose = false } = {}) {
     // слова (значок) и «вопросы» действуют на эту часть и следующие, пока не появятся свои
     if (words.length) st.iw = words;
     if (qn || words.length || ownCtx) st.qn = qn;
+    if (xb || words.length || ownCtx) st.xb = xb;
     if (ctxPending) {
       if (loneTasks.length && ownCtx) for (const q of loneTasks) Object.assign(q, st.ctx); // «№5 стр 51»
       else { const q = { ...st.ctx }; out.qs.push(q); partQs.push(q); }
     }
-    for (const q of partQs) Object.assign(q, st.iw.length ? { iw: st.iw } : {}, st.qn ? { questions: true } : {});
+    for (const q of partQs) Object.assign(q, st.iw.length ? { iw: st.iw } : {}, st.qn ? { questions: true } : {}, st.xb ? { block: st.xb } : {});
   }
   if (!out.qs.length) return null;
   out.qs = out.qs.slice(0, 8);
@@ -172,16 +178,16 @@ export function parseBookText(text, { loose = false } = {}) {
 // Ссылки в тексте задания → список запросов к книге: «стр 51», «п18 №5», «упр 245», «92-стр»
 export function parseRefs(text) {
   const r = parseBookText(text, { loose: true });
-  return (r?.qs || []).map(({ iw, questions, ...q }) => q).slice(0, 6);
+  return (r?.qs || []).map(({ iw, questions, block, ...q }) => q).slice(0, 6);
 }
 
 export const qCode = (q) => `${q.para ? `p${q.para}${q.paraTo ? `~${q.paraTo}` : ''}` : q.from ? `s${q.from}-${q.to}` : q.chapter ? `g${q.chapter}` : ''}`
-  + `${q.task ? `t${q.task}${q.taskTo && q.taskTo !== q.task ? `_${q.taskTo}` : ''}` : ''}${q.questions ? 'q' : ''}${q.icon ? `i${q.icon.replace(/[^a-zа-я]/g, '').slice(0, 16)}` : ''}`;
+  + `${q.task ? `t${q.task}${q.taskTo && q.taskTo !== q.task ? `_${q.taskTo}` : ''}` : ''}${q.questions ? 'q' : ''}${q.block ? `x${q.block}` : ''}${q.icon ? `i${q.icon.replace(/[^a-zа-я]/g, '').slice(0, 16)}` : ''}`;
 export function qDecode(code) {
-  const m = code.match(/^(?:p([\d.]+)(?:~([\d.]+))?|s(\d+)-(\d+)|g(\d+))?(?:t([\d.]+)(?:_([\d.]+))?)?(q)?(?:i([a-zа-я]+))?$/);
+  const m = code.match(/^(?:p([\d.]+)(?:~([\d.]+))?|s(\d+)-(\d+)|g(\d+))?(?:t([\d.]+)(?:_([\d.]+))?)?(q)?(?:x(think|wise))?(?:i([a-zа-я]+))?$/);
   if (!m) return null;
   return { ...(m[1] ? { para: m[1] } : {}), ...(m[2] ? { paraTo: m[2] } : {}), ...(m[3] ? { from: +m[3], to: +m[4] } : {}), ...(m[5] ? { chapter: m[5] } : {}),
-    ...(m[6] ? { task: m[6] } : {}), ...(m[7] ? { taskTo: m[7] } : {}), ...(m[8] ? { questions: true } : {}), ...(m[9] ? { icon: m[9] } : {}) };
+    ...(m[6] ? { task: m[6] } : {}), ...(m[7] ? { taskTo: m[7] } : {}), ...(m[8] ? { questions: true } : {}), ...(m[9] ? { block: m[9] } : {}), ...(m[10] ? { icon: m[10] } : {}) };
 }
 
 // «всемирная_история_10_класс.pdf» → «Всемирная история 10 класс»
@@ -189,7 +195,8 @@ export const prettyName = (n) => { const t = String(n || '').replace(/\.pdf$/i, 
 // Хранилище учебников (books/library.py): куда легла книга
 export function shelfLine(l) {
   const file = esc(String(l.path || '').split('/').pop().replace(/\.pdf$/i, ''));
-  const noYear = l.meta && !l.meta.year && ['added', 'exists', 'release'].includes(l.st) ? ' <i>(года в книге нет)</i>' : '';
+  const noYear = l.meta?.subject && !l.meta.year && ['added', 'exists', 'release'].includes(l.st) ? ' <i>(года в книге нет)</i>' : '';
+  if (/\/Другое\//.test(l.path || '') && l.st !== 'error') return `${file} <i>(не школьный учебник — в папке «Другое»)</i>`;
   if (l.st === 'added') return file + noYear;
   if (l.st === 'exists') return `${file} <i>(уже было)</i>${noYear}`;
   if (l.st === 'release') return `${file} <i>(больше 95 МБ — в Releases → «Учебники»)</i>${noYear}`;
@@ -231,6 +238,9 @@ function sizeMB(b) {
   return b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2).replace('.', ',')} ГБ` : `${(b / 1024 ** 2).toFixed(1).replace('.', ',')} МБ`;
 }
 
+// Предметы, для которых книг не бывает: физкультура, факультатив, УБ («урок будущего» / Kelajak soati)
+const NO_BOOK = /физ[\s.-]*культ|физ-?ра|jismoniy|tarbiya\s*jism|факультатив|fakultativ|будущ|kelajak|^уб$/i;
+
 export const bookMethods = {
   // ---------- куда можно привязать книгу ----------
   async bookTargets() {
@@ -249,6 +259,14 @@ export const bookMethods = {
       for (const x of await this.listPrefix(prefix)) out.push({ type, id: x.id, name: x.name, aliases: [norm(x.name)] });
     }
     return out;
+  },
+
+  // Предметы из расписания, к которым ещё не привязана книга (без физкультуры, факультатива и «урока будущего» —
+  // для них книг нет; владелец, 29.11)
+  async subjectsWithoutBook(books) {
+    const has = new Set(books.filter((b) => b.target?.type === 's').map((b) => String(b.target.id)));
+    return (await this.bookTargets()).filter((t) => t.type === 's' && !has.has(String(t.id))
+      && !t.aliases.concat(t.name).some((n) => NO_BOOK.test(n))).map((t) => t.name);
   },
 
   // Бота добавили (или убрали) в канал
@@ -377,7 +395,7 @@ export const bookMethods = {
       chat: [channel.id, ...(channel.id ? ((await this.s.get('bookExtra')) || []).map((x) => x.id) : [])].map(String).join(','),
       ...(job.textOnly ? { text_only: '1' } : {}),
       ...(job.squeeze ? { squeeze: '1' } : {}), // повторная обработка: сжатие ещё ни разу не проверялось
-      ...(job.year ? { year: String(job.year) } : {}), // года в книге нет — указал владелец
+      ...(job.year || job.part ? { year: `${job.year || ''}${job.part ? `|${job.part}` : ''}` } : {}), // год (если его нет в книге) и часть — указал владелец
     });
   },
 
@@ -588,6 +606,7 @@ export const bookMethods = {
           ...(data.squeeze ? { squeeze: { ...data.squeeze, cv: SQUEEZE_CHECK_V } } : {}), ...(data.sha && !old.sha ? { sha: data.sha } : {}),
           ...(data.squeeze?.st === 'done' && data.size ? { size: data.size } : {}), ...(data.fids ? { fids: data.fids } : {}),
           ...(data.title ? { title: data.title } : {}), ...(data.library ? { library: data.library } : {}),
+          collage: data.collage || null, // «🖼 Коллаж тем» (file_id одной картинки)
         };
         await this.s.put(`book:${data.id}`, upd);
         if (data.search) await this.saveBookSearch(data.id, data.search);
@@ -611,6 +630,7 @@ export const bookMethods = {
       ...(data.sha ? { sha: data.sha } : {}), ...(data.squeeze ? { squeeze: { ...data.squeeze, cv: SQUEEZE_CHECK_V } } : {}), ...(data.library ? { library: data.library } : {}),
       ...(data.title ? { title: data.title } : {}), // «Русский язык - 10 класс (2022)» — по титулу, вместо имени файла
       ...(data.fids ? { fids: data.fids } : {}), // <id>.fids.json в релизе — какие картинки уже в Telegram (повторная обработка их не грузит)
+      ...(data.collage ? { collage: data.collage } : {}), // «🖼 Коллаж тем»
     };
     await this.s.put(`book:${book.id}`, book);
     if (data.search) await this.saveBookSearch(book.id, data.search);
@@ -681,7 +701,7 @@ export const bookMethods = {
     const ids = [];
     for (const book of list) {
       if (await this.s.get(`bookjob:${book.id}`)) continue; // уже идёт
-      const job = { id: book.id, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, squeeze: needSqueeze(book), year: book.year, at: Date.now(), tries: 0 };
+      const job = { id: book.id, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, squeeze: needSqueeze(book), year: book.year, part: book.part, at: Date.now(), tries: 0 };
       await this.s.put(`bookjob:${book.id}`, job);
       if ((await this.dispatchBook(job, channel)).ok) ids.push(book.id);
       else await this.s.delete(`bookjob:${book.id}`);
@@ -954,6 +974,7 @@ export const bookMethods = {
       if (r) q[f] = r;
     }
     if (q.icon) return this.sendIconTasks(book, q);
+    if (q.block && q.para) return this.sendReading(book, q);
     if (q.questions && q.para) return this.sendQuestions(book, q);
     if (!q.task) return this.sendBookPart(book, q);
     // «№18» без страницы: если такого задания в книге нет, а тема/параграф 18 есть — это он (так пишут в дневнике)
@@ -1164,16 +1185,34 @@ export const bookMethods = {
     await this.s.delete('state');
     const book = await this.s.get(`book:${state.book}`);
     if (!book) return void await this.reply('Книга не найдена.');
+    await this.bookRetitle({ ...book, year: y }, `📅 Год ${y} записал.`);
+  },
+
+  // «📘 Часть»: учебник из нескольких частей (литература 10) — номер пишет владелец (на обложке его нет)
+  async onBookPart(state, text) {
+    const t = String(text).trim();
+    if (!/^[0-4]$/.test(t)) return void await this.reply('Напиши номер части цифрой: <code>1</code>, <code>2</code>… или <code>0</code>, если книга одна.');
+    await this.s.delete('state');
+    const book = await this.s.get(`book:${state.book}`);
+    if (!book) return void await this.reply('Книга не найдена.');
+    const n = Number(t);
+    await this.bookRetitle({ ...book, part: n || undefined }, n ? `📘 Записал: часть ${n}.` : '📘 Записал: книга без частей.');
+  },
+
+  // Новое название по шаблону («Литература - 10 класс, часть 1 (2022)») и перечитать: книга ляжет в хранилище под ним
+  async bookRetitle(book, done) {
     const m = book.library?.meta || {};
-    await this.s.put(`book:${book.id}`, { ...book, year: y, ...(m.subject && m.grade ? { title: `${m.subject} - ${m.grade} класс (${y})` } : {}) });
+    const year = m.year || book.year;
+    if (m.subject && m.grade) book.title = `${m.subject} - ${m.grade} класс${book.part ? `, часть ${book.part}` : ''}${year ? ` (${year})` : ''}`;
+    await this.s.put(`book:${book.id}`, book);
     const channel = await this.s.get('bookChannel');
     if (channel) {
-      const job = { id: book.id, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, year: y, at: Date.now(), tries: 0 };
+      const job = { id: book.id, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, year: book.year, part: book.part || 0, at: Date.now(), tries: 0 };
       await this.s.put(`bookjob:${book.id}`, job);
       if ((await this.dispatchBook(job, channel)).ok) { await this.batchStart('one', [book.id], null); return; }
       await this.s.delete(`bookjob:${book.id}`);
     }
-    await this.reply(`📅 Год ${y} записал.`);
+    await this.reply(done);
   },
 
   async onIconName(state, text) {
@@ -1262,6 +1301,32 @@ export const bookMethods = {
     return this.sendBookPart(book, { ...q, questions: false });
   },
 
+  // «п2 для размышления», «п3 сокровищница» — только эти блоки темы (рассказ, притча, изречения)
+  async sendReading(book, q) {
+    const name = book.target?.name || book.name;
+    const r = this.bookRange(book, q);
+    if (!r) return this.sendBookPart(book, q);
+    const label = XBLOCKS[q.block];
+    const keys = q.paraTo && q.paraTo !== q.para
+      ? Object.keys(book.paras).filter((k) => book.paras[k][0] >= r.from && book.paras[k][0] <= r.to) : [q.para];
+    let sent = false;
+    for (const k of keys.slice(0, 5)) {
+      const fids = book.paraCrops?.[k]?.x?.[q.block] || [];
+      if (!fids.length) continue;
+      const cap = `📚 ${name} · ${book.paraKind === 'toc' ? `урок ${k}` : `§${k}`} · ${label}`;
+      for (let i = 0; i < fids.length; i += 10) {
+        const part = fids.slice(i, i + 10);
+        if (part.length === 1) await this.tg.call('sendPhoto', { chat_id: this.owner, photo: part[0], caption: i ? undefined : cap });
+        else await this.tg.call('sendMediaGroup', { chat_id: this.owner, media: part.map((f, j) => ({ type: 'photo', media: f, ...(i === 0 && j === 0 ? { caption: cap } : {}) })) });
+      }
+      sent = true;
+    }
+    if (sent) return true;
+    const any = Object.values(book.paraCrops || {}).some((c) => c.x?.[q.block]?.length);
+    await this.reply(any ? `📚 В ${r.title} блока «${label}» нет.` : `📚 В книге «${esc(name)}» блоков «${label}» не нашёл.`);
+    return false;
+  },
+
   // Страницы/задания по ссылкам в тексте задания (стр 51, п18, №5) из книги цели
   async sendPagesForText(type, id, text) {
     if (this.lite) return 'nobook';
@@ -1300,10 +1365,12 @@ export const bookMethods = {
       ? `• <b>${esc(b.target?.name || '—')}</b> — 📸 ${esc(b.name)}: ${(b.items || []).length} заданий`
       : `• <b>${esc(b.target?.name || '—')}</b> — ${b.pages.length} стр., ${sizeMB(b.size || 0)}${b.paraCrops ? '' : ' · <i>старая обработка</i>'}`));
     const ch = await this.s.get('bookChannel');
+    const missing = await this.subjectsWithoutBook(books).catch(() => []);
     const text = `📚 <b>Книги на GitHub:</b> ${books.length} шт · ${sizeMB(used)} из 2 ГБ\n`
       + `📦 Канал для страниц: ${ch ? `«${esc(ch.title)}»${(await this.s.get('bookExtra'))?.length ? ` + ещё ${(await this.s.get('bookExtra')).length}` : ''}` : 'не подключён'}\n`
       + `${(await this.s.list({ prefix: 'bookjob:' })).size ? `⏳ В обработке: ${(await this.s.list({ prefix: 'bookjob:' })).size}\n` : ''}\n`
       + (lines.length ? lines.join('\n') : 'Пока пусто. Пришли PDF прямо в чат (до 20 МБ) или ссылку на Google Диск.')
+      + (missing.length ? `\n\n📭 <b>Без книги:</b> ${missing.map(esc).join(', ')}` : '')
       + '\n\nСтраницы: <code>рус стр 51</code>, <code>стр 51, 53 русский</code>\nТемы: <code>инфа п18</code>, <code>п1-4</code>, <code>гл2 т1</code>, <code>п24 вопросы</code>'
       + '\nЗадания: <code>рус п18 №5</code>, <code>№1-2, 5-7</code>, <code>стр 57 дом 1-2</code>'
       + '\nПоиск по словам: <code>найди клетка</code>';
@@ -1325,7 +1392,11 @@ export const bookMethods = {
     const tasks = Object.values(b.tasks || {}).reduce((n, v) => n + v.length, 0);
     const ex = b.target?.type === 's' ? (SUBJECT_ALIASES.find(([, al]) => al.includes(norm(b.target.name)))?.[1]?.[1] || norm(b.target.name)) : norm(b.target?.name || '');
     return [`${ex} стр ${Math.min(10, b.pages.length)}`, ...(paras.length ? [`${ex} п${paras[0]}`] : []),
-      ...(tasks ? [b.taskKind === 'icons' ? `${ex} стр ${Object.keys(b.tasks)[0] - (b.offset || 0)} №1` : `${ex} №${Object.values(b.tasks)[0][0][0]}`] : [])];
+      ...(tasks ? [b.taskKind === 'icons' ? `${ex} стр ${Object.keys(b.tasks)[0] - (b.offset || 0)} №1` : `${ex} №${Object.values(b.tasks)[0][0][0]}`] : []),
+      ...Object.keys(XBLOCKS).flatMap((x) => { // «п2 для размышления» — если такие блоки в книге есть
+        const k = Object.keys(b.paraCrops || {}).find((p) => b.paraCrops[p].x?.[x]?.length);
+        return k ? [`${ex} п${k} ${XBLOCKS[x].toLowerCase()}`] : [];
+      })];
   },
 
   // Карточка книги — в том же стиле, что профиль: заголовок, таблица, примеры, предупреждения.
@@ -1369,7 +1440,10 @@ export const bookMethods = {
     }
     const rows = [];
     if (b.icons?.length) rows.push([btn('🏷 Названия значков', `bn:${b.id}:0`)]);
-    if (b.library?.meta?.subject && b.library.meta.grade && !b.library.meta.year) rows.push([btn('📅 Год издания', `byr:${b.id}`)]); // в книге года нет
+    const shelf = b.library?.meta?.subject && b.library.meta.grade; // школьный учебник: предмет и класс узнали
+    if (shelf && !b.library.meta.year) rows.push([btn('📅 Год издания', `byr:${b.id}`)]); // в книге года нет
+    if (b.collage) rows.push([btn('🖼 Коллаж тем', `bcl:${b.id}`)]);
+    if (shelf) rows.push([btn(b.part ? `📘 Часть ${b.part}` : '📘 Часть книги', `bpt:${b.id}`)]); // учебник из нескольких частей
     rows.push([btn('🔄 Обработать заново', `brp:${b.id}`)]);
     rows.push([btn('🗑 Удалить', `bx:${b.id}`), btn('◀ Книги', 'bkm')]);
     return { html: this.bookCardHtml(b), markup: kb(rows) };
@@ -1437,6 +1511,18 @@ export const bookMethods = {
         await this.s.put('state', { step: 'bk_year', book: a });
         await this.reply('📅 Напиши год издания этого учебника, например <code>2022</code> — в самой книге его нет. Книга получит название по шаблону и ляжет в хранилище с годом.');
         return true;
+      case 'bpt': { // «📘 Часть книги»
+        const book = await this.s.get(`book:${a}`);
+        await this.s.put('state', { step: 'bk_part', book: a });
+        await this.reply(`📘 Какая это часть учебника? Напиши цифру: <code>1</code>, <code>2</code>…${book?.part ? ' или <code>0</code>, если книга одна' : ''}. На обложке номера нет — после этого книга получит название вроде «Литература - 10 класс, часть 1 (2022)» и так ляжет в хранилище.`);
+        return true;
+      }
+      case 'bcl': { // «🖼 Коллаж тем» — одна картинка с началами всех тем (делает book.py)
+        const book = await this.s.get(`book:${a}`);
+        if (!book?.collage) { await this.reply('🖼 Коллажа у этой книги нет — он делается при обработке.'); return true; }
+        await this.tg.call('sendPhoto', { chat_id: this.owner, photo: book.collage, caption: `🖼 ${book.title || prettyName(book.name)} · темы` });
+        return true;
+      }
       case 'bch': await this.reply(`📦 ${CHANNEL_HELP}`); return true;
       case 'bcn': await this.newCollection(); return true;
       case 'bca': await this.collectionAddMode(a); return true;
@@ -1456,7 +1542,7 @@ export const bookMethods = {
         if (!book) return 'Книга не найдена';
         const channel = await this.s.get('bookChannel');
         if (!channel) { await this.reply(`📦 Сначала подключи канал.\n\n${CHANNEL_HELP}`); return true; }
-        const job = { id: a, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, squeeze: needSqueeze(book), year: book.year, at: Date.now(), tries: 0 };
+        const job = { id: a, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, squeeze: needSqueeze(book), year: book.year, part: book.part, at: Date.now(), tries: 0 };
         await this.s.put(`bookjob:${a}`, job);
         const r = await this.dispatchBook(job, channel);
         if (!r.ok) { await this.s.delete(`bookjob:${a}`); await editText(`⚠️ Не смог запустить: ${esc(r.error)}`); return true; }

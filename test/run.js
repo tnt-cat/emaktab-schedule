@@ -724,6 +724,15 @@ check('Посторонний текст с «стр» — не книга', !c.
   check('«п… вопросы, п… вопросы» → только блоки «Вопросы и задания»', photosOf(c).join() === 'Q11,Q12a,Q12b' && /вопросы и задания/.test(c[0].payload.caption));
   await bot.handleUpdate(msg('рус глава 1')); c = take();
   check('«глава 1» → вся глава', c[0]?.payload.media.map((m) => m.media).join() === 'P3,P4,P5,P6');
+  // блоки-чтение «Для размышления», «Сокровищница мудрости» (воспитание 10) — по запросу
+  await storage.put(`book:${bid}`, { ...cur, paras: { 2: [3, 5], 3: [6, 7] }, paraCrops: { 2: { x: { think: ['X2a', 'X2b'], wise: ['W2'] } }, 3: { q: ['Q3'] } } });
+  await bot.handleUpdate(msg('рус п2 для размышления')); c = take();
+  check('«п2 для размышления» → только эти блоки темы', photosOf(c).join() === 'X2a,X2b' && /Для размышления/.test(c[0].payload.media?.[0]?.caption || ''));
+  await bot.handleUpdate(msg('рус п2 сокровищница мудрости')); c = take();
+  check('«п2 сокровищница мудрости» → её вырезка', photosOf(c).join() === 'W2' && /Сокровищница мудрости/.test(c[0].payload.caption || ''));
+  await bot.handleUpdate(msg('рус п3 для размышления')); c = take();
+  check('В теме такого блока нет — так и пишет, страниц не шлёт', /блока «Для размышления» нет/.test(text(c[0])) && !photosOf(c).length);
+  check('«💡 Как спросить» подсказывает «п2 для размышления»', /п2 для размышления/.test(bot.bookCardHtml(await storage.get(`book:${bid}`))));
   await storage.put(`book:${bid}`, cur);
 }
 await bot.handleUpdate(msg('химия стр 4')); c = take();
@@ -1031,6 +1040,32 @@ check('«англ курсы стр 3» — слова в любом поряд�
   }
   check('Имитация в /test: «Книга готова» с отчётом о сжатии и «Эта книга уже есть», ничего не сохранено', c.length === 2
     && /🗜 Сжатие/.test(text(c[0])) && /демо/.test(text(c[0])) && /Эта книга уже есть/.test(text(c[1])) && !(await storage.get('book:demo')));
+  { // учебник из двух частей: «📘 Часть книги» → «1» → «Литература - 10 класс, часть 1 (2022)», перечитывается с частью
+    const lb = { id: 'lb1', name: 'lit.pdf', size: 1, asset: 78, pages: ['a'], paras: {}, tasks: {}, paraCrops: {}, title: 'Литература - 10 класс (2022)', collage: 'COL1',
+      library: { path: 'Учебники/10 класс/Литература - 10 класс (2022).pdf', st: 'added', meta: { subject: 'Литература', grade: 10, year: 2022 } } };
+    await storage.put('book:lb1', lb);
+    const keys = kbOf({ payload: { reply_markup: bot.bookCard(lb).markup } }).map((x) => x.callback_data);
+    check('Карточка: «📘 Часть книги» и «🖼 Коллаж тем»; год в книге есть — кнопки года нет', keys.includes('bpt:lb1') && keys.includes('bcl:lb1') && !keys.includes('byr:lb1'));
+    await bot.handleUpdate(cb('bcl:lb1')); c = take();
+    check('«🖼 Коллаж тем» → одна картинка', photosOf(c).join() === 'COL1', c.map((x) => x.method).join());
+    await bot.handleUpdate(cb('bpt:lb1')); take();
+    server.gh.length = 0;
+    await bot.handleUpdate(msg('первая')); c = take();
+    check('Часть: не цифра — просит цифру', /цифрой/.test(text(c[0])));
+    await bot.handleUpdate(msg('1')); take();
+    const lb2 = await storage.get('book:lb1');
+    check('…«1» — «Литература - 10 класс, часть 1 (2022)», перечитывается с частью («|1»)', lb2.part === 1 && lb2.title === 'Литература - 10 класс, часть 1 (2022)'
+      && server.gh.some((g) => g.body?.inputs?.id === 'lb1' && g.body.inputs.year === '|1'));
+    check('В карточке теперь «📘 Часть 1»', kbOf({ payload: { reply_markup: bot.bookCard(lb2).markup } }).some((x) => x.text === '📘 Часть 1'));
+    check('Не школьный учебник — «в папке «Другое»»', /Другое/.test(shelfLine({ st: 'added', path: 'Учебники/Другое/usmanov.pdf', meta: { subject: null, grade: null, year: null } })));
+    await storage.delete('book:lb1'); await storage.delete('bookjob:lb1');
+  }
+  { // предметы без книг — в меню книг; физкультура, факультатив и УБ не считаются
+    const miss = await bot.subjectsWithoutBook([]);
+    check('Предметы без книг: есть список, без «УБ» и «физ-ра»', miss.length > 2 && !miss.some((n) => /^уб$|физ-?ра|физкульт/i.test(n)) && miss.some((n) => /Физика/.test(n)));
+    const m = await bot.booksMenu();
+    check('Меню книг: строка «📭 Без книги: …»', /📭 <b>Без книги:<\/b>/.test(m.text));
+  }
   for (const k of ['dA', 'dB', 'dB2', 'dE', sid]) await storage.delete(`book:${k}`);
   await storage.delete('bookjob:jj');
   delete server.ghRelease;

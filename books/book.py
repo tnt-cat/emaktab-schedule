@@ -29,7 +29,7 @@ import requests
 os.environ.setdefault("OMP_THREAD_LIMIT", "1")
 CPU = max(2, os.cpu_count() or 2)
 
-from rules import block_kind, cyr, fix_mixed, is_garbage, is_intro, junk_line, squash  # noqa: E402  правила (books/rules.py)
+from rules import block_kind, cyr, fix_mixed, is_garbage, is_intro, junk_line, named_block, squash  # noqa: E402  правила (books/rules.py)
 
 TOKEN = os.environ["BOT_TOKEN"]
 OWNER = os.environ["OWNER_ID"]
@@ -686,6 +686,29 @@ def block_extent(lines, pg, y, x0, stop, last_pg, np_=None, ny=None):
     return segs
 
 
+def reading_extent(lines, pg, y, after, last_pg, np_=None, ny=None, most=3):
+    """Блок-чтение («Для размышления»: рассказ с картинками и вопросами) — на всю ширину, от заголовка до следующего
+    заголовка блока (after: [(стр, y)] — какой угодно колонки) или конца темы, не больше most страниц.
+    → [(стр, y_от, y_до, 0, 1)]"""
+    segs = []
+    for p in range(pg, min(last_pg, pg + most - 1) + 1):
+        ls = [l for l in lines.get(p, []) if l[3] < 0.93 and not re.fullmatch(r"\d{1,3}", l[4].strip())
+              and (p == pg or l[1] > 0.07)]  # колонтитул сверху («Глава II. Человек и общество») — не продолжение
+        top = y if p == pg else 0.0
+        stops = [hy for hp, hy in after if hp == p and hy > top + 0.01] + ([ny] if p == np_ and ny is not None else [])
+        stop = min(stops) if stops else None
+        body = [l for l in ls if l[1] >= top - 0.003 and (stop is None or l[1] < stop - 0.003)]
+        if not body:
+            break
+        y_from = gap_top(ls, y) if p == pg else max(0.0, min(l[1] for l in body) - 0.012)
+        y_to = gap_top(ls, stop) if stop is not None else min(1.0, max(l[3] for l in body) + 0.012)
+        if y_to - y_from > 0.03:
+            segs.append((p, round(max(0.0, y_from), 4), round(y_to, 4), 0.0, 1.0))
+        if stop is not None:
+            break
+    return segs
+
+
 def column_of(ls, x0):
     """Колонка, в которой стоит заголовок: вся ширина или левая/правая половина."""
     if not two_columns(ls):
@@ -698,7 +721,8 @@ def para_parts(paras, heads, lines, n):
     """Где у параграфа начало/конец посреди страницы и где блоки вопросов.
     Вопросы — все блоки темы с заголовком-вопросом (rules.QUESTIONS), каждый — до следующего заголовка в своей колонке.
     Последние подряд блоки-вопросы (в конце темы) идут до конца темы. Разминки в начале («Обдумайте») — rules.OTHER.
-    → {ключ: {"head": (стр, y) | None, "tail": (стр, y) | None, "q": [(стр, y_от, y_до, x_от, x_до)]}}"""
+    → {ключ: {"head": (стр, y) | None, "tail": (стр, y) | None, "q": [(стр, y_от, y_до, x_от, x_до)],
+       "x": {"think": [[куски блока], …]} — блоки-чтение rules.NAMED, только если есть}}"""
     order = sorted(paras, key=lambda k: (paras[k][0], heads.get(k, (0, 0))[1]))
     out = {}
     for j, k in enumerate(order):
@@ -712,9 +736,10 @@ def para_parts(paras, heads, lines, n):
         for pg in range(a, b + 1):
             def skip(y, pg=pg):
                 return (pg == hp and y <= hy) or (pg == np_ and ny is not None and y >= ny - 0.005)
-            found += [(pg, y, kind, x0) for y, kind, _, x0 in block_heads(lines.get(pg, []), skip)]
-        for i, (pg, y, kind, x0) in enumerate(found):
-            if kind != "q":
+            found += [(pg, y, kind, x0, text) for y, kind, text, x0 in block_heads(lines.get(pg, []), skip)]
+        for i, (pg, y, kind, x0, text) in enumerate(found):
+            name = named_block(text) if kind == "other" else None  # «Для размышления», «Сокровищница мудрости» — по запросу
+            if kind != "q" and not name:
                 continue
             # следующий заголовок — только в той же колонке («ДЛЯ ИНФОРМАЦИИ» справа не обрывает «ТВОРЧЕСКОЕ ЗАДАНИЕ» слева)
             col = column_of(lines.get(pg, []), x0)
@@ -723,9 +748,12 @@ def para_parts(paras, heads, lines, n):
                          and (column_of(lines.get(pg, []), f[3]) == col or abs(f[3] - x0) < 0.25)), None)
             if pg == np_ and ny is not None:
                 stop = min(stop, ny) if stop is not None else ny
-            for seg in block_extent(lines, pg, y, x0, stop, b if pg < b else pg, np_, ny):
-                part["q"].append(seg)
-        if part["head"] or part["tail"] or part["q"]:
+            if name:  # блок-чтение (рассказ, притча): от плашки до следующей плашки любого вида или конца темы
+                after = [(f[0], f[1]) for f in found[i + 1:]]
+                part.setdefault("x", {}).setdefault(name, []).append(reading_extent(lines, pg, y, after, b, np_, ny))
+            else:
+                part["q"] += block_extent(lines, pg, y, x0, stop, b if pg < b else pg, np_, ny)
+        if part["head"] or part["tail"] or part["q"] or part.get("x"):
             out[k] = part
     return out
 
@@ -777,6 +805,11 @@ def two_texts(ls):
 
 def crop_flag(im, box, ls, cut=(), kind="t"):
     """→ (пометка, выбросить?). ls — строки в вырезке, cut — строки, разрезанные краем."""
+    short = (box[3] - box[1]) < 0.06 * im.size[1]
+    if kind == "x":  # блок-чтение: текст бывает на картинке (изречение на «пергаменте») — выбрасываем только полоску с заголовком
+        if len(ls) < 2 and short:
+            return "только заголовок блока", True
+        return (f"край режет строку «{cut[0][4][:30]}»", False) if cut else (None, False)
     if not any(BODY.search(l[4]) for l in ls):
         return "нет ни одной строки текста (обрывок заголовка или рисунка)", True
     if kind == "q" and len(ls) < 2:
@@ -812,6 +845,148 @@ def review_notes():
             what = ("выбросил: " if r[4] else "пометил: ") + re.sub(r"\d+", "N", re.sub(r"\s*[(«].*$", "", r[3]))
             groups.setdefault(what, []).append(f"{r[0]} {r[1]}")
     return [f"вырезки — {what}: {len(v)} ({', '.join(v[:8])}{'…' if len(v) > 8 else ''})" for what, v in groups.items()]
+
+
+# ---------- коллаж тем ----------
+FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"  # пакет fonts-dejavu-core (books.yml)
+
+
+def _font(size):
+    from PIL import ImageFont
+    try:
+        return ImageFont.truetype(FONT, size)
+    except OSError:
+        return ImageFont.load_default()
+
+
+def opening_box(ls, hy):
+    """Где на странице «открытие» темы: от верха (или от заголовка, если выше текст прошлой темы) до первого блока
+    («Активирующие вопросы», «Сегодня на уроке») или первого абзаца под заголовком. → (y_от, y_до) или None"""
+    body = lambda l: len(l[4]) >= 45 and l[3] < 0.93  # строка абзаца, а не заголовка
+    top = 0.0 if not any(body(l) and l[3] < hy - 0.01 for l in ls) else gap_top(ls, hy)
+    below = [h[0] for h in block_heads(ls) if h[0] > hy + 0.02] + [l[1] for l in ls if body(l) and l[1] > hy + 0.02]
+    bottom = gap_top(ls, min(below)) if below else hy + 0.25
+    if below:  # значок плашки выше её текста — отступаем, но не в название темы
+        title_end = max((l[3] for l in ls if hy - 0.005 <= l[1] < min(below) - 0.005), default=hy)
+        bottom = max(title_end + 0.015, bottom - 0.05)
+    bottom = min(bottom, hy + 0.45, 0.93)
+    return (round(top, 4), round(bottom, 4)) if bottom - top >= 0.06 else None
+
+
+def topic_title(ls, hy):
+    """Название темы ЗАГЛАВНЫМИ на её первой странице: группа строк ЗАГЛАВНЫМИ (не плашки блоков) у заголовка."""
+    def caps(l):
+        t = re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4])
+        return len(t) >= 4 and t.isupper() and l[3] < 0.93 and not block_kind(l[4].strip())[0]
+    groups = []
+    for l in sorted((l for l in ls if caps(l)), key=lambda l: l[1]):
+        if groups and l[1] - groups[-1][-1][3] < 0.02:
+            groups[-1].append(l)
+        else:
+            groups.append([l])
+    if not groups:
+        return ""
+    at = [g for g in groups if any(abs(l[1] - hy) < 0.012 for l in g)]
+    above = [g for g in groups if g[-1][1] < hy - 0.012][::-1]  # ближние выше — первыми
+    for g in at + above + groups:  # заголовок нашёлся на плашке («СЕГОДНЯ НА УРОКЕ») — название выше неё
+        for i in range(1, len(g)):  # «СЕГОДНЯ / НА УРОКЕ» сразу под названием — плашка из двух строк, не название
+            if block_kind(g[i][4].strip(), g[i + 1][4].strip() if i + 1 < len(g) else "")[0]:
+                g = g[:i]
+                break
+        text = re.sub(r"\s+", " ", " ".join(l[4].strip() for l in g))
+        if not block_kind(text)[0] and not block_kind(g[0][4].strip(), g[1][4].strip() if len(g) > 1 else "")[0]:
+            return text[:160]
+    return ""
+
+
+def _wrap(d, text, font, width):
+    out, cur = [], ""
+    for w in text.split():
+        t = f"{cur} {w}".strip()
+        if cur and d.textlength(t, font=font) > width:
+            out.append(cur)
+            cur = w
+        else:
+            cur = t
+    return out + ([cur] if cur else [])
+
+
+def collage(pages, paras, heads, lines, title):
+    """Одна картинка со «входами» во все темы. Книга, где тема открывается картинкой с «ТЕМА N» и названием
+    (всемирная история), — эти «открытки»; тема открывается только заголовком (история Узбекистана) — свои карточки
+    с номером и названием. Только если заголовок найден у ≥ 60% тем (и их ≥ 5). → путь или None"""
+    from PIL import Image, ImageDraw
+    keys = sorted((k for k in paras if k in heads), key=lambda k: (heads[k][0], heads[k][1]))
+    if len(keys) < 5 or len(keys) < 0.6 * len(paras):
+        return None
+    boxes = {k: opening_box(lines.get(heads[k][0], []), heads[k][1]) for k in keys}
+    lift = sorted(heads[k][1] - b[0] for k, b in boxes.items() if b)
+    pictures = bool(lift) and lift[len(lift) // 2] >= 0.15  # над заголовком обычно картинка
+    CW, GAP, PAD, HEAD = (420 if pictures else 540), 14, 28, 96
+    probe_d = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    f_title, f_num = _font(21), _font(30)
+    cells = []
+    for k in keys:
+        pg, hy = heads[k]
+        ls = lines.get(pg, [])
+        if pictures:
+            box = boxes[k]
+            if not box:
+                continue
+            im = Image.open(pages[pg - 1]).convert("RGB")
+            W, H = im.size
+            cells.append((k, im.crop((0, int(box[0] * H), W, int(box[1] * H))),
+                          any(re.search(r"тема|mavzu|урок|§", cyr(l[4]).lower()) for l in ls if box[0] <= l[1] <= box[1])))
+        else:
+            name = topic_title(ls, hy)
+            if name:
+                cells.append((k, _wrap(probe_d, name, f_title, CW - 124)[:7], True))
+    if len(cells) < 5:
+        return None
+    if pictures:
+        ratio = sorted(c.height / c.width for _, c, _ in cells)[len(cells) // 2]  # высота ячейки — по средней «открытке»
+        CH = int(CW * ratio)
+    else:
+        CH = max(120, 40 + 28 * max(len(c) for _, c, _ in cells))
+    cols = min(range(2, 7), key=lambda c: abs(-(-len(cells) // c) * CH / (c * CW) - 1.3) + (0.3 if len(cells) % c == 1 else 0))
+    rows = -(-len(cells) // cols)
+    Wt, Ht = cols * CW + (cols - 1) * GAP + 2 * PAD, HEAD + rows * CH + (rows - 1) * GAP + 2 * PAD
+    sheet = Image.new("RGB", (Wt, Ht), (34, 39, 46))
+    d = ImageDraw.Draw(sheet)
+    d.text((PAD, PAD), title or "Книга", font=_font(38), fill=(240, 240, 240))
+    d.text((PAD, PAD + 48), f"Темы: {len(cells)}", font=_font(22), fill=(160, 170, 180))
+    mask = Image.new("L", (CW, CH), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, CW - 1, CH - 1), 16, fill=255)
+    for n, (k, body, has_num) in enumerate(cells):
+        cell = Image.new("RGB", (CW, CH), (250, 248, 243))
+        cd = ImageDraw.Draw(cell)
+        if pictures:
+            im = body.resize((CW, max(1, int(body.height * CW / body.width))))
+            if im.height > CH:  # выше ячейки — оставляем низ (там «ТЕМА N» и название), картинка сверху чуть короче
+                im = im.crop((0, im.height - CH, CW, im.height))
+            cell.paste(im, (0, (CH - im.height) // 2))
+        else:  # своя карточка: номер в круге слева, название справа
+            cd.rectangle((0, 0, 8, CH), fill=(231, 103, 80))
+            ty = (CH - 28 * len(body)) // 2
+            for i, line in enumerate(body):
+                cd.text((104, ty + i * 28), line, font=f_title, fill=(45, 55, 72))
+        if not has_num or not pictures:
+            cx, cy = (52, CH // 2) if not pictures else (38, 38)
+            cd.ellipse((cx - 30, cy - 30, cx + 30, cy + 30), fill=(231, 103, 80))
+            t = str(k)
+            f = f_num if len(t) <= 2 else _font(20)
+            box = cd.textbbox((0, 0), t, font=f)
+            cd.text((cx - (box[2] + box[0]) / 2, cy - (box[3] + box[1]) / 2), t, font=f, fill="white")
+        r, c = divmod(n, cols)
+        left = len(cells) - r * cols  # последний неполный ряд — по центру
+        shift = (cols - left) * (CW + GAP) // 2 if left < cols else 0
+        sheet.paste(cell, (PAD + shift + c * (CW + GAP), PAD + HEAD + r * (CH + GAP)), mask)
+    if max(sheet.size) > 2560:  # Telegram всё равно ужмёт до 2560 по большей стороне
+        sc = 2560 / max(sheet.size)
+        sheet = sheet.resize((int(sheet.width * sc), int(sheet.height * sc)), Image.LANCZOS)
+    path = f"{WORK}/collage.jpg"
+    sheet.save(path, quality=88)
+    return path
 
 
 def review_sheets(name):
@@ -898,7 +1073,59 @@ def crop_parts(pages, parts, lines=None):
         for j, (pg, y0, y1, x0, x1) in enumerate(part["q"]):
             f = cut("q", k, pg, y0, y1, f"{WORK}/pp/{safe}-q{j}.jpg", x0, x1)
             if f: files.append((k, "q", f))
+        # блоки-чтение: {вид: [[куски блока], …]}
+        blocks = [(name, n_, segs) for name, bl in part.get("x", {}).items() for n_, segs in enumerate(bl)]
+        for name, n_, segs in blocks:
+            for j, (pg, y0, y1, x0, x1) in enumerate(segs):
+                # плашка следующего блока, которую распознавание не прочитало (белые буквы на цветной полосе поверх фото)
+                bar = next((a for a, _ in color_bars(Image.open(pages[pg - 1])) if y0 + (0.035 if j == 0 else 0.01) < a < y1), None)
+                if bar is not None:  # значок плашки (круг) выше самой полосы — отступаем от неё, но не в строку над ней
+                    above = [l[3] for l in (lines or {}).get(pg, []) if l[3] < bar - 0.003]
+                    y1 = max(max(above, default=y0) + 0.006, bar - 0.022)
+                f = cut("x", k, pg, y0, y1, f"{WORK}/pp/{safe}-x{name}{n_}-{j}.jpg", x0, x1)
+                if f: files.append((k, "x:" + name, f))
+                if bar is not None:
+                    break
     return files
+
+
+def color_bars(im, minw=0.18):
+    """Цветные плашки-заголовки на странице: полоса одного цвета шириной ≥ minw страницы и высотой 0,8–4%,
+    хотя бы с одной стороны (сверху/снизу) — не цветное (так не путается с травой и небом на фото). → [(y_от, y_до)]"""
+    import numpy as np
+    W, H = im.size
+    a = np.asarray(im.convert("RGB").resize((600, max(1, int(H * 600 / W)))).convert("HSV")).astype(int)
+    h, col = a[..., 0], (a[..., 1] > 90) & (a[..., 2] > 110)
+    n = a.shape[0]
+    best, span = np.zeros(n), [(0, 0)] * n
+    for y in range(n):
+        if col[y].mean() < minw:
+            continue
+        run, hue0, st = 0, 0, 0
+        for x in range(600):
+            if col[y, x] and run and min(abs(h[y, x] - hue0), 256 - abs(h[y, x] - hue0)) < 12:
+                run += 1
+            elif col[y, x]:
+                run, hue0, st = 1, h[y, x], x
+            else:
+                run = 0
+            if run > best[y] * 600:
+                best[y], span[y] = run / 600, (st, x + 1)
+    out, y, m = [], 0, max(2, n // 200)
+    while y < n:
+        if best[y] < minw:
+            y += 1
+            continue
+        y2 = y
+        while y2 + 1 < n and best[y2 + 1] >= minw * 0.6:
+            y2 += 1
+        xa, xb = span[(y + y2) // 2]
+        above = col[max(0, y - m):y, xa:xb].mean() if y > 0 else 0.0
+        below = col[y2 + 1:y2 + 1 + m, xa:xb].mean() if y2 + 1 < n else 0.0
+        if 0.008 <= (y2 - y + 1) / n <= 0.04 and min(above, below) < 0.3:
+            out.append((round(y / n, 4), round((y2 + 1) / n, 4)))
+        y = y2 + 1
+    return out
 
 
 def toc_paras(lines, n, offset):
@@ -1793,10 +2020,14 @@ def main():
     # и книга в хранилище учебников (ветка library); при повторной обработке — тоже (досортирует «Разобрать»)
     import library
     meta = library.meta(path, name)
-    if not meta.get("year") and re.fullmatch(r"(?:19|20)\d\d", os.environ.get("BOOK_YEAR", "")):
-        meta["year"] = int(os.environ["BOOK_YEAR"])  # года в книге нет — его указал владелец (кнопка «📅 Год издания»)
+    # указал владелец: «2022» (кнопка «📅 Год издания» — года в книге нет), «2022|1» / «|1» — ещё и часть («📘 Часть»)
+    told = re.fullmatch(r"((?:19|20)\d\d)?(?:\|(\d))?", os.environ.get("BOOK_YEAR", "").strip()) or None
+    if told and told.group(1) and not meta.get("year"):
+        meta["year"] = int(told.group(1))
+    if told and told.group(2) and int(told.group(2)):
+        meta["part"] = int(told.group(2))
     spot, known = library.place(meta, name)
-    title = os.path.basename(spot)[:-4] if known else None
+    title = os.path.basename(spot)[:-4] if known and "/Другое/" not in spot else None
     shelf = library.put(path, name, REPO, os.environ.get("GH_TOKEN", ""), WORK, meta=meta)
     log("хранилище:", json.dumps(shelf, ensure_ascii=False))
     size = os.path.getsize(path)
@@ -1856,6 +2087,8 @@ def main():
             c = para_crops.setdefault(k, {})
             if what == "q":
                 c.setdefault("q", []).append(fid)
+            elif what.startswith("x:"):
+                c.setdefault("x", {}).setdefault(what[2:], []).append(fid)
             else:
                 c[what] = fid
     log("частей параграфов:", len(pfiles), "с вопросами:", sum(1 for c in para_crops.values() if c.get("q")))
@@ -1885,8 +2118,14 @@ def main():
             if fid is None:
                 continue
             icon_list.append({"fid": fid, "count": cnt, "names": []})
+    col = None
+    try:  # коллаж тем — кнопка «🖼 Коллаж» в карточке; не вышел — книга без него
+        path = collage(pages, paras, heads, lines, title or name) if heads else None
+        col = upload([path])[0] if path else None
+    except Exception as e:  # noqa: BLE001
+        log("коллаж не вышел:", e)
     fids = save_fids()
-    report({"id": BOOK_ID, "ok": True, "fids": fids, "name": name, "size": size, "asset": asset, "pages": ids, "sha": sha, "squeeze": squeeze,
+    report({"id": BOOK_ID, "ok": True, "fids": fids, "collage": col, "name": name, "size": size, "asset": asset, "pages": ids, "sha": sha, "squeeze": squeeze,
             "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind, "paraCrops": para_crops, "paraAlias": alias, "structNotes": len(notes) + search_n, "library": shelf, "title": title,
             "failedPages": failed_pages, "failedTasks": failed_tasks, "search": send_search(search)})
     review_sheets(name)  # после отчёта: бот уже ответил, листы — только для ИИ

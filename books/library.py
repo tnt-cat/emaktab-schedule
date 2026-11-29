@@ -106,13 +106,17 @@ def meta(pdf, filename=""):
 
 
 def place(m, filename):
-    """Путь в хранилище. Всё узнали — «N класс/Название - N класс (год).pdf», иначе «Разобрать/<исходное имя>»."""
-    if m["subject"] and m["grade"] and m["year"]:
-        return f"{ROOT}/{m['grade']} класс/{m['subject']} - {m['grade']} класс ({m['year']}).pdf", True
-    if m["subject"] and m["grade"]:  # года в книге нет (английский 10, Prepare) — без года, но в свой класс (год не выдумываем)
-        return f"{ROOT}/{m['grade']} класс/{m['subject']} - {m['grade']} класс.pdf", True
+    """Путь в хранилище. Всё узнали — «N класс/Название - N класс (год).pdf» (часть — «…, часть 1 (год)»),
+    не школьный учебник (ни предмета, ни класса) — «Другое/<исходное имя>», иначе «Разобрать/<исходное имя>»."""
     safe = re.sub(r"[\\/:*?\"<>|]+", "_", os.path.basename(filename) or "книга.pdf")
-    return f"{ROOT}/Разобрать/{safe if safe.lower().endswith('.pdf') else safe + '.pdf'}", False
+    safe = safe if safe.lower().endswith('.pdf') else safe + '.pdf'
+    if m["subject"] and m["grade"]:  # года в книге нет (английский 10, Prepare) — без года, но в свой класс (год не выдумываем)
+        part = f", часть {m['part']}" if m.get("part") else ""  # литература 10 — две части (номер указал владелец)
+        year = f" ({m['year']})" if m["year"] else ""
+        return f"{ROOT}/{m['grade']} класс/{m['subject']} - {m['grade']} класс{part}{year}.pdf", True
+    if not m["subject"] and not m["grade"]:  # не школьный учебник (математика Усманова) — владелец, 29.11: папка «Другое»
+        return f"{ROOT}/Другое/{safe}", True
+    return f"{ROOT}/Разобрать/{safe}", False
 
 
 README_HEAD = """# 📚 Хранилище учебников
@@ -123,7 +127,9 @@ README_HEAD = """# 📚 Хранилище учебников
 ## Названия
 Шаблон: **Название - N класс (год издания).pdf** — по-русски, даже если книга на узбекском или английском.
 Год — по титульному листу («Ташкент — 2022»). Сокращения: **ОГП** (Основы государства и права), **НДП** (Начальная допризывная подготовка).
-Если бот не узнал предмет, класс или год — книга лежит в папке «Разобрать» с исходным именем.
+Книга из двух частей — «Название - N класс, часть 1 (год).pdf» (номер части бот спрашивает кнопкой).
+Не школьный учебник (ни предмета, ни класса) — в папке «Другое» с исходным именем.
+Если бот узнал не всё (например, класс есть, а предмета нет) — книга лежит в папке «Разобрать» с исходным именем.
 """
 
 
@@ -192,9 +198,11 @@ def put(pdf, filename, repo, token, work, url=None, meta=None):
             tree = run(["git", "-c", "core.quotePath=false", "ls-tree", "-r", "-l", "-z", "HEAD"], d).stdout  # русские имена как есть
             files = [(e.split("\t", 1)[1], int(e.split()[3])) for e in tree.split("\0") if "\t" in e and e.split()[3].isdigit()]
             # раньше лежала в «Разобрать» или без года — теперь знаем больше, старый файл убираем
-            olds = [place({"subject": None, "grade": None, "year": None}, filename)[0]] + \
-                ([place({**m, "year": None}, filename)[0]] if m.get("year") else []) if ok else []
-            stray = next((o for o in olds if o != path and any(p == o for p, _ in files)), None)
+            base = os.path.basename(place({"subject": None, "grade": None, "year": None}, filename)[0])
+            olds = [f"{ROOT}/Разобрать/{base}", f"{ROOT}/Другое/{base}"] + \
+                ([place({**m, "year": None}, filename)[0]] if m.get("year") else []) + \
+                ([place({**m, "part": None}, filename)[0], place({**m, "part": None, "year": None}, filename)[0]] if m.get("part") else []) if ok else []
+            stray = next((o for o in olds if o != path and any(p == o for p, _ in files)), None)  # одна старая копия за раз
             have = any(p == path for p, _ in files)
             if have and not stray:
                 return {**rep, "st": "exists"}
