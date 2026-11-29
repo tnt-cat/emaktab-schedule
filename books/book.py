@@ -909,7 +909,8 @@ def structure_notes(paras, heads, parts, lines, kind, n):
         p, nx = pages_of[k][0]
         notes.append(f"Незнакомый заголовок «{seen[k]}» — в {len(where[k])} темах (стр. {p}, дальше: «{nx}»). Вопросы это или нет?")
     with_q = [k for k in paras if parts.get(k, {}).get("q")]
-    if len(with_q) < 0.5 * len(paras):
+    # меньше 20% — в книге просто нет блоков вопросов (русский язык 10: упражнения со значками) — это не непонятное
+    if 0.2 * len(paras) <= len(with_q) < 0.5 * len(paras):
         missing = [k for k in paras if k not in with_q][:12]
         notes.append(f"Блок вопросов найден только в {len(with_q)} из {len(paras)} тем (нет в: {', '.join(missing)}).")
     if kind == "toc" and len(heads) < 0.8 * len(paras):
@@ -1012,13 +1013,17 @@ def find_tasks(lines):
                 m = BARE.match(t)
                 # «5 класс», «12 лет» без точки — не задание; без точки берём только номера вида 4.17
                 if m and ("." in m.group(1) or re.match(r"^\d{1,3}\s*[.)]", t)):
-                    bare.setdefault(i, []).append((m.group(1), x0, y0))
+                    bare.setdefault(i, []).append((m.group(1), x0, y0, bool(re.match(r"^\d{1,3}\s*\)", t))))
     total = sum(len(v) for v in explicit.values())
     if total >= 10:
         return explicit
     # «5.» в начале строки — только у левого края колонки и по порядку (чтобы не ловить пункты внутри задания)
     out = {}
     for i, items in bare.items():
+        # «3. Укажите строку…» и под ним «1) хорошо, плохо; 2) …» — «1)» это варианты ответа, а не задания
+        if any(not it[3] for it in items):
+            items = [it for it in items if not it[3]]
+        items = [it[:3] for it in items]
         lefts = [l[0] for l in lines[i]]
         col_lefts = [min([x for x in lefts if x < 0.45] or [1]), min([x for x in lefts if x >= 0.45] or [1])]
         good = [it for it in items if any(abs(it[1] - c) < 0.03 for c in col_lefts)]
@@ -1520,11 +1525,14 @@ def main():
         log("сжатие:", json.dumps(squeeze, ensure_ascii=False))
     if squeeze and cancelled():  # сжатие могло идти несколько минут
         return
-    shelf = None
-    if not again:  # новая книга — сама в хранилище учебников (ветка library) с нормальным названием
-        import library
-        shelf = library.put(path, name, REPO, os.environ.get("GH_TOKEN", ""), WORK)
-        log("хранилище:", json.dumps(shelf, ensure_ascii=False))
+    # название по титулу («Русский язык - 10 класс (2022)») — в карточку бота вместо имени файла,
+    # и книга в хранилище учебников (ветка library); при повторной обработке — тоже (досортирует «Разобрать»)
+    import library
+    meta = library.meta(path, name)
+    spot, known = library.place(meta, name)
+    title = os.path.basename(spot)[:-4] if known else None
+    shelf = library.put(path, name, REPO, os.environ.get("GH_TOKEN", ""), WORK, meta=meta)
+    log("хранилище:", json.dumps(shelf, ensure_ascii=False))
     size = os.path.getsize(path)
     asset_path, asset = to_release(path, sha, replace=again and bool(squeeze) and squeeze.get("st") == "done")
     progress(20, "рисую страницы")
@@ -1539,6 +1547,11 @@ def main():
     log("страниц:", len(pages))
     offset, paras, lines, para_kind, heads = analyse(asset_path, pages)
     parts = para_parts(paras, heads, lines, len(pages)) if heads else {}
+    if parts and sum(1 for p in parts.values() if p["q"]) < 0.2 * len(paras):
+        # блоки «вопросов» нашлись меньше чем в 20% тем — в этой книге их просто нет (русский язык 10: упражнения
+        # со значками), а найденное — ложное («Вопросы: какой? какая?» в таблице) — не вырезаем
+        for p in parts.values():
+            p["q"] = []
     alias = lesson_ranges(paras, heads, lines)  # «УРОК 1–2»: п2 → п1
     progress(45, "готовлю поиск по словам")
     search = build_search(asset_path, pages)
@@ -1608,7 +1621,7 @@ def main():
             icon_list.append({"fid": fid, "count": cnt, "names": []})
     fids = save_fids()
     report({"id": BOOK_ID, "ok": True, "fids": fids, "name": name, "size": size, "asset": asset, "pages": ids, "sha": sha, "squeeze": squeeze,
-            "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind, "paraCrops": para_crops, "paraAlias": alias, "structNotes": len(notes) + search_n, "library": shelf,
+            "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind, "paraCrops": para_crops, "paraAlias": alias, "structNotes": len(notes) + search_n, "library": shelf, "title": title,
             "failedPages": failed_pages, "failedTasks": failed_tasks, "search": send_search(search)})
     review_sheets(name)  # после отчёта: бот уже ответил, листы — только для ИИ
 

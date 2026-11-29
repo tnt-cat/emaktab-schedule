@@ -796,6 +796,28 @@ check('…«Обработал заново» — в том же сообщен�
     && /<td>📄 Страницы<\/td><td><b>2<\/b>/.test(text(card)) && /💾 Размер/.test(text(card)) && /Как спросить/.test(text(card)) && !/\.pdf/.test(text(card)));
   await bot.handleUpdate(cb('bkm')); c = take();
   check('Карточка книги → «◀ Книги»: меню книг (даже из карточки другого вида)', c.some((x) => /Книги на GitHub/.test(text(x))));
+  { // новая версия обработки: бот сам перечитывает все книги, тихо; в конце одно сообщение, копии убраны, «что проверить»
+    const keep = { ...(await storage.get('book:zz2')) };
+    await storage.delete('bookV'); await storage.delete('bookBatch');
+    for (const k of (await storage.list({ prefix: 'bookjob:' })).keys()) await storage.delete(k);
+    await storage.put('book:zz2', { ...keep, title: 'Химия - 10 класс (2022)' });
+    await storage.put('book:zz4', { ...keep, id: 'zz4', asset: 44, at: 1, title: undefined, name: 'kimyo.pdf' });
+    await storage.delete('tst:seen:books');
+    server.gh.length = 0;
+    const started = await bot.bookAutoUpdate(); c = take();
+    const ids = server.gh.filter((g) => g.body?.inputs).map((g) => g.body.inputs.id);
+    check('Новая версия книг: перечитывает все сам, без сообщений', started && ids.includes('zz2') && ids.includes('zz4') && !c.some((x) => x.method === 'sendMessage'));
+    check('…второй раз (та же версия) — не перечитывает', (await bot.bookAutoUpdate()) === false);
+    await bot.bookDone({ id: 'zz2', ok: true, name: 'химия.pdf', size: 1, asset: 12, pages: ['A', 'B'], offset: 0, paras: { 1: [1, 2], 2: [2, 2] }, title: 'Химия - 10 класс (2022)' }); c = take();
+    check('…готова одна — тишина', !c.some((x) => x.method === 'sendMessage' || x.method === 'editMessageText'));
+    await bot.bookDone({ id: 'zz4', ok: true, name: 'kimyo.pdf', size: 1, asset: 45, pages: ['C', 'D'], offset: 0, paras: { 1: [1, 2] }, title: 'Химия - 10 класс (2022)' });
+    for (const [id, it] of Object.entries((await storage.get('bookBatch')).items)) if (it.s === 'wait') await bot.bookDone({ id, ok: true, name: 'x.pdf', size: 1, asset: 46, pages: ['E'], offset: 0, paras: {} });
+    c = take();
+    const fin = c.find((x) => x.method === 'sendMessage' && /перечитал сам/.test(text(x)));
+    check('…все готовы — одно сообщение «Книги перечитал сам», копия убрана (осталась лучше разобранная)', !!fin && /Убрал копии/.test(text(fin)) && /Kimyo/.test(text(fin))
+      && !(await storage.get('book:zz4')) && !!(await storage.get('book:zz2')));
+    check('…карточка: название по титулу вместо имени файла', /Химия - 10 класс \(2022\)/.test(bot.bookCardHtml(await storage.get('book:zz2'))));
+  }
   await storage.delete('book:zz2');
   bot.demoDelay = 0;
   await bot.bookBatchDemo(); c = take();

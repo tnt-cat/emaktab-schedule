@@ -151,9 +151,10 @@ def run(cmd, cwd=None, check=True):
     return r
 
 
-def put(pdf, filename, repo, token, work, url=None):
-    """Положить книгу в хранилище. → {'path', 'st': 'added'|'exists'|'sort'|'big'|'error', 'note'}"""
-    m = meta(pdf, filename)
+def put(pdf, filename, repo, token, work, url=None, meta=None):
+    """Положить книгу в хранилище. → {'path', 'st': 'added'|'exists'|'sort'|'big'|'error', 'note'}
+    Книга узнана, а раньше лежала в «Разобрать» (под своим именем файла) — оттуда убирается."""
+    m = meta if meta is not None else globals()["meta"](pdf, filename)
     path, ok = place(m, filename)
     rep = {"path": path, "st": "added" if ok else "sort", "meta": m}
     if os.path.getsize(pdf) > 95 * 1024 * 1024:
@@ -168,9 +169,26 @@ def put(pdf, filename, repo, token, work, url=None):
         for attempt in range(4):
             tree = run(["git", "-c", "core.quotePath=false", "ls-tree", "-r", "-l", "-z", "HEAD"], d).stdout  # русские имена как есть
             files = [(e.split("\t", 1)[1], int(e.split()[3])) for e in tree.split("\0") if "\t" in e and e.split()[3].isdigit()]
-            if any(p == path for p, _ in files):
+            stray = place({"subject": None, "grade": None, "year": None}, filename)[0] if ok else None
+            stray = stray if stray and any(p == stray for p, _ in files) else None
+            have = any(p == path for p, _ in files)
+            if have and not stray:
                 return {**rep, "st": "exists"}
             run(["git", "read-tree", "HEAD"], d)
+            if stray:  # была в «Разобрать» — теперь знаем, куда
+                run(["git", "rm", "-q", "--cached", stray], d)
+                files = [(p, sz) for p, sz in files if p != stray]
+            if have:
+                with open(os.path.join(d, "README.md"), "w") as f:
+                    f.write(readme(files))
+                run(["git", "add", "README.md"], d)
+                run(["git", "commit", "-q", "-m", f"Хранилище: убрал из «Разобрать» {os.path.basename(stray)[:-4]}"], d)
+                if run(["git", "push", "-q", "origin", f"HEAD:{BRANCH}"], d, check=False).returncode == 0:
+                    return {**rep, "st": "exists"}
+                time.sleep(3 * (attempt + 1))
+                run(["git", "fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", BRANCH], d)
+                run(["git", "reset", "-q", "--soft", "FETCH_HEAD"], d)
+                continue
             os.makedirs(os.path.join(d, os.path.dirname(path)), exist_ok=True)
             with open(pdf, "rb") as src, open(os.path.join(d, path), "wb") as dst:
                 dst.write(src.read())

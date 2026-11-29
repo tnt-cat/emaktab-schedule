@@ -13,6 +13,9 @@ const CHANNEL_HELP = 'Как подключить канал:\n1. Создай �
   + 'Бот сам поймёт, что его добавили, и напишет сюда.';
 
 export const BOOKS_LIMIT = 2 * 1024 ** 3; // 2 ГБ на все книги
+// Версия обработки книг (book.py, rules.py, library.py). Поменял обработку — подними: после выкладки бот САМ
+// перечитает все книги (тихо, одно сообщение в конце), владельцу не нужно жать «🔄 Обновить все книги».
+export const BOOK_V = '29.11-g';
 const TG_LIMIT = 20 * 1024 * 1024;        // столько бот может скачать из Telegram
 const MAX_PAGES = 40;                     // больше за раз не присылаем
 
@@ -565,6 +568,7 @@ export const bookMethods = {
           paraCrops: data.paraCrops || {}, paraAlias: data.paraAlias || {}, structNotes: data.structNotes || 0,
           ...(data.squeeze ? { squeeze: data.squeeze } : {}), ...(data.sha && !old.sha ? { sha: data.sha } : {}),
           ...(data.squeeze?.st === 'done' && data.size ? { size: data.size } : {}), ...(data.fids ? { fids: data.fids } : {}),
+          ...(data.title ? { title: data.title } : {}), ...(data.library ? { library: data.library } : {}),
         };
         await this.s.put(`book:${data.id}`, upd);
         if (data.search) await this.saveBookSearch(data.id, data.search);
@@ -586,6 +590,7 @@ export const bookMethods = {
       taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons: data.icons || [],
       failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0, paraCrops: data.paraCrops || {}, paraAlias: data.paraAlias || {}, structNotes: data.structNotes || 0,
       ...(data.sha ? { sha: data.sha } : {}), ...(data.squeeze ? { squeeze: data.squeeze } : {}), ...(data.library ? { library: data.library } : {}),
+      ...(data.title ? { title: data.title } : {}), // «Русский язык - 10 класс (2022)» — по титулу, вместо имени файла
       ...(data.fids ? { fids: data.fids } : {}), // <id>.fids.json в релизе — какие картинки уже в Telegram (повторная обработка их не грузит)
     };
     await this.s.put(`book:${book.id}`, book);
@@ -647,7 +652,66 @@ export const bookMethods = {
     b.items[id] = { ...b.items[id], ...patch };
     await this.s.put('bookBatch', b);
     await this.batchShow(b);
+    if (b.kind === 'auto' && Object.values(b.items).every((it) => it.s !== 'wait')) await this.bookAutoDone();
     return true;
+  },
+
+  // Перечитать все книги на GitHub. → id запущенных
+  async reprocessAll(channel) {
+    const list = (await this.books()).filter((b) => b.kind !== 'collection' && b.asset);
+    const ids = [];
+    for (const book of list) {
+      if (await this.s.get(`bookjob:${book.id}`)) continue; // уже идёт
+      const job = { id: book.id, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, squeeze: !book.squeeze, at: Date.now(), tries: 0 };
+      await this.s.put(`bookjob:${book.id}`, job);
+      if ((await this.dispatchBook(job, channel)).ok) ids.push(book.id);
+      else await this.s.delete(`bookjob:${book.id}`);
+    }
+    return ids;
+  },
+
+  // После выкладки с новой версией обработки (BOOK_V) — бот сам перечитывает все книги, тихо.
+  // Ход не показывается; в конце одно сообщение (и тогда же — что проверить в книгах).
+  async bookAutoUpdate() {
+    if (this.lite || this.sandbox || !this.env.GH_TOKEN) return false;
+    if ((await this.s.get('bookV')) === BOOK_V) return false;
+    const channel = await this.s.get('bookChannel');
+    if (!channel) return false;
+    await this.s.put('bookV', BOOK_V);
+    const ids = await this.reprocessAll(channel);
+    if (!ids.length) return false;
+    await this.s.put('bookBatch', { kind: 'auto', msgId: null, items: Object.fromEntries(ids.map((id) => [id, { s: 'wait' }])), at: Date.now() });
+    return true;
+  },
+
+  // Все книги перечитались сами: убрать копии одной и той же книги, сказать итог, прислать «что проверить»
+  async bookAutoDone() {
+    const twins = await this.bookTwinScan();
+    const b = await this.s.get('bookBatch');
+    if (b?.kind === 'auto') await this.s.put('bookBatch', { ...b, kind: 'autodone' });
+    const { text, markup } = await this.batchHtml({ ...b, kind: 'auto' });
+    await this.tg.send(this.owner, text + (twins.length ? `\n\n🗑 Убрал копии (такая же книга уже есть): ${twins.map((t) => `«${esc(t)}»`).join(', ')}` : ''), { reply_markup: markup });
+    await this.announceChecks?.().catch(() => {});
+  },
+
+  // Одна и та же книга двумя записями (разные файлы — например, сжатый и нет): одинаковое название по титулу и число страниц.
+  // Оставляем ту, где тем больше (лучше разобралась), при равенстве — старшую. → названия убранных
+  async bookTwinScan() {
+    const all = (await this.books()).filter((b) => b.title && b.pages?.length && b.kind !== 'collection');
+    const groups = {};
+    for (const b of all) (groups[`${b.title}|${b.pages.length}`] ||= []).push(b);
+    const gone = [];
+    for (const g of Object.values(groups)) {
+      if (g.length < 2) continue;
+      g.sort((x, y) => Object.keys(y.paras || {}).length - Object.keys(x.paras || {}).length || (x.at || 0) - (y.at || 0));
+      for (const b of g.slice(1)) {
+        if (await this.s.get(`bookjob:${b.id}`)) continue;
+        await this.ghDeleteAsset(b.asset); await this.ghDeleteAsset(b.fids);
+        await this.s.delete(`book:${b.id}`); await this.dropBookSearch(b.id);
+        gone.push(prettyName(b.name));
+      }
+    }
+    return gone;
   },
 
   async batchHtml(b) {
@@ -663,7 +727,7 @@ export const bookMethods = {
       if (it.s === 'ok' && book) return { text: `🔄 <b>Обработал заново</b>\n\n${bookIc(book)} <b>${bookTitle(book)}</b>\n${this.bookStats(book)}`, markup: kb([[btn('📖 Карточка книги', `bo:${id}`), btn('◀ Книги', 'bkm')]]) };
       return { text: `❌ <b>Не получилось обработать заново</b>\n\n${esc(it.err || '')}`, markup: kb([[btn('🔄 Повторить', `brp:${id}`)], [btn('◀ Книги', 'bkm')]]) };
     }
-    const title = { upd: ['🔄 Обновляю книги', '✅ Книги обновлены'], one: ['🔄 Обрабатываю заново', ''], search: ['🔎 Читаю книги для поиска', '🔎 Поиск по словам готов'] }[b.kind] || ['⏳ Обработка', '✅ Готово'];
+    const title = { upd: ['🔄 Обновляю книги', '✅ Книги обновлены'], auto: ['🔄 Перечитываю книги', '✅ Книги перечитал сам — новая версия разбора'], one: ['🔄 Обрабатываю заново', ''], search: ['🔎 Читаю книги для поиска', '🔎 Поиск по словам готов'] }[b.kind] || ['⏳ Обработка', '✅ Готово'];
     const line = (id) => {
       const it = b.items[id], book = books[id];
       const name = book ? `${bookIc(book)} <b>${bookTitle(book)}</b>` : '📚 <b>Книга</b>';
@@ -719,6 +783,7 @@ export const bookMethods = {
   },
 
   async batchShow(b) {
+    if (b.kind === 'auto' || b.kind === 'autodone') return; // сам перечитывает — ход не показываем, итог шлёт bookAutoDone
     const { text, markup } = await this.batchHtml(b);
     if (b.msgId) {
       const r = await this.tg.call('editMessageText', { chat_id: this.owner, message_id: b.msgId, text, parse_mode: 'HTML', reply_markup: markup });
@@ -1214,7 +1279,7 @@ export const bookMethods = {
   // head — строка над карточкой («✅ Книга готова», «♻️ Заменил»…)
   bookCardHtml(b, head = '') {
     let h = head ? `<p><b>${head}</b></p>` : '';
-    h += `<p><b>${bookIc(b)} ${bookTitle(b)}</b></p><p><i>${esc(prettyName(b.name))}</i></p>`;
+    h += `<p><b>${bookIc(b)} ${bookTitle(b)}</b></p><p><i>${esc(b.title || prettyName(b.name))}</i></p>`;
     if (b.kind === 'collection') {
       const its = b.items || [];
       const paras = [...new Set(its.map((i) => i.p).filter(Boolean))];
@@ -1365,14 +1430,7 @@ export const bookMethods = {
       case 'brpa!': { // обновить все книги разом (после новой версии обработки)
         const channel = await this.s.get('bookChannel');
         if (!channel) { await this.reply(`📦 Сначала подключи канал.\n\n${CHANNEL_HELP}`); return true; }
-        const list = (await this.books()).filter((b) => b.kind !== 'collection' && b.asset);
-        const ids = [];
-        for (const book of list) {
-          const job = { id: book.id, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, squeeze: !book.squeeze, at: Date.now(), tries: 0 };
-          await this.s.put(`bookjob:${book.id}`, job);
-          if ((await this.dispatchBook(job, channel)).ok) ids.push(book.id);
-          else await this.s.delete(`bookjob:${book.id}`);
-        }
+        const ids = await this.reprocessAll(channel);
         if (!ids.length) { await editText('⚠️ Не смог запустить обработку на GitHub.'); return true; }
         await this.batchStart('upd', ids, null);
         const s = await this.booksMenu();

@@ -1407,6 +1407,7 @@ export class BotLogic {
       await this.s.put('mig:emojiOn', true);
     }
     await this.bookDupScan().catch((e) => console.log('bookDupScan', e)); // один раз: дубли книг на GitHub
+    await this.bookAutoUpdate().catch((e) => console.log('bookAutoUpdate', e)); // новая версия обработки книг — перечитать все самому
     await this.announceChecks().catch(() => {});
     // /pult — скрытая команда: ни в одном меню её нет (убираем старые личные меню с ней)
     await this.setAdminCommands(this.owner);

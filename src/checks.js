@@ -160,6 +160,7 @@ export const testMethods = {
     for (const [list, L] of Object.entries(LISTS)) {
       const { ver, items } = L.def();
       if (!items.length || (await this.s.get(L.seen)) === ver) continue;
+      if (list === 'books' && (await this.s.get('bookBatch'))?.kind === 'auto') continue; // книги ещё перечитываются — пришлём, когда готово
       await this.s.put(L.seen, ver);
       fresh.push(list);
     }
