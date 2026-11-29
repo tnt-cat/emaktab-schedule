@@ -24,6 +24,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
+from rules import block_kind, cyr, is_intro, squash  # noqa: E402  правила разбора (books/rules.py)
+
 TOKEN = os.environ["BOT_TOKEN"]
 OWNER = os.environ["OWNER_ID"]
 REPO = os.environ["GITHUB_REPOSITORY"]
@@ -310,11 +312,12 @@ def analyse(pdf, pages):
     paras, heads = find_paras(lines, n)
     kind = "para"
     if len(paras) < 3:
-        toc = toc_paras(lines, n, offset)
+        toc, titles = toc_paras(lines, n, offset)
         if len(toc) >= 3:
             paras, kind = toc, "toc"
     if kind == "toc":
-        heads = {}
+        heads = toc_heads(paras, titles, lines)  # заголовки тем — по названиям из оглавления
+        log("заголовков тем по оглавлению:", len(heads), "из", len(paras))
     log("параграфов:", len(paras), kind)
     return offset, paras, lines, kind, heads
 
@@ -349,7 +352,7 @@ def find_paras(lines, n):
         ls = lines[i]
         chap = None
         for j, (x0, y0, x1, y1, text) in enumerate(ls):
-            t = text.strip()
+            t = cyr(text.strip())  # «TЕМА» с латинской T → «ТЕМА»
             c = chapter_num(t)
             if c and len(t) < 80:
                 chap = c
@@ -419,9 +422,65 @@ QUESTIONS = re.compile(r"(?i)^(?:\W{0,3})(?:вопросы\s+и\s+задания
                        r"проверь(?:те)?\s+себя|задания|savol(?:lar)?\s+va\s+topshiriq\w*|savol\w*|o['ʻ‘’`]z-?o['ʻ‘’`]zingizni\s+tekshiring|questions)\b\W*$")
 
 
+def gap_top(ls, y):
+    """Граница над строкой на высоте y: посередине промежутка до строки выше (не впритык к буквам), но не выше 2% страницы."""
+    above = [l[3] for l in ls if l[3] <= y + 0.003 and l[1] < y - 0.006]
+    if not above:
+        return max(0.0, y - 0.02)
+    b = max(above)
+    return max((b + y) / 2, y - 0.02)
+
+
+def next_piece(ls, l, taken):
+    """Продолжение заголовка: кусок той же строки правее или строка прямо под ней."""
+    x0, y0, x1, y1 = l[:4]
+    right = [(i, m) for i, m in enumerate(ls) if i not in taken and abs(m[1] - y0) < 0.006 and 0 <= m[0] - x1 < 0.06 and len(m[4]) <= 40]
+    if right:
+        return min(right, key=lambda b: b[1][0])
+    def under(m):  # прямо под ней: перекрываются по ширине хотя бы наполовину более короткой строки
+        return min(x1, m[2]) - max(x0, m[0]) >= 0.5 * min(x1 - x0, m[2] - m[0])
+    below = [(i, m) for i, m in enumerate(ls) if i not in taken and -0.015 <= m[1] - y1 < 0.03 and m[1] > y0 + 0.004 and len(m[4]) <= 40 and under(m)]
+    return min(below, key=lambda b: b[1][1]) if below else (None, None)
+
+
+def block_heads(ls, skip=lambda y: False, consumed=None):
+    """Заголовки блоков на странице: [(y, 'q'|'other', текст, x0)] (см. rules.py).
+    Заголовок бывает из 1–3 кусков («ДЛЯ / САМОСТОЯТЕЛЬНОЙ / РАБОТЫ») — берём самый длинный подходящий.
+    consumed — сюда кладутся номера строк, ушедших в заголовки (для журнала непонятного)."""
+    out, used_ids = [], set() if consumed is None else consumed
+    for j, l in enumerate(ls):
+        if j in used_ids or len(l[4].strip()) > 60:
+            continue
+        chain = [(j, l)]
+        while len(chain) < 3:
+            i2, m = next_piece(ls, chain[-1][1], {c[0] for c in chain} | used_ids)
+            if m is None:
+                break
+            chain.append((i2, m))
+        for size in range(len(chain), 0, -1):
+            text = " ".join(m[4].strip() for _, m in chain[:size])
+            kind, _ = block_kind(text)
+            if kind:
+                if not skip(l[1]):
+                    out.append((l[1], kind, text, l[0]))
+                used_ids.update(i for i, _ in chain[:size])
+                break
+    return sorted(out)
+
+
+def column_of(ls, x0):
+    """Колонка, в которой стоит заголовок: вся ширина или левая/правая половина."""
+    if not two_columns(ls):
+        return (0.0, 1.0)
+    split = min([l[0] for l in ls if l[0] > 0.45] or [0.5]) - 0.008
+    return (0.0, split) if x0 < 0.45 else (split, 1.0)
+
+
 def para_parts(paras, heads, lines, n):
-    """Где у параграфа начало/конец посреди страницы и где блок «Вопросы и задания».
-    → {ключ: {"head": (стр, y) | None, "tail": (стр, y) | None, "q": [(стр, y_от, y_до)]}}"""
+    """Где у параграфа начало/конец посреди страницы и где блоки вопросов.
+    Вопросы — все блоки темы с заголовком-вопросом (rules.QUESTIONS), каждый — до следующего заголовка в своей колонке.
+    Последние подряд блоки-вопросы (в конце темы) идут до конца темы. Разминки в начале («Обдумайте») — rules.OTHER.
+    → {ключ: {"head": (стр, y) | None, "tail": (стр, y) | None, "q": [(стр, y_от, y_до, x_от, x_до)]}}"""
     order = sorted(paras, key=lambda k: (paras[k][0], heads.get(k, (0, 0))[1]))
     out = {}
     for j, k in enumerate(order):
@@ -429,24 +488,43 @@ def para_parts(paras, heads, lines, n):
         hp, hy = heads.get(k, (a, 0))
         nxt = order[j + 1] if j + 1 < len(order) else None
         np_, ny = heads.get(nxt, (None, None)) if nxt else (None, None)
-        part = {"head": (hp, hy) if hy > 0.15 else None,
-                "tail": (b, ny) if np_ == b and ny and ny > 0.12 else None, "q": []}
-        # блок вопросов: последний такой заголовок внутри параграфа
-        qs = None
+        part = {"head": (hp, round(gap_top(lines.get(hp, []), hy), 4)) if hy > 0.15 else None,
+                "tail": (b, round(gap_top(lines.get(b, []), ny), 4)) if np_ == b and ny and ny > 0.12 else None, "q": []}
+        found = []  # (стр, y, вид, x0)
         for pg in range(a, b + 1):
-            for x0, y0, x1, y1, t in lines.get(pg, []):
-                if pg == hp and y0 <= hy:
-                    continue
-                if pg == np_ and ny is not None and y0 >= ny - 0.005:
-                    continue
-                if len(t.strip()) <= 60 and QUESTIONS.match(t.strip()):
-                    qs = (pg, y0)
-        if qs:
-            for pg in range(qs[0], b + 1):
-                y_from = qs[1] - 0.01 if pg == qs[0] else 0.0
-                y_to = ny - 0.006 if pg == np_ and ny else 1.0
-                if y_to - y_from > 0.03:
-                    part["q"].append((pg, max(0.0, y_from), y_to))
+            def skip(y, pg=pg):
+                return (pg == hp and y <= hy) or (pg == np_ and ny is not None and y >= ny - 0.005)
+            found += [(pg, y, kind, x0) for y, kind, _, x0 in block_heads(lines.get(pg, []), skip)]
+        end_y = lambda pg: gap_top(lines.get(pg, []), ny) if pg == np_ and ny else 1.0  # noqa: E731
+        trailing = next((i for i in range(len(found)) if all(f[2] == "q" for f in found[i:])), None)
+        for i, (pg, y, kind, x0) in enumerate(found):
+            if kind != "q":
+                continue
+            ls = lines.get(pg, [])
+            col = column_of(ls, x0)
+            same_col = lambda f: f[0] == pg and f[1] > y + 0.01 and column_of(ls, f[3]) == col  # noqa: E731
+            nxt_h = next((f for f in found[i + 1:] if same_col(f)), None)
+            y_from = gap_top([l for l in ls if column_of(ls, l[0]) == col], y)
+            if nxt_h:
+                segs = [(pg, y_from, gap_top([l for l in ls if column_of(ls, l[0]) == col], nxt_h[1]))]
+            elif trailing is not None and i >= trailing:  # вопросы в конце темы — до конца темы
+                segs = [(pg, y_from, end_y(pg))] + [(p, 0.0, end_y(p)) for p in range(pg + 1, (found[i + 1][0] if i + 1 < len(found) else b) + 1)]
+                if i + 1 < len(found):
+                    segs = segs[:-1]  # дальше следующий блок-вопрос начнёт свой кусок
+                col = (0.0, 1.0) if len(segs) > 1 else col
+            else:
+                segs = [(pg, y_from, end_y(pg))]
+            for p, y0, y1 in segs:
+                ls_p = lines.get(p, [])
+                inside = [l for l in ls_p if l[1] >= y0 - 0.002 and l[3] <= y1 + 0.002 and l[3] < 0.93]  # без колонтитула
+                c = col
+                if c != (0.0, 1.0) and any(l[0] < c[0] - 0.03 or l[2] > c[1] + 0.03 for l in inside if l[0] < c[1] and l[2] > c[0]):
+                    c = (0.0, 1.0)  # строки блока пересекают середину — это не колонка (рядом просто рисунок)
+                body = [l[3] for l in inside if l[0] < c[1] and l[2] > c[0]]
+                if body:
+                    y1 = min(y1, max(body) + 0.015)  # низ — по последней строке, без полосы с номером страницы
+                if y1 - y0 > 0.03:
+                    part["q"].append((p, round(max(0.0, y0), 4), round(y1, 4), round(c[0], 4), round(c[1], 4)))
         if part["head"] or part["tail"] or part["q"]:
             out[k] = part
     return out
@@ -457,10 +535,10 @@ def crop_parts(pages, parts):
     from PIL import Image
     os.makedirs(f"{WORK}/pp", exist_ok=True)
     files = []  # (ключ, вид, путь)
-    def cut(pg, y0, y1, path):
+    def cut(pg, y0, y1, path, x0=0.0, x1=1.0):
         im = Image.open(pages[pg - 1])
         W, H = im.size
-        box = (0, max(0, int(y0 * H)), W, min(H, int(y1 * H)))
+        box = (int(x0 * W), max(0, int(y0 * H)), int(x1 * W), min(H, int(y1 * H)))
         if box[3] - box[1] < 40:
             return None
         im.crop(box).convert("RGB").save(path, quality=86)
@@ -468,19 +546,15 @@ def crop_parts(pages, parts):
     for k, part in parts.items():
         safe = k.replace(".", "_")
         if part["head"]:
-            f = cut(part["head"][0], part["head"][1] - 0.012, 1.0, f"{WORK}/pp/{safe}-h.jpg")
+            f = cut(part["head"][0], part["head"][1], 1.0, f"{WORK}/pp/{safe}-h.jpg")
             if f: files.append((k, "head", f))
         if part["tail"]:
-            f = cut(part["tail"][0], 0.0, part["tail"][1] - 0.006, f"{WORK}/pp/{safe}-t.jpg")
+            f = cut(part["tail"][0], 0.0, part["tail"][1], f"{WORK}/pp/{safe}-t.jpg")
             if f: files.append((k, "tail", f))
-        for j, (pg, y0, y1) in enumerate(part["q"]):
-            f = cut(pg, y0, y1, f"{WORK}/pp/{safe}-q{j}.jpg")
+        for j, (pg, y0, y1, x0, x1) in enumerate(part["q"]):
+            f = cut(pg, y0, y1, f"{WORK}/pp/{safe}-q{j}.jpg", x0, x1)
             if f: files.append((k, "q", f))
     return files
-
-
-INTRO = re.compile(r"(?i)^\W*(?:введение|предисловие|вступление|от\s+авторов?|к\s+читателю|заключение|приложени[ея]|содержание|оглавление|"
-                   r"словарь|глоссарий|ответы|итогов\w*|повторение|kirish|so['ʻ‘’`]z\s*boshi|xulosa|ilova|mundarija|lug['ʻ‘’`]at|introduction|contents)\b")
 
 
 def toc_paras(lines, n, offset):
@@ -546,18 +620,123 @@ def toc_paras(lines, n, offset):
             keys.append(k)
             extra.append((title, is_ch))
     numbered = sum(1 for k in keys if k) >= len(keys) / 2
-    out, idx = {}, 0
+    out, titles, idx = {}, {}, 0
     for j, a in enumerate(starts):
         if numbered and not keys[j]:
             continue  # «Введение», «Приложения» — без номера, только граница для соседей
-        if not numbered and (extra[j][1] or INTRO.match(extra[j][0])):
-            continue  # «Введение», «Глава 2», «Повторение» — не тема, только граница
+        if extra[j][1] or is_intro(extra[j][0]):
+            continue  # «Введение», «Глава 2», «Повторение» — не тема, только граница (даже с номером)
         idx += 1
         name = keys[j] if numbered else str(idx)
         nxt = starts[j + 1] if j + 1 < len(starts) else None
         b = (nxt - 1 if nxt > a else a) if nxt else min(n, a + 9)
         out[name] = [a, max(a, min(b, a + 39))]
-    return out
+        titles[name] = extra[j][0]
+    return out, titles
+
+
+STRUCT_HEAD = """# Журнал разбора книг
+
+Сюда обработка книг пишет то, что не поняла в устройстве книги: незнакомые заголовки блоков, темы без вопросов,
+заголовки тем, которых не нашла. ИИ: разбери записи со статусом «новое» — допиши правило в `books/rules.py`
+(вопросы → QUESTIONS, не вопросы → OTHER, «не тема» → INTRO) или в `books/book.py`, проверь на книге, статус → «разобрано».
+"""
+
+
+def structure_notes(paras, heads, parts, lines, kind, n):
+    """Что в разборе книги непонятно (для журнала). → [строки]"""
+    notes = []
+    if not paras:
+        return ["Темы не найдены совсем (ни заголовков «§/Тема N», ни оглавления)."]
+    page_para = {}
+    for k, (a, b) in paras.items():
+        for p in range(a, b + 1):
+            page_para.setdefault(p, k)
+    titles = {squash(cyr(l[4]))[:12] for k, (p, y) in heads.items() for l in lines.get(p, []) if abs(l[1] - y) < 0.004}
+    seen, where, pages_of = {}, {}, {}
+    for p, ls in lines.items():
+        consumed = set()
+        block_heads(ls, consumed=consumed)  # строки, которые уже стали частью знакомых заголовков
+        for j, (x0, y0, x1, y1, t) in enumerate(ls):
+            if j in consumed:
+                continue
+            t = t.strip()
+            letters = re.sub(r"[^A-Za-zА-Яа-яЁё]", "", t)
+            if not (0.08 < y0 < 0.92 and 4 <= len(t) <= 45 and len(letters) >= 0.75 * len(t.replace(" ", "")) and letters[:1].isupper()):
+                continue
+            if not (letters.isupper() and len(letters) >= 6 or t.rstrip().endswith((":", ".")) and len(t.split()) <= 4):
+                continue
+            nxt = ls[j + 1][4] if j + 1 < len(ls) else ""
+            if chapter_num(cyr(t)) or squash(cyr(t))[:12] in titles:
+                continue
+            key = squash(t.rstrip(":."))
+            if len(key) < 4:
+                continue
+            seen.setdefault(key, t.rstrip(":. "))
+            where.setdefault(key, set()).add(page_para.get(p, "-"))
+            pages_of.setdefault(key, []).append((p, nxt.strip()[:50]))
+    need = max(3, len(paras) // 5)
+    unknown = sorted([k for k in seen if len(where[k]) >= need and len({p for p, _ in pages_of[k]}) < 0.5 * n],
+                     key=lambda k: -len(where[k]))[:8]
+    for k in unknown:
+        p, nx = pages_of[k][0]
+        notes.append(f"Незнакомый заголовок «{seen[k]}» — в {len(where[k])} темах (стр. {p}, дальше: «{nx}»). Вопросы это или нет?")
+    with_q = [k for k in paras if parts.get(k, {}).get("q")]
+    if len(with_q) < 0.5 * len(paras):
+        missing = [k for k in paras if k not in with_q][:12]
+        notes.append(f"Блок вопросов найден только в {len(with_q)} из {len(paras)} тем (нет в: {', '.join(missing)}).")
+    if kind == "toc" and len(heads) < 0.8 * len(paras):
+        notes.append(f"Темы взяты из оглавления; заголовок темы на странице найден у {len(heads)} из {len(paras)} — "
+                     f"без заголовка тема начинается с верха страницы.")
+    return notes
+
+
+RANGE = re.compile(r"(?i)(?:урок|тема|§|параграф|dars|mavzu)\s*№?\s*(\d{1,3})\s*[–—-]\s*(\d{1,3})(?!\d)")
+
+
+def lesson_ranges(paras, heads, lines):
+    """Тема на несколько уроков («УРОК 1–2. Права человека»): {"2": "1"} — чтобы «п2» нашёл эту тему."""
+    alias = {}
+    for k, (pg, y) in heads.items():
+        if not k.isdigit():
+            continue
+        for l in lines.get(pg, []):
+            if abs(l[1] - y) < 0.004:
+                m = RANGE.search(cyr(l[4]))
+                if m and int(m.group(1)) == int(k) and 0 < int(m.group(2)) - int(k) <= 4:
+                    for x in range(int(k) + 1, int(m.group(2)) + 1):
+                        if str(x) not in paras:
+                            alias[str(x)] = k
+                break
+    return alias
+
+
+def toc_heads(paras, titles, lines):
+    """Заголовки тем по оглавлению: на первой странице темы ищем её номер («1.4.») или название. → {ключ: (стр, y)}
+    Тема начинается с середины страницы — верх этой страницы остаётся у предыдущей темы."""
+    heads = {}
+    for k, (a, b) in paras.items():
+        ls = [l for l in lines.get(a, []) if 0.06 <= l[1] and l[3] <= 0.95]
+        if re.fullmatch(r"\d{1,2}\.\d{1,2}|\d{1,2}", k) and "." in k:
+            rx = re.compile(r"^\W*(?:§|тема|урок)?\s*" + re.escape(k) + r"\.?\s+\S", re.I)
+            hit = next((l for l in ls if rx.match(cyr(l[4].strip()))), None)
+            if hit:
+                heads[k] = (a, round(hit[1], 4))
+                continue
+        t = re.sub(r"^\W*(?:(?:тема|урок|параграф|§|mavzu|dars)\s*)?\d{1,2}(?:\.\d{1,2})?\.?\s*", "", cyr(titles.get(k, "")), flags=re.I)
+        key = squash(re.split(r"\.{3,}|…|\s\d{1,3}\s*$", t)[0])[:16]
+        if len(key) < 5:
+            continue
+        for j, l in enumerate(ls):
+            s = squash(re.sub(r"^\W*(?:(?:тема|урок|§)\s*)?\d{1,2}(?:\.\d{1,2})?\.?\s*", "", cyr(" ".join(x[4] for x in ls[j:j + 3])), flags=re.I))
+            if s.startswith(key):
+                heads[k] = (a, round(l[1], 4))
+                break
+    order = sorted(paras, key=lambda x: paras[x][0])
+    for p, q in zip(order, order[1:]):
+        if q in heads and heads[q][1] > 0.15 and paras[p][1] == paras[q][0] - 1:
+            paras[p][1] = paras[q][0]
+    return heads
 
 
 # ---------- задания ----------
@@ -719,11 +898,12 @@ def crop_tasks(pages, lines, tasks):
                 col = (0.0, 1.0)
             same = [t for t in items if (not cols or (t[1] < 0.45) == (x0 < 0.45)) and t[2] > y0 + 0.005]
             if same:
-                y_end = min(t[2] for t in same) - 0.005
+                y_end = gap_top([l for l in ls if not cols or (l[0] < 0.45) == (x0 < 0.45)], min(t[2] for t in same))
             else:
                 below = [l[3] for l in ls if l[1] >= y0 and (not cols or (l[0] < 0.45) == (x0 < 0.45)) and l[3] < 0.93]
                 y_end = (max(below) if below else 0.95) + 0.01
-            box = (int(col[0] * W), max(0, int((y0 - 0.012) * H)), int(col[1] * W), min(H, int(y_end * H)))
+            top = gap_top([l for l in ls if not cols or (l[0] < 0.45) == (x0 < 0.45)], y0)
+            box = (int(col[0] * W), max(0, int(top * H)), int(col[1] * W), min(H, int(y_end * H)))
             if box[3] - box[1] < 20:
                 continue
             path = f"{WORK}/t/{i}-{str(n).replace('.', '_')}.jpg"
@@ -969,6 +1149,15 @@ def main():
     log("страниц:", len(pages))
     offset, paras, lines, para_kind, heads = analyse(asset_path, pages)
     parts = para_parts(paras, heads, lines, len(pages)) if heads else {}
+    alias = lesson_ranges(paras, heads, lines)  # «УРОК 1–2»: п2 → п1
+    notes = structure_notes(paras, heads, parts, lines, para_kind, len(pages))
+    if notes:  # журнал непонятного — для ИИ (ветка learn, learn/structure.md)
+        log("непонятное в разборе:", *notes, sep="\n  ")
+        from compress import learn
+        t = time.strftime('%d.%m.%Y %H:%M', time.gmtime(time.time() + 5 * 3600))
+        learn.append("learn/structure.md", f"## {t} · разбор · «{name}» (id `{BOOK_ID}`)\n- Статус: **новое**\n"
+                     f"- {len(pages)} стр., темы: {len(paras)} ({'по оглавлению' if para_kind == 'toc' else 'по заголовкам'})\n"
+                     + "\n".join(f"- {x}" for x in notes), name, STRUCT_HEAD)
     numbered = find_tasks(lines)
     icons, samples = icon_tasks(pages, lines)
     kind = "numbers"
@@ -1014,7 +1203,7 @@ def main():
                 continue
             icon_list.append({"fid": fid, "count": cnt, "names": []})
     report({"id": BOOK_ID, "ok": True, "name": name, "size": size, "asset": asset, "pages": ids, "sha": sha, "squeeze": squeeze,
-            "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind, "paraCrops": para_crops,
+            "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind, "paraCrops": para_crops, "paraAlias": alias, "structNotes": len(notes),
             "failedPages": failed_pages, "failedTasks": failed_tasks, "search": send_search(build_search(asset_path, pages))})
 
 

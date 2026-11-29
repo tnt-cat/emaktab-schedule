@@ -928,6 +928,10 @@ check('«англ курсы стр 3» — слова в любом поряд�
     && c.some((x) => /Дубли книг/.test(text(x)) && /освободил 19,0 МБ/.test(text(x)) && /Химия и Биология/.test(text(x))));
   check('Дубли: второй раз не запускается', (await bot.bookDupScan()) === null);
   take(); await bot.bookSqueezeDemo(); c = take();
+  check('«УРОК 1–2»: п2 находит тему 1 (paraAlias)', bot.resolvePara({ paras: { 1: [1, 2], 3: [3, 4] }, paraAlias: { 2: '1', 4: '3' } }, '2') === '1'
+    && bot.resolvePara({ paras: { 1: [1, 2] }, paraAlias: {} }, '5') === null);
+  check('Карточка: непонятное в разборе — «записал для ИИ»', /непонятное/.test(bot.bookCardHtml?.({ id: 'x', name: 'x.pdf', pages: ['a'], paras: {}, tasks: {}, structNotes: 2 }) || '')
+    || /непонятное/.test(JSON.stringify(await bot.bookReadyHtml({ id: 'x', name: 'x.pdf', pages: ['a'], paras: {}, tasks: {}, structNotes: 2 }))));
   check('Имитация в /test: «Книга готова» с отчётом о сжатии и «Эта книга уже есть», ничего не сохранено', c.length === 2
     && /🗜 Сжатие/.test(text(c[0])) && /демо/.test(text(c[0])) && /Эта книга уже есть/.test(text(c[1])) && !(await storage.get('book:demo')));
   for (const k of ['dA', 'dB', 'dB2', 'dE', sid]) await storage.delete(`book:${k}`);
@@ -1752,7 +1756,7 @@ check('Без сайта: можно записать своё задание', 
   await bot.handleUpdate(tcb('tst:menu')); c = take();
   check('/test: отдельная кнопка «📚 Книги»', ed(c).some((x) => kbOf(x).some((b) => b.callback_data === 'tst:list:books')) && !ed(c).some((x) => /п24/.test(text(x))));
   await bot.handleUpdate(tcb('tst:list:books')); c = take();
-  check('Книги: свой список пунктов', ed(c).some((x) => /Книги/.test(text(x)) && /п24 вопросы/.test(text(x)) && kbOf(x).some((b) => b.callback_data === 'tst:gc:books')));
+  check('Книги: свой список пунктов', ed(c).some((x) => /Книги/.test(text(x)) && /п3 вопросы/.test(text(x)) && kbOf(x).some((b) => b.callback_data === 'tst:gc:books')));
   await bot.handleUpdate(tcb('tst:i:bkfind')); c = take();
   check('Книги: пункт → «▶️ Проверить», «◀ Список» ведёт в книги', ed(c).some((x) => kbOf(x).some((b) => b.callback_data === 'tst:run:bkfind') && kbOf(x).some((b) => b.callback_data === 'tst:list:books')));
   await bot.handleUpdate(tcb('tst:run:bkfind')); c = take();

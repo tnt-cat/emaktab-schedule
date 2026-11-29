@@ -491,7 +491,7 @@ export const bookMethods = {
         const upd = {
           ...old, pages: data.pages, offset: data.offset || 0, paras: data.paras || {}, tasks: data.tasks || {}, asset: data.asset || old.asset,
           taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons, failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0,
-          paraCrops: data.paraCrops || {},
+          paraCrops: data.paraCrops || {}, paraAlias: data.paraAlias || {}, structNotes: data.structNotes || 0,
           ...(data.squeeze ? { squeeze: data.squeeze } : {}), ...(data.sha && !old.sha ? { sha: data.sha } : {}),
           ...(data.squeeze?.st === 'done' && data.size ? { size: data.size } : {}),
         };
@@ -513,7 +513,7 @@ export const bookMethods = {
       id: data.id, name: data.name || job.name || 'Книга', size: data.size, pages: data.pages,
       offset: data.offset || 0, paras: data.paras || {}, tasks: data.tasks || {}, asset: data.asset || null, at: Date.now(), target: null,
       taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons: data.icons || [],
-      failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0, paraCrops: data.paraCrops || {},
+      failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0, paraCrops: data.paraCrops || {}, paraAlias: data.paraAlias || {}, structNotes: data.structNotes || 0,
       ...(data.sha ? { sha: data.sha } : {}), ...(data.squeeze ? { squeeze: data.squeeze } : {}),
     };
     await this.s.put(`book:${book.id}`, book);
@@ -738,6 +738,7 @@ export const bookMethods = {
   // «п5» в книге, где темы нумеруются заново в каждой главе: ключи «1.5», «2.5»…
   resolvePara(book, key) {
     if (!key || book.paras?.[key]) return key;
+    if (book.paraAlias?.[key]) return book.paraAlias[key]; // «УРОК 1–2» — одна тема на два урока: п2 → п1
     if (key.includes('.')) return null;
     const m = Object.keys(book.paras || {}).filter((k) => k.endsWith(`.${key}`));
     if (m.length === 1) return m[0];
@@ -1143,6 +1144,7 @@ export const bookMethods = {
       ...(b.paraCrops ? [] : ['Старая обработка — нажми «🔄 Обработать заново», чтобы заработали главы и «вопросы».']),
       ...(b.failedPages?.length ? [`Telegram не принял страницы: ${b.failedPages.slice(0, 20).join(', ')}${b.failedPages.length > 20 ? '…' : ''} — их бот прислать не сможет.`] : []),
       ...(b.failedTasks ? [`Не загрузились вырезанные задания: ${b.failedTasks} шт. — по ним бот пришлёт всю страницу.`] : []),
+      ...(b.structNotes ? ['В устройстве книги нашлось непонятное (заголовки, вопросы) — записал для ИИ. Скажи ему в книжном чате «продолжаем книги».'] : []),
       ...(b.squeeze?.failed?.length ? [`Сжатие: ${b.squeeze.failed.map(squeezeName).join(', ')} испортило бы страницы — отменил и записал для ИИ.`] : []),
     ];
     if (b.squeeze?.new) h += '<blockquote>🆕 В книге нашлось то, что я пока не умею сжимать, — записал для ИИ. Скажи ему в книжном чате «продолжаем книги».</blockquote>';

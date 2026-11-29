@@ -26,7 +26,7 @@ def _ensure_branch(repo):
     requests.post(f'{API}/repos/{repo}/git/refs', headers=_h(), json={'ref': f'refs/heads/{BRANCH}', 'sha': main}, timeout=30)
 
 
-def append(path, text, title):
+def append(path, text, title, head=None):
     """Дописать запись в конец файла на ветке learn. Ошибка записи не мешает обработке книги."""
     repo = os.environ.get('GITHUB_REPOSITORY')
     if not repo or not os.environ.get('GH_TOKEN'):
@@ -42,7 +42,7 @@ def append(path, text, title):
                 j = r.json()
                 sha, old = j['sha'], base64.b64decode(j['content']).decode('utf-8')
             if not old:
-                old = HEAD
+                old = head or HEAD
             body = {'message': f'Журнал книг: {title}', 'branch': BRANCH,
                     'content': base64.b64encode((old.rstrip() + '\n\n' + text.strip() + '\n').encode('utf-8')).decode()}
             if sha:
