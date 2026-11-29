@@ -107,6 +107,10 @@ export const wordMethods = {
 
   async wordsList() {
     const t = todayISO();
+    if (!(await this.s.get('mig:wtr'))) { // прежний кэш переводов (переводил плохо) — убрать один раз
+      for (const k of (await this.s.list({ prefix: 'wtr:' })).keys()) await this.s.delete(k);
+      await this.s.put('mig:wtr', true);
+    }
     const words = (await this.allWords()).map(({ id, w, tr, lang, box, due, ok, bad, ex }) => ({ id, w, tr, lang: langOf(lang), box, due, ok, bad, ex }))
       .sort((a, b) => a.w.localeCompare(b.w));
     const st = await this.wordStat();

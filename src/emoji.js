@@ -82,7 +82,6 @@ export function tableFix(tableHtml, mode) {
   if (mode === 4) return tableHtml.replace(/<td>(?=<tg-emoji)/g, '<td>\u2060').replace(/<\/tg-emoji>(?=<\/td>)/g, '</tg-emoji>\u2060');
   return tableHtml;
 }
-export const emojiOn = () => !!MAP;
 export const tablesOk = () => TABLE_OK;
 
 const tag = (id, fb) => `<tg-emoji emoji-id="${id}">${fb}</tg-emoji>`;
@@ -152,10 +151,6 @@ export function marksRow(s) {
   ].sort((a, b) => a.date.localeCompare(b.date));
   // значки идут вплотную, обычный текст — через пробел
   return items.reduce((out, x, i) => out + (i && !(x.html.startsWith('<tg-emoji') && items[i - 1].html.startsWith('<tg-emoji')) ? ' ' : '') + x.html, '');
-}
-
-export function tableSafeChip(label) {
-  return TABLE_OK ? chip(label) : label;
 }
 
 // Заменяет обычные эмодзи в тексте сообщения на свои иконки (кнопки не трогаем — там нельзя).

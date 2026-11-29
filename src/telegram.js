@@ -83,16 +83,6 @@ export class Telegram {
     return res.json().catch(() => ({ ok: false }));
   }
 
-  // Голос/аудио из байтов (озвучка слова)
-  async sendAudioBytes(chatId, bytes, name = 'word.mp3') {
-    const fd = new FormData();
-    fd.append('chat_id', String(chatId));
-    fd.append('audio', new Blob([bytes], { type: 'audio/mpeg' }), name);
-    fd.append('title', name.replace(/\.mp3$/, ''));
-    const res = await this.fetch(`${this.base}/sendAudio`, { method: 'POST', body: fd });
-    return res.json().catch(() => ({ ok: false }));
-  }
-
   send(chatId, text, extra = {}) {
     return this.call('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', ...extra });
   }

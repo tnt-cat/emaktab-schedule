@@ -231,7 +231,6 @@ export class Bot extends DurableObject {
     for (const [k, v] of Object.entries(map)) if (v === uid) delete map[k];
     await this.c.storage.put('diaries', map);
   }
-  userWipeById(id) { return this.logic.getUsers().then((u) => (u[id] ? userStub(this.e, id, u[id]).userWipe() : false)); }
   // окно входа: подпись Telegram уже проверена, uid — настоящий
   async app(uid, body) {
     if (body.m === 'words') return this.wordsApp(uid, body);

@@ -1410,6 +1410,14 @@ export class BotLogic {
       drop_pending_updates: true,
     });
     const cmds = await this.tg.call('setMyCommands', { commands: this.commandList() });
+    // уборка старых данных (один раз): прежний кэш переводов слов, отметка старой миграции, настройка «значки выкл»
+    if (!(await this.s.get('mig:clean1'))) {
+      for (const k of (await this.s.list({ prefix: 'wtr:' })).keys()) await this.s.delete(k);
+      await this.s.delete('mig:emojiOn');
+      const st = await this.settings();
+      if ('emoji' in st) { const { emoji, ...rest } = st; await this.s.put('settings', rest); }
+      await this.s.put('mig:clean1', true);
+    }
     await this.announceChecks().catch(() => {});
     // /pult — скрытая команда: ни в одном меню её нет (убираем старые личные меню с ней)
     await this.setAdminCommands(this.owner);

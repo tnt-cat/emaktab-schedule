@@ -1561,7 +1561,7 @@ check('Без сайта: можно записать своё задание', 
 {
   const ans = (c) => c.find((x) => x.method === 'sendMessage');
   const calls = [];
-  bot.env.AI = { run: async (model, input) => { calls.push({ model, input }); return model.includes('aura') ? { audio: btoa('MP3') } : model.includes('qwen') ? { choices: [{ message: { content: '<think>хм</think>**Главное:** клетка — основа жизни' } }] } : { response: '- пункт один\n- пункт два' }; } };
+  bot.env.AI = { run: async (model, input) => { calls.push({ model, input }); return model.includes('qwen') ? { choices: [{ message: { content: '<think>хм</think>**Главное:** клетка — основа жизни' } }] } : { response: '- пункт один\n- пункт два' }; } };
   await bot.handleUpdate(msg('вопрос: что такое клетка')); c = take();
   check('ИИ: «вопрос:» → ответ без «размышлений», жирный, остаток лимита', /<b>Главное:<\/b> клетка/.test(text(ans(c))) && !/think|хм/.test(text(ans(c))) && /Быстрая · осталось сегодня: 39/.test(text(ans(c))) && calls[0].model.includes('qwen3.8')
     && calls[0].input.chat_template_kwargs?.enable_thinking === false);
@@ -1683,6 +1683,9 @@ check('Без сайта: можно записать своё задание', 
   r = await bot.wordsApi({ act: 'del', id: ap.id });
   check('Слова (окно): удалить', r.words.length === 2 && !(await storage.get(`word:${ap.id}`)));
   // одно слово + язык; подсказка перевода; серия дней и задания
+  await storage.put('wtr:en:old', 'старый'); await storage.delete('mig:wtr');
+  await bot.wordsApi({ act: 'list' });
+  check('Уборка: прежний кэш переводов удалён', !(await storage.get('wtr:en:old')) && (await storage.get('mig:wtr')) === true);
   r = await bot.wordsApi({ act: 'add1', w: 'Hund', tr: 'собака', lang: 'de' });
   check('Слова (окно): одно слово с языком (немецкий)', r.added === 1 && r.words.find((x) => x.w === 'Hund')?.lang === 'de' && r.stat.day.add >= 1);
   r = await bot.wordsApi({ act: 'add1', w: 'dog', tr: 'собака', lang: 'en' });
