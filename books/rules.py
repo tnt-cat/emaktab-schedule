@@ -88,3 +88,44 @@ def is_intro(text):
     t = re.split(r'\.{3,}|…', text)[0]  # в оглавлении после точек — номер страницы (и мусор распознавания)
     s = squash(re.sub(r'^\W*(?:§|\d{1,2}(?:\.\d{1,2})?)\W*', '', t))
     return any(s.startswith(x) for x in INTRO_SET)
+
+
+# ---------- поиск по словам (этап 3) ----------
+# Строки-мусор: водяные знаки и подписи сайтов. Сравнение по squash, поэтому ловятся и кривые варианты распознавания.
+JUNK_LINES = ["Respublika ta'lim markazi", "ta'lim markazi", 'edurtm_uz', 'edurtm uz', 'скачано с сайта', 'idum.uz', 'kitob.uz', 'uzedu']
+_Q = re.compile(r"[ʻ‘’ʼ']")
+JUNK_SET = [_Q.sub('', squash(x)) for x in JUNK_LINES]
+
+# Латинские буквы, которые распознавание путает с русскими в русском слове («kpacне», «говоpht», «диалекtu3mob»)
+_MIX = str.maketrans({'a': 'а', 'b': 'в', 'c': 'с', 'e': 'е', 'h': 'н', 'k': 'к', 'm': 'м', 'n': 'п', 'o': 'о', 'p': 'р',
+                      't': 'т', 'u': 'и', 'x': 'х', 'y': 'у', '3': 'з', '6': 'б', 'A': 'А', 'B': 'В', 'C': 'С', 'E': 'Е',
+                      'H': 'Н', 'K': 'К', 'M': 'М', 'O': 'О', 'P': 'Р', 'T': 'Т', 'X': 'Х', 'Y': 'У'})
+_WORD = re.compile(r"[0-9A-Za-zА-Яа-яЁё]+")
+
+
+def junk_line(t):
+    s = _Q.sub('', squash(t))  # апострофы бывают разные: ta'lim / ta’lim / taʻlim
+    return any(j and j in s for j in JUNK_SET)
+
+
+def fix_mixed(text):
+    """В словах, где есть русские буквы и латинские «двойники», латиницу меняем на русскую. Чисто латинские слова не трогаем."""
+    def one(m):
+        w = m.group(0)
+        if re.search(r'[А-Яа-яЁё]', w) and re.search(r'[A-Za-z]', w):
+            fixed = w.translate(_MIX)
+            if not re.search(r'[A-Za-z]', fixed):
+                return fixed
+        return w
+    return _WORD.sub(one, text)
+
+
+def is_garbage(w):
+    """Слово-мусор от распознавания узоров и рамок: «лииииинииниии…», «aeeeneeeceee», «пизннннииян»."""
+    if len(w) >= 32:  # самые длинные настоящие слова в учебниках ~27 букв («лексикословообразовательный»)
+        return True
+    if len(w) >= 7 and len(set(w)) <= 5 and len(set(w)) / len(w) < 0.4:  # «иининнин»: 2–5 букв по кругу
+        return True
+    if re.search(r'(.)\1\1\1', w):  # 4 одинаковые буквы подряд
+        return True
+    return False

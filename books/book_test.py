@@ -63,8 +63,18 @@ print("✅ Правила разбора: двойники, заголовки �
 # ---------- хранилище: путь и README ----------
 import library  # noqa: E402
 
-assert library.place({"subject": "ОГП", "grade": 10, "year": 2023}, "x.pdf")[0] == "books/library/10 класс/ОГП - 10 класс (2023).pdf"
-assert library.place({"subject": "Химия", "grade": None, "year": 2022}, "Kimyo 10-sinf.pdf") == ("books/library/Разобрать/Kimyo 10-sinf.pdf", False)
-md = library.readme([("books/library/9 класс/Химия - 9 класс (2021).pdf", 3 * 1048576), ("books/library/10 класс/ОГП - 10 класс (2023).pdf", 6 * 1048576)])
+assert library.place({"subject": "ОГП", "grade": 10, "year": 2023}, "x.pdf")[0] == "10 класс/ОГП - 10 класс (2023).pdf"
+assert library.place({"subject": "Химия", "grade": None, "year": 2022}, "Kimyo 10-sinf.pdf") == ("Разобрать/Kimyo 10-sinf.pdf", False)
+md = library.readme([("9 класс/Химия - 9 класс (2021).pdf", 3 * 1048576), ("10 класс/ОГП - 10 класс (2023).pdf", 6 * 1048576), ("README.md", 100)])
 assert md.index("### 9 класс") < md.index("### 10 класс") and "| ОГП - 10 класс (2023) | 6,0 МБ |" in md
 print("✅ Хранилище: путь «Название - N класс (год)», «Разобрать», README по классам")
+
+# ---------- поиск: мусор (rules.py) ----------
+from rules import fix_mixed, is_garbage, junk_line  # noqa: E402
+
+assert fix_mixed("kpacне cokpaщен диалекtu3mob English Mitsubishi") == "красне сокращен диалектизмов English Mitsubishi"  # чисто латинские не трогаем
+assert is_garbage("лииииинииниииии") and is_garbage("иининнин") and is_garbage("sssssssssessseessse")
+assert not is_garbage("востребованность") and not is_garbage("лексикословообразовательный") and not is_garbage("синонимии")
+assert junk_line("ta’lim markazi © uz") and junk_line("Respublika ta'lim markazi") and not junk_line("Пустыня — это не обязательно песок")
+assert book.HYPHEN_GAP.sub(r"\1\2", "письменно предложе- ние: и северо-запад") == "письменно предложение: и северо-запад"
+print("✅ Поиск: латиница в русских словах, узоры, водяные знаки, разорванные переносы")

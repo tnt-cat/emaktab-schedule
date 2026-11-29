@@ -19,12 +19,13 @@ import time
 import urllib.parse
 import urllib.request
 from collections import Counter
+from difflib import SequenceMatcher
 from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
-from rules import block_kind, cyr, is_intro, squash  # noqa: E402  правила разбора (books/rules.py)
+from rules import block_kind, cyr, fix_mixed, is_garbage, is_intro, junk_line, squash  # noqa: E402  правила (books/rules.py)
 
 TOKEN = os.environ["BOT_TOKEN"]
 OWNER = os.environ["OWNER_ID"]
@@ -729,9 +730,20 @@ def toc_heads(paras, titles, lines):
             continue
         for j, l in enumerate(ls):
             s = squash(re.sub(r"^\W*(?:(?:тема|урок|§)\s*)?\d{1,2}(?:\.\d{1,2})?\.?\s*", "", cyr(" ".join(x[4] for x in ls[j:j + 3])), flags=re.I))
-            if s.startswith(key):
+            # начало названия; распознавание путает 1–2 буквы («БАНТРИИ»), а оглавление склеивает колонки — сравниваем начало нечётко
+            if s.startswith(key) or (len(key) >= 8 and l[1] < 0.5 and SequenceMatcher(None, key[:10], s[:10]).ratio() >= 0.8):
                 heads[k] = (a, round(l[1], 4))
                 break
+        else:
+            # в оглавлении название перенесено, и осталась только его концовка («…империи») — ищем её внутри
+            # заголовка в верхней части страницы (до 5 строк подряд), начало заголовка — первая из них
+            if len(key) >= 6:
+                for j, l in enumerate(ls):
+                    if l[1] > 0.45:
+                        break
+                    if key in squash(cyr(" ".join(x[4] for x in ls[j:j + 5]))):
+                        heads[k] = (a, round(l[1], 4))
+                        break
     order = sorted(paras, key=lambda x: paras[x][0])
     for p, q in zip(order, order[1:]):
         if q in heads and heads[q][1] > 0.15 and paras[p][1] == paras[q][0] - 1:
@@ -1077,8 +1089,13 @@ def norm_line(t):
     return re.sub(r"\s+", " ", re.sub(r"\d+", "#", t.lower())).strip()
 
 
+HYPHEN_GAP = re.compile(r"([а-яё]{2})[-\u2010\u00ad]\s+([а-яё]{2})")  # «предложе- ние» → «предложение»
+
+
 def build_search(pdf, pages):
-    """Текст каждой страницы и указатель «слово → страницы» (слова приведены к основе, как в books/stem.js)."""
+    """Текст каждой страницы и указатель «слово → страницы» (слова приведены к основе, как в books/stem.js).
+    Мусор (rules.py): водяные знаки (`junk_line`), повторяющиеся на многих страницах строки, латинские «двойники»
+    в русских словах (`fix_mixed`), разорванные переносы, слова-узоры (`is_garbage`), обрывки короче 3 букв."""
     from stem import words, stem
     layer = layer_blocks(pdf)
     n = len(pages)
@@ -1087,35 +1104,86 @@ def build_search(pdf, pages):
     with ThreadPoolExecutor(4) as ex:
         ocred = dict(zip(need, ex.map(lambda i: ocr_blocks(pages[i - 1]), need)))
     blocks = {i: (ocred.get(i) or layer.get(i, [])) for i in range(1, n + 1)}
-    # колонтитулы и водяные знаки: одна и та же строка на многих страницах («Respublika ta'lim markazi»)
+    # колонтитулы и водяные знаки: одна и та же строка на многих страницах («Respublika ta'lim markazi»);
+    # сравниваем «сжатые» строки — так ловятся и варианты с разными пробелами и знаками
     seen = Counter()
     for i, bs in blocks.items():
-        seen.update({norm_line(l) for b in bs for l in b if norm_line(l)})
+        seen.update({squash(norm_line(l)) for b in bs for l in b if len(squash(l)) >= 4})
     limit = max(4, int(n * 0.15))
     boiler = {k for k, c in seen.items() if c >= limit}
     log(f"поиск: убрал повторяющиеся строки: {len(boiler)}")
-    texts, index = {}, {}
+    texts, index, stat = {}, {}, Counter()
     for i in range(1, n + 1):
         parts = []
         for b in blocks[i]:
-            lines = [JUNK_TOKEN.sub(" ", l) for l in b if norm_line(l) not in boiler]
+            lines = []
+            for l in b:
+                if squash(norm_line(l)) in boiler or junk_line(l):
+                    stat["строк-мусора"] += 1
+                    continue
+                lines.append(JUNK_TOKEN.sub(" ", l))
             t = join_lines(lines)
             if re.search(r"\w", t):
                 parts.append(t)
         text = re.sub(r"\s+", " ", "\n".join(parts)).strip()
+        fixed = HYPHEN_GAP.sub(r"\1\2", fix_mixed(text))
+        stat["исправлено"] += (fixed != text)
+        text = fixed
         if not text:
             continue
+        ws = set(words(text))
+        junk = {w for w in ws if is_garbage(w)}
+        if junk:
+            stat["слов-мусора"] += len(junk)
+            stat.setdefault("примеры", [])
+            for w in list(junk)[:2]:
+                if len(stat["примеры"]) < 8:
+                    stat["примеры"].append(f"{w[:30]} (стр. {i})")
+            text = " ".join(w for w in text.split(" ") if w.lower().strip(".,:;!?«»()\"") not in junk)
         texts[str(i)] = text[:20000]
-        for w in set(words(text)):
-            index.setdefault(stem(w), set()).add(i)
-    return {"v": 3, "pages": texts, "index": {k: sorted(v) for k, v in index.items()}}
+        for w in ws - junk:
+            if len(w) >= 3 or w.isdigit():
+                index.setdefault(stem(w), set()).add(i)
+    stat["распознано"] = len(need)
+    return {"v": 3, "pages": texts, "index": {k: sorted(v) for k, v in index.items()}, "stat": dict(stat)}
+
+
+def search_notes(stat, n):
+    """Что в тексте для поиска подозрительно (для журнала learn/search.md)."""
+    notes = []
+    if stat.get("распознано", 0) > 0.5 * n:
+        notes.append(f"Текстовый слой плохой: распознавал {stat['распознано']} из {n} стр. — в поиске возможны ошибки распознавания.")
+    if stat.get("слов-мусора", 0) >= 20:
+        notes.append(f"Убрал слов-мусора: {stat['слов-мусора']} (узоры, рамки), например: {', '.join(stat.get('примеры', [])[:6])}.")
+    return notes
+
+
+def journal_search(search, n, name):
+    """Подозрительное в тексте для поиска — в журнал learn/search.md. → сколько записей"""
+    notes = search_notes(search.pop("stat", {}), n)
+    if notes:
+        log("поиск, непонятное:", *notes, sep="\n  ")
+        from compress import learn
+        t = time.strftime('%d.%m.%Y %H:%M', time.gmtime(time.time() + 5 * 3600))
+        learn.append("learn/search.md", f"## {t} · поиск · «{name}» (id `{BOOK_ID}`)\n- Статус: **новое**\n" + "\n".join(f"- {x}" for x in notes),
+                     name, SEARCH_HEAD)
+    return len(notes)
+
+
+SEARCH_HEAD = """# Журнал поиска по книгам
+
+Сюда обработка книг пишет подозрительное в тексте для поиска: плохой текстовый слой, много мусора от узоров и рамок.
+ИИ: разбери записи «новое» — допиши правило в `books/rules.py` (JUNK_LINES, fix_mixed, is_garbage) или `build_search` в `books/book.py`,
+проверь на книге, статус → «разобрано».
+"""
 
 
 def text_only():
     """Только текст для поиска (книга уже обработана): без загрузки страниц заново."""
-    path, _ = download()
+    path, name = download()
     pages = render(path)
     search = build_search(path, pages)
+    journal_search(search, len(pages), name)
     log("слов в указателе:", len(search["index"]))
     report({"id": BOOK_ID, "ok": True, "kind": "text", "search": send_search(search)})
 
@@ -1155,6 +1223,8 @@ def main():
     offset, paras, lines, para_kind, heads = analyse(asset_path, pages)
     parts = para_parts(paras, heads, lines, len(pages)) if heads else {}
     alias = lesson_ranges(paras, heads, lines)  # «УРОК 1–2»: п2 → п1
+    search = build_search(asset_path, pages)
+    search_n = journal_search(search, len(pages), name)
     notes = structure_notes(paras, heads, parts, lines, para_kind, len(pages))
     if notes:  # журнал непонятного — для ИИ (ветка learn, learn/structure.md)
         log("непонятное в разборе:", *notes, sep="\n  ")
@@ -1208,8 +1278,8 @@ def main():
                 continue
             icon_list.append({"fid": fid, "count": cnt, "names": []})
     report({"id": BOOK_ID, "ok": True, "name": name, "size": size, "asset": asset, "pages": ids, "sha": sha, "squeeze": squeeze,
-            "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind, "paraCrops": para_crops, "paraAlias": alias, "structNotes": len(notes), "library": shelf,
-            "failedPages": failed_pages, "failedTasks": failed_tasks, "search": send_search(build_search(asset_path, pages))})
+            "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind, "paraCrops": para_crops, "paraAlias": alias, "structNotes": len(notes) + search_n, "library": shelf,
+            "failedPages": failed_pages, "failedTasks": failed_tasks, "search": send_search(search)})
 
 
 if __name__ == "__main__":

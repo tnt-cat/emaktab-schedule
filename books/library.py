@@ -1,6 +1,6 @@
 """Хранилище учебников (ветка `library`): книга, присланная боту, сама кладётся сюда с нормальным названием.
 
-Путь: books/library/<N класс>/<Название - N класс (год)>.pdf — по-русски; ОГП и НДП сокращением.
+Путь в ветке: <N класс>/<Название - N класс (год)>.pdf — по-русски; ОГП и НДП сокращением.
 Предмет, класс и год берутся с первых страниц книги. Что-то не узнали — книга кладётся в «Разобрать»
 с исходным именем (ничего не придумываем), бот говорит об этом.
 """
@@ -13,7 +13,6 @@ from collections import Counter
 from rules import cyr
 
 BRANCH = "library"
-ROOT = "books/library"
 
 # Предметы: как пишется на обложке (рус / узб / англ) → название в хранилище. Длинные — раньше коротких.
 SUBJECTS = [
@@ -106,9 +105,9 @@ def meta(pdf, filename=""):
 def place(m, filename):
     """Путь в хранилище. Всё узнали — «N класс/Название - N класс (год).pdf», иначе «Разобрать/<исходное имя>»."""
     if m["subject"] and m["grade"] and m["year"]:
-        return f"{ROOT}/{m['grade']} класс/{m['subject']} - {m['grade']} класс ({m['year']}).pdf", True
+        return f"{m['grade']} класс/{m['subject']} - {m['grade']} класс ({m['year']}).pdf", True
     safe = re.sub(r"[\\/:*?\"<>|]+", "_", os.path.basename(filename) or "книга.pdf")
-    return f"{ROOT}/Разобрать/{safe if safe.lower().endswith('.pdf') else safe + '.pdf'}", False
+    return f"Разобрать/{safe if safe.lower().endswith('.pdf') else safe + '.pdf'}", False
 
 
 README_HEAD = """# 📚 Хранилище учебников
@@ -128,7 +127,7 @@ def readme(files):
     groups = {}
     for p, size in files:
         if p.lower().endswith(".pdf"):
-            parts = p[len(ROOT) + 1:].split("/")
+            parts = p.split("/")
             if len(parts) == 2:
                 groups.setdefault(parts[0], []).append((parts[1][:-4], size))
     def order(g):
@@ -172,10 +171,9 @@ def put(pdf, filename, repo, token, work, url=None):
             os.makedirs(os.path.join(d, os.path.dirname(path)), exist_ok=True)
             with open(pdf, "rb") as src, open(os.path.join(d, path), "wb") as dst:
                 dst.write(src.read())
-            with open(os.path.join(d, ROOT, "README.md"), "w") as f:
+            with open(os.path.join(d, "README.md"), "w") as f:
                 f.write(readme(files + [(path, os.path.getsize(pdf))]))
-            run(["git", "add", "--sparse", path, f"{ROOT}/README.md"], d, check=False)
-            run(["git", "add", path, f"{ROOT}/README.md"], d)
+            run(["git", "add", path, "README.md"], d)
             run(["git", "commit", "-q", "-m", f"Хранилище: {os.path.basename(path)[:-4]}"], d)
             if run(["git", "push", "-q", "origin", f"HEAD:{BRANCH}"], d, check=False).returncode == 0:
                 return rep
