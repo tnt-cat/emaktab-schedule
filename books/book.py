@@ -1633,8 +1633,9 @@ def detect_icons(img, ls):
             continue
         px = a[sl][comp]
         med = np.median(px, axis=0)
-        if (np.abs(px - med).sum(axis=1) < 60).mean() < 0.75:
-            continue  # не сплошной цвет — картинка, а не значок
+        # не сплошной цвет — картинка, а не значок (русский 10: в оранжевом значке бледная голова — 73% одного цвета)
+        if (np.abs(px - med).sum(axis=1) < 60).mean() < 0.7:
+            continue
         x0, y0, x1, y1 = sl[1].start / W, sl[0].start / H, sl[1].stop / W, sl[0].stop / H
         # справа от значка должен начинаться текст задания
         if not any(x1 - 0.005 <= l[0] <= x1 + 0.09 and y0 - 0.02 <= l[1] <= y1 for l in ls):
@@ -1643,6 +1644,19 @@ def detect_icons(img, ls):
         sig = np.asarray(Image.fromarray((inner * 255).astype("uint8")).resize((10, 10), Image.BILINEAR)) > 127
         out.append((x0, y0, x1, y1, tuple(int(c) for c in med), sig))
     return out
+
+
+def prefer_icons(numbered, icons):
+    """Задания в книге — по значкам, а не по номерам: значков больше, или (русский 10) номера «1.», «2.» стоят
+    под значками — это предложения внутри упражнений, а сами упражнения отмечены значками. В химии значки —
+    украшения в шапке страницы, номера под ними почти не стоят. → True/False"""
+    n_ic = sum(len(v) for v in icons.values())
+    n_num = sum(len(v) for v in numbered.values())
+    if n_ic > max(20, n_num):
+        return True
+    under = sum(1 for p, v in numbered.items() for it in v
+                if any(ic[2] < it[2] and abs(ic[1] - it[1]) < 0.25 for ic in icons.get(p, [])))
+    return n_ic >= 50 and under >= 0.3 * n_num
 
 
 def icon_tasks(pages, lines):
@@ -2287,7 +2301,7 @@ def main():
     numbered = find_tasks(lines)
     icons, samples = icon_tasks(pages, lines)
     kind = "numbers"
-    if sum(len(v) for v in icons.values()) > max(20, sum(len(v) for v in numbered.values())):
+    if prefer_icons(numbered, icons):
         numbered, kind = icons, "icons"  # задания отмечены значками, а не номерами
     crops = crop_tasks(pages, lines, numbered)
     while not page_job.done():  # страницы ещё грузятся — показываем, сколько

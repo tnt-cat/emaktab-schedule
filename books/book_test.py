@@ -288,3 +288,12 @@ _txt = subprocess.run(["pdftotext", _wm, "-"], capture_output=True, text=True).s
 assert "idum" not in _txt and "skachano" not in _txt and "Uchebnik dlya shkoly" in _txt and "Respublika" in _txt, _txt
 assert book.unmark(_wm) == 0  # знаков больше нет — файл не трогаем
 print("✅ Водяные знаки сайтов: вырезаются из PDF, текст страницы и знак издателя на месте")
+
+# ---------- русский 10: задания по значкам, а «1.», «2.» под значком — предложения упражнения ----------
+_ic = {p: [(1, 0.07, 0.10, 0), (2, 0.07, 0.50, 1)] for p in range(1, 31)}  # по 2 значка на 30 страницах
+_num = {p: [("1", 0.10, 0.20), ("2", 0.10, 0.25), ("1", 0.10, 0.60)] for p in range(1, 31)}  # номера под значками
+assert book.prefer_icons(_num, _ic)
+_hdr = {p: [(1, 0.07, 0.03, 0)] for p in range(1, 61)}  # значок-украшение в шапке страницы (химия)
+_num2 = {p: [("1", 0.6, 0.02), ("2", 0.6, 0.025)] for p in range(1, 61)}  # номера выше значка / в другой колонке
+assert not book.prefer_icons(_num2, _hdr)
+print("✅ Значки заданий: русский — по значкам (номера под значками — пункты), значки-украшения не мешают")

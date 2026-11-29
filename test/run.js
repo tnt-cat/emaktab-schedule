@@ -35,6 +35,8 @@ http.createServer((req, res) => {
     // ---- GitHub ----
     if (url.pathname.startsWith('/gh/')) {
       server.gh.push({ method: req.method, path: url.pathname, body: body ? JSON.parse(body) : null });
+      const hook = server.ghHook?.(req.method, decodeURIComponent(url.pathname), body ? JSON.parse(body) : null);
+      if (hook) return send(hook[0], hook[1], 'application/json');
       if (req.method === 'GET' && server.ghRelease && url.pathname.endsWith('/releases/tags/books')) return send(200, server.ghRelease, 'application/json');
       if (req.method === 'GET' && server.ghRuns && url.pathname.endsWith('/books.yml/runs')) return send(200, server.ghRuns, 'application/json');
       if (req.method === 'GET' && server.ghBusy && url.pathname.endsWith('/contents/books.json')) return send(200, JSON.stringify(server.ghBusy), 'application/json');
@@ -998,6 +1000,33 @@ check('«англ курсы стр 3» — слова в любом поряд�
   check('Дубль: та же книга дважды подряд — первая обрабатывается, вторая «уже обрабатывается»', r.dup === false && r2.dup === true
     && !!(await storage.get(`bookjob:${t1}`)) && !(await storage.get(`bookjob:${t2}`)) && c.some((x) => /уже обрабатывается/.test(text(x))));
   await storage.delete(`bookjob:${t1}`);
+  // «✏️ Переименовать» — только у книги из «Другое»: файл в ветке library под новым именем, README тоже
+  const readme = '## Что лежит\n### Другое\n| Книга | Размер |\n|---|---|\n| 881251821-УСМАНОВ-Алгебра-РУС | 18,8 МБ |\n';
+  const b64 = (t) => Buffer.from(t, 'utf8').toString('base64');
+  server.ghHook = (m, p) => {
+    if (m === 'GET' && p.endsWith('/git/ref/heads/library')) return [200, { object: { sha: 'L1' } }];
+    if (m === 'GET' && p.endsWith('/git/commits/L1')) return [200, { tree: { sha: 'T1' } }];
+    if (m === 'GET' && p.endsWith('/contents/Учебники/Другое/881251821-УСМАНОВ-Алгебра-РУС.pdf')) return [200, { sha: 'B1' }];
+    if (m === 'GET' && p.endsWith('/contents/README.md')) return [200, { content: b64(readme) }];
+    if (m === 'POST' && p.endsWith('/git/trees')) return [201, { sha: 'T2' }];
+    if (m === 'POST' && p.endsWith('/git/commits')) return [201, { sha: 'C2' }];
+    if (m === 'PATCH' && p.endsWith('/git/refs/heads/library')) return [200, { ref: 'refs/heads/library', object: { sha: 'C2' } }];
+    return null;
+  };
+  await storage.put('book:usm', { id: 'usm', name: '881251821-УСМАНОВ-Алгебра-РУС.pdf', pages: ['P'], library: { path: 'Учебники/Другое/881251821-УСМАНОВ-Алгебра-РУС.pdf', st: 'added', meta: {} } });
+  await storage.put('book:shk', { id: 'shk', name: 'x.pdf', pages: ['P'], title: 'ОГП - 10 класс (2023)', library: { path: 'Учебники/10 класс/ОГП - 10 класс (2023).pdf', st: 'added', meta: { subject: 'ОГП', grade: 10, year: 2023 } } });
+  check('Переименовать: кнопка только у книги из «Другое»', kbOf({ payload: { reply_markup: bot.bookCard(await storage.get('book:usm')).markup } }).some((b) => b.callback_data === 'bmv:usm')
+    && !kbOf({ payload: { reply_markup: bot.bookCard(await storage.get('book:shk')).markup } }).some((b) => /^bmv:/.test(b.callback_data)));
+  await bot.handleUpdate(cb('bmv:usm')); take(); server.gh.length = 0;
+  await bot.handleUpdate(msg('Усманов: сборник задач по алгебре')); c = take();
+  const tree = server.gh.find((g) => g.method === 'POST' && g.path.endsWith('/git/trees'))?.body.tree || [];
+  const ub = await storage.get('book:usm');
+  check('Переименовать: файл в «Другое» под новым именем (тот же PDF), старое имя убрано, README исправлен, в боте — новое название',
+    tree.some((t) => t.path === 'Учебники/Другое/Усманов сборник задач по алгебре.pdf' && t.sha === 'B1') && tree.some((t) => t.path === 'Учебники/Другое/881251821-УСМАНОВ-Алгебра-РУС.pdf' && t.sha === null)
+    && tree.some((t) => t.path === 'README.md' && /\| Усманов сборник задач по алгебре \|/.test(t.content))
+    && ub.title === 'Усманов сборник задач по алгебре' && ub.library.path.endsWith('/Усманов сборник задач по алгебре.pdf') && /Переименовал/.test(text(c[0])));
+  server.ghHook = null;
+  await storage.delete('book:usm'); await storage.delete('book:shk');
 
   const mk = (id, asset, target, at) => ({ id, name: `${id}.pdf`, pages: ['P'], asset, at, ...(target ? { target } : {}) });
   await storage.put('book:dA', mk('dA', 101, { type: 's', id: '1', name: 'Физика' }, 1));

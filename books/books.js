@@ -15,7 +15,7 @@ const CHANNEL_HELP = 'Как подключить канал:\n1. Создай �
 export const BOOKS_LIMIT = 2 * 1024 ** 3; // 2 ГБ на все книги
 // Версия обработки книг (book.py, rules.py, library.py). Поменял обработку — подними: после выкладки бот САМ
 // перечитает все книги (тихо, одно сообщение в конце), владельцу не нужно жать «🔄 Обновить все книги».
-export const BOOK_V = '29.11-q';
+export const BOOK_V = '29.11-r';
 // каналов для картинок (основной + дополнительные): Telegram ограничивает скорость в каждом канале отдельно
 export const MAX_CHANNELS = 10;
 const TG_LIMIT = 20 * 1024 * 1024;        // столько бот может скачать из Telegram
@@ -1212,6 +1212,58 @@ export const bookMethods = {
     await this.bookRetitle({ ...book, part: n || undefined }, n ? `📘 Записал: часть ${n}.` : '📘 Записал: книга без частей.');
   },
 
+  // «✏️ Переименовать» (книга из «Другое»): файл в ветке library переносится под новым именем (одним коммитом,
+  // без перекачивания PDF и без перечитывания книги), README хранилища — тоже; в боте — новое название
+  async onBookName(state, text) {
+    const name = String(text).replace(/\.pdf$/i, '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100);
+    if (name.length < 2) return void await this.reply('Напиши название словами, например <code>Усманов. Сборник задач по алгебре</code>.');
+    await this.s.delete('state');
+    const book = await this.s.get(`book:${state.book}`);
+    const from = book?.library?.path || '';
+    if (!/\/Другое\//.test(from)) return void await this.reply('Книга не найдена в папке «Другое».');
+    const to = `${from.slice(0, from.lastIndexOf('/') + 1)}${name}.pdf`;
+    const r = to === from ? { ok: true } : await this.libraryRename(from, to);
+    if (!r.ok) return void await this.reply(`⚠️ Не переименовал: ${esc(r.error)}`);
+    book.title = name;
+    book.name = `${name}.pdf`; // при «Обработать заново» книга ляжет в хранилище под этим же именем
+    book.library = { ...book.library, path: to };
+    await this.s.put(`book:${book.id}`, book);
+    await this.logEv(`книга переименована: ${name}`);
+    await this.reply(`✏️ Переименовал: <b>${esc(name)}</b> — и в боте, и в хранилище (Учебники/Другое).`, kb([[btn('📖 Открыть', `bo:${book.id}`), btn('📚 Все книги', 'bkm')]]));
+  },
+
+  async libraryRename(from, to) {
+    const repo = `${this.env.GH_API || 'https://api.github.com'}/repos/${this.env.GH_REPO}`;
+    const headers = { Authorization: `Bearer ${this.env.GH_TOKEN}`, Accept: 'application/vnd.github+json', 'User-Agent': 'emaktab-bot', 'Content-Type': 'application/json' };
+    const enc = (p) => p.split('/').map(encodeURIComponent).join('/');
+    const call = async (path, method = 'GET', body) => {
+      const res = await this.http(`${repo}${path}`, { method, headers, ...(body ? { body: JSON.stringify(body) } : {}) }).catch(() => null);
+      return res?.ok ? res.json() : res ? { error: res.status } : { error: 'нет связи' };
+    };
+    try {
+      const ref = await call('/git/ref/heads/library');
+      if (!ref?.object?.sha) return { ok: false, error: `хранилище недоступно (${ref?.error || 'нет ветки library'})` };
+      const commit = await call(`/git/commits/${ref.object.sha}`);
+      const file = await call(`/contents/${enc(from)}?ref=library`);
+      if (!file?.sha) return { ok: false, error: 'файла книги нет в хранилище' };
+      if ((await call(`/contents/${enc(to)}?ref=library`))?.sha) return { ok: false, error: 'книга с таким названием уже есть' };
+      const tree = [{ path: to, mode: '100644', type: 'blob', sha: file.sha }, { path: from, mode: '100644', type: 'blob', sha: null }];
+      const rd = await call('/contents/README.md?ref=library');
+      if (rd?.content) { // в списке книг — новое название
+        const text = new TextDecoder().decode(Uint8Array.from(atob(rd.content.replace(/\s/g, '')), (c) => c.charCodeAt(0)));
+        const stem = (p) => p.split('/').pop().replace(/\.pdf$/i, '');
+        const fixed = text.replace(`| ${stem(from)} |`, `| ${stem(to)} |`);
+        if (fixed !== text) tree.push({ path: 'README.md', mode: '100644', type: 'blob', content: fixed });
+      }
+      const t = await call('/git/trees', 'POST', { base_tree: commit.tree.sha, tree });
+      const c = t?.sha && await call('/git/commits', 'POST', { message: `Хранилище: «${from.split('/').pop()}» → «${to.split('/').pop()}»`, tree: t.sha, parents: [ref.object.sha] });
+      const u = c?.sha && await call('/git/refs/heads/library', 'PATCH', { sha: c.sha });
+      return u?.object?.sha || u?.ref ? { ok: true } : { ok: false, error: `GitHub не принял (${t?.error || c?.error || u?.error || '?'})` };
+    } catch (e) {
+      return { ok: false, error: String(e.message || e) };
+    }
+  },
+
   // Новое название по шаблону («Литература - 10 класс, часть 1 (2022)») и перечитать: книга ляжет в хранилище под ним
   async bookRetitle(book, done) {
     const m = book.library?.meta || {};
@@ -1457,6 +1509,8 @@ export const bookMethods = {
     if (shelf && !b.library.meta.year) rows.push([btn('📅 Год издания', `byr:${b.id}`)]); // в книге года нет
     if (b.collage) rows.push([btn('🖼 Коллаж тем', `bcl:${b.id}`)]);
     if (shelf) rows.push([btn(b.part ? `📘 Часть ${b.part}` : '📘 Часть книги', `bpt:${b.id}`)]); // учебник из нескольких частей
+    // не школьный учебник («Другое»): своё название (у школьных — шаблон «Название - N класс (год)», его не меняем)
+    if (/\/Другое\//.test(b.library?.path || '')) rows.push([btn('✏️ Переименовать', `bmv:${b.id}`)]);
     rows.push([btn('🔄 Обработать заново', `brp:${b.id}`)]);
     rows.push([btn('🗑 Удалить', `bx:${b.id}`), btn('◀ Книги', 'bkm')]);
     return { html: this.bookCardHtml(b), markup: kb(rows) };
@@ -1524,6 +1578,13 @@ export const bookMethods = {
         await this.s.put('state', { step: 'bk_year', book: a });
         await this.reply('📅 Напиши год издания этого учебника, например <code>2022</code> — в самой книге его нет. Книга получит название по шаблону и ляжет в хранилище с годом.');
         return true;
+      case 'bmv': { // «✏️ Переименовать» — книга из «Другое»
+        const book = await this.s.get(`book:${a}`);
+        if (!/\/Другое\//.test(book?.library?.path || '')) { await this.reply('✏️ Переименовать можно только книгу из папки «Другое» — у школьных учебников название по шаблону.'); return true; }
+        await this.s.put('state', { step: 'bk_name', book: a });
+        await this.reply(`✏️ Как назвать книгу? Сейчас: <b>${esc(book.title || prettyName(book.name))}</b>.\nНапиши новое название — так она будет называться в боте и в хранилище (папка «Другое»).`);
+        return true;
+      }
       case 'bpt': { // «📘 Часть книги»
         const book = await this.s.get(`book:${a}`);
         await this.s.put('state', { step: 'bk_part', book: a });
