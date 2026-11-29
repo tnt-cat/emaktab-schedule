@@ -400,7 +400,23 @@ def analyse(pdf, pages):
         if cnt >= max(3, n // 10):
             offset = off
     log("сдвиг номеров страниц:", offset, votes.most_common(3))
+    paras, kind, heads = topics(lines, n, offset)
+    return offset, paras, lines, kind, heads
 
+
+def book_parts(paras, heads, lines, n):
+    """para_parts всей книги; блоки «вопросов» нашлись меньше чем в 20% тем — в этой книге их просто нет (русский
+    язык 10: упражнения со значками), а найденное — ложное («Вопросы: какой? какая?» в таблице) — не вырезаем."""
+    parts = para_parts(paras, heads, lines, n) if heads else {}
+    if parts and sum(1 for p in parts.values() if p["q"]) < 0.2 * len(paras):
+        for p in parts.values():
+            p["q"] = []
+    return parts
+
+
+def topics(lines, n, offset):
+    """Темы по строкам страниц: «§»/«Тема N» или оглавление, заголовки тем, раздел ответов.
+    → (темы {ключ: [стр_от, стр_до]}, 'para'|'toc', заголовки {ключ: (стр, y)}). Его же зовёт books/dev/dev.py."""
     paras, heads = find_paras(lines, n)
     kind = "para"
     if len(paras) < 10:  # «§» почти не нашлось (бывает 2–3 ложных от распознавания) — оглавление, если в нём заметно больше тем
@@ -415,7 +431,7 @@ def analyse(pdf, pages):
     ans = answers_start(lines)
     if ans:  # раздел ответов — не часть последней темы (физика 10: «Упражнение 8. 1. 16 J…» считалось вопросами темы)
         paras = {k: [a, min(b, ans - 1)] if a < ans else [a, b] for k, (a, b) in paras.items()}
-    return offset, paras, lines, kind, heads
+    return paras, kind, heads
 
 
 CHAPTER = re.compile(r"(?i)^(?:глава|раздел|часть|bob|bo['ʻ‘’`]?lim|qism|chapter|unit)\s*([IVXLC]{1,6}|\d{1,2})\b"
@@ -1948,12 +1964,7 @@ def main():
     progress(30, "читаю текст и ищу темы")
     log("страниц:", len(pages))
     offset, paras, lines, para_kind, heads = analyse(asset_path, pages)
-    parts = para_parts(paras, heads, lines, len(pages)) if heads else {}
-    if parts and sum(1 for p in parts.values() if p["q"]) < 0.2 * len(paras):
-        # блоки «вопросов» нашлись меньше чем в 20% тем — в этой книге их просто нет (русский язык 10: упражнения
-        # со значками), а найденное — ложное («Вопросы: какой? какая?» в таблице) — не вырезаем
-        for p in parts.values():
-            p["q"] = []
+    parts = book_parts(paras, heads, lines, len(pages))
     alias = lesson_ranges(paras, heads, lines)  # «УРОК 1–2»: п2 → п1
     progress(45, "готовлю поиск по словам")
     search = build_search(asset_path, pages)
