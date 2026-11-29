@@ -439,6 +439,12 @@ QUESTIONS = re.compile(r"(?i)^(?:\W{0,3})(?:вопросы\s+и\s+задания
                        r"проверь(?:те)?\s+себя|задания|savol(?:lar)?\s+va\s+topshiriq\w*|savol\w*|o['ʻ‘’`]z-?o['ʻ‘’`]zingizni\s+tekshiring|questions)\b\W*$")
 
 
+def gap_span(ls, y):
+    """Промежуток над строкой y: (низ строки выше, y)."""
+    above = [min(l[3], y) for l in ls if l[1] < y - 0.006]
+    return (max(above) if above else max(0.0, y - 0.02)), y
+
+
 def gap_top(ls, y):
     """Граница над строкой на высоте y: посередине промежутка до строки выше (не впритык к буквам), но не выше 2% страницы."""
     above = [min(l[3], y) for l in ls if l[1] < y - 0.006]  # строки выше (налезающая снизу — до y, чужое не берём)
@@ -460,12 +466,16 @@ def next_piece(ls, l, taken):
     return min(below, key=lambda b: b[1][1]) if below else (None, None)
 
 
-def snap_row(im, y, x0=0.0, x1=1.0, reach=0.012):
+def snap_row(im, y, x0=0.0, x1=1.0, reach=0.012, lo=None, hi=None):
     """Граница по картинке: в полосе ±reach от y ищем строку пикселей, где меньше всего «чернил» (промежуток между строками).
     Так обрезка не задевает буквы ни сверху, ни снизу, даже если строки стоят вплотную. → y (доля страницы)"""
     W, H = im.size
     g = im.convert("L")
     a, b = max(0, int((y - reach) * H)), min(H - 1, int((y + reach) * H))
+    if lo is not None and hi is not None:  # ищем только между строками (не уйти в чужую строку)
+        if hi - lo < 0.008:  # строки вплотную: настоящий промежуток — около их границы
+            lo, hi = lo - 0.005, hi + 0.005
+        a, b = max(a, int(lo * H)), min(b, int(hi * H))
     if b <= a:
         return y
     xa, xb = int(x0 * W), max(int(x0 * W) + 1, int(x1 * W))
@@ -506,6 +516,59 @@ def block_heads(ls, skip=lambda y: False, consumed=None):
     return sorted(out)
 
 
+def block_extent(lines, pg, y, x0, stop, last_pg, np_=None, ny=None):
+    """Где кончается блок с заголовком на (pg, y): строки под ним, которые пересекаются с блоком по ширине
+    (центрированный заголовок, отступы — не мешают; текст, обтекающий врезку сбоку, — не входит), без разрыва больше
+    3,5% страницы и не дальше следующего заголовка (stop). Узкая врезка режется по своей ширине.
+    Дошёл до низа страницы — продолжается на следующей, пока строки идут сплошь. → [(стр, y_от, y_до, x_от, x_до)]"""
+    segs, first = [], True
+    ls = lines.get(pg, [])
+    head = [l for l in ls if abs(l[1] - y) < 0.006 and abs(l[0] - x0) < 0.03]  # только сам заголовок, не текст правее
+    xa, xb = min([l[0] for l in head] or [x0]), max([l[2] for l in head] or [x0 + 0.2])
+    for l in sorted(ls, key=lambda l: l[1]):  # заголовок в 2–3 строки: короткие строки ЗАГЛАВНЫМИ сразу под ним
+        t = re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4])
+        if y + 0.004 < l[1] < max([h[3] for h in head] or [y]) + 0.03 and t and t.isupper() and len(l[4]) <= 40 \
+                and min(l[2], xb) - max(l[0], xa) > -0.05:
+            head.append(l)
+            xa, xb = min(xa, l[0]), max(xb, l[2])
+    hb = max([h[3] for h in head] or [y + 0.02])
+    near = [l for l in ls if 0 <= l[1] - hb < 0.03 and l not in head]
+    if near and not any(min(l[2], xb) - max(l[0], xa) > 0.02 for l in near):
+        # заголовок на плашке сбоку («ВЫВОДЫ ПО ТЕМЕ» справа), а текст сразу под ней левее — блок начинается с этого текста
+        xa, xb = min(xa, min(l[0] for l in near)), max(xb, max(l[2] for l in near))
+    while True:
+        ls = lines.get(pg, [])
+        top = y if first else 0.0
+        last = max([l[3] for l in head] or [y + 0.02]) if first else 0.0
+        got, ended, tail = False, False, ""
+        for l in sorted(ls, key=lambda l: l[1]):
+            if l[1] <= top + (0.004 if first else 0) or l[3] >= 0.93 or (stop is not None and l[1] >= stop - 0.003) or l in head:
+                continue
+            if (got or first) and l[1] - last > 0.035:
+                ended = True  # разрыв — блок кончился
+                break
+            if min(l[2], xb) - max(l[0], xa) > 0.02:  # под блоком (пересекается по ширине)
+                # ширину задают заголовок и первые строки; дальше строка намного шире — это уже обычный текст под врезкой
+                if got and (l[2] > xb + 0.1 or l[0] < xa - 0.1):
+                    ended = True
+                    break
+                last, xa, xb, got = max(last, l[3]), min(xa, l[0]), max(xb, l[2]), True
+                tail = l[4].strip()
+        if not first and not got:
+            break
+        beside = [l for l in ls if (l[0] > xb + 0.01 or l[2] < xa - 0.01) and l[3] > top and l[1] < last]
+        x_from, x_to = (max(0.0, xa - 0.03), min(1.0, xb + 0.03)) if xb - xa < 0.6 and beside else (0.0, 1.0)
+        y_from = gap_top([l for l in ls if l[0] < x_to and l[2] > x_from], y) if first else 0.0
+        y_to = min(last + 0.012, gap_top(ls, stop) if stop is not None else 1.0)
+        if y_to - y_from > 0.03:
+            segs.append((pg, round(max(0.0, y_from), 4), round(y_to, 4), round(x_from, 4), round(x_to, 4)))
+        # дальше на следующую страницу — только если упёрся в низ и последняя строка оборвана на полуслове
+        if ended or last < 0.85 or re.search(r"[.?!:»)]\s*$", tail) or pg >= last_pg or len(segs) >= 4:
+            break
+        pg, first, stop = pg + 1, False, (ny if pg + 1 == np_ else None)
+    return segs
+
+
 def column_of(ls, x0):
     """Колонка, в которой стоит заголовок: вся ширина или левая/правая половина."""
     if not two_columns(ls):
@@ -533,36 +596,14 @@ def para_parts(paras, heads, lines, n):
             def skip(y, pg=pg):
                 return (pg == hp and y <= hy) or (pg == np_ and ny is not None and y >= ny - 0.005)
             found += [(pg, y, kind, x0) for y, kind, _, x0 in block_heads(lines.get(pg, []), skip)]
-        end_y = lambda pg: gap_top(lines.get(pg, []), ny) if pg == np_ and ny else 1.0  # noqa: E731
-        trailing = next((i for i in range(len(found)) if all(f[2] == "q" for f in found[i:])), None)
         for i, (pg, y, kind, x0) in enumerate(found):
             if kind != "q":
                 continue
-            ls = lines.get(pg, [])
-            col = column_of(ls, x0)
-            same_col = lambda f: f[0] == pg and f[1] > y + 0.01 and column_of(ls, f[3]) == col  # noqa: E731
-            nxt_h = next((f for f in found[i + 1:] if same_col(f)), None)
-            y_from = gap_top([l for l in ls if column_of(ls, l[0]) == col], y)
-            if nxt_h:
-                segs = [(pg, y_from, gap_top([l for l in ls if column_of(ls, l[0]) == col], nxt_h[1]))]
-            elif trailing is not None and i >= trailing:  # вопросы в конце темы — до конца темы
-                segs = [(pg, y_from, end_y(pg))] + [(p, 0.0, end_y(p)) for p in range(pg + 1, (found[i + 1][0] if i + 1 < len(found) else b) + 1)]
-                if i + 1 < len(found):
-                    segs = segs[:-1]  # дальше следующий блок-вопрос начнёт свой кусок
-                col = (0.0, 1.0) if len(segs) > 1 else col
-            else:
-                segs = [(pg, y_from, end_y(pg))]
-            for p, y0, y1 in segs:
-                ls_p = lines.get(p, [])
-                inside = [l for l in ls_p if l[1] >= y0 - 0.002 and l[3] <= y1 + 0.002 and l[3] < 0.93]  # без колонтитула
-                c = col
-                if c != (0.0, 1.0) and any(l[0] < c[0] - 0.03 or l[2] > c[1] + 0.03 for l in inside if l[0] < c[1] and l[2] > c[0]):
-                    c = (0.0, 1.0)  # строки блока пересекают середину — это не колонка (рядом просто рисунок)
-                body = [l[3] for l in inside if l[0] < c[1] and l[2] > c[0]]
-                if body:
-                    y1 = min(y1, max(body) + 0.015)  # низ — по последней строке, без полосы с номером страницы
-                if y1 - y0 > 0.03:
-                    part["q"].append((p, round(max(0.0, y0), 4), round(y1, 4), round(c[0], 4), round(c[1], 4)))
+            stop = next((f[1] for f in found[i + 1:] if f[0] == pg and f[1] > y + 0.01), None)
+            if pg == np_ and ny is not None:
+                stop = min(stop, ny) if stop is not None else ny
+            for seg in block_extent(lines, pg, y, x0, stop, b if pg < b else pg, np_, ny):
+                part["q"].append(seg)
         if part["head"] or part["tail"] or part["q"]:
             out[k] = part
     return out
@@ -931,6 +972,9 @@ def two_columns(ls):
     return len(left) >= 5 and len(right) >= 5
 
 
+SECTION = re.compile(r"(?i)^(?:работа|опыт|лабораторная\s+работа|практическая\s+работа|практическое\s+занятие)\s*№?\s*\d+\s*[.:]")
+
+
 def crop_tasks(pages, lines, tasks):
     """Вырезает каждое задание (от его начала до следующего в той же колонке). → [(страница, номер, файл)]"""
     from PIL import Image
@@ -953,14 +997,20 @@ def crop_tasks(pages, lines, tasks):
             side = lambda x: (not in_col) or ((x < 0.45) == (x0 < 0.45))  # noqa: E731
             col_ls = [l for l in ls if side(l[0])]
             same = [t for t in items if side(t[1]) and t[2] > y0 + 0.005]
-            stops = [t[2] for t in same] + [h[0] for h in heads if h[0] > y0 + 0.01 and side(h[3])]
-            if stops:
-                y_end = gap_top(col_ls, min(stops))
-            else:
-                below = [l[3] for l in col_ls if l[1] >= y0 and l[3] < 0.93]
-                y_end = (max(below) if below else 0.95) + 0.01
-            top = snap_row(im, gap_top(col_ls, y0), *col)
-            y_end = snap_row(im, y_end, *col)
+            stops = [t[2] for t in same] + [h[0] for h in heads if h[0] > y0 + 0.01 and side(h[3])] \
+                + [l[1] for l in col_ls if l[1] > y0 + 0.01 and SECTION.match(l[4].strip())]  # «Работа 2: …» — новый раздел
+            stop = min(stops) if stops else 0.93
+            # конец задания — где кончается его сплошной текст (не тянуть до низа страницы с картинками)
+            last = max([l[3] for l in col_ls if abs(l[1] - y0) < 0.006] or [y0 + 0.02])
+            for l in sorted([l for l in col_ls if y0 + 0.004 < l[1] < stop - 0.003 and l[3] < 0.93], key=lambda l: l[1]):
+                if l[1] - last > 0.035 or l[0] < x0 - 0.06:  # разрыв или строка заметно левее номера (не красная строка) — конец
+                    break
+                last = max(last, l[3])
+            nxt = min([l[1] for l in col_ls if l[1] > last - 0.002 and l[1] >= y0 + 0.004] + [stop, 0.95])
+            y_end = min(snap_row(im, min((last + nxt) / 2, last + 0.006), *col, lo=last, hi=min(nxt, last + 0.012)),
+                        stop if stops else 1.0)  # начало следующей задачи / раздела — жёсткий предел
+            lo, hi = gap_span(col_ls, y0)
+            top = snap_row(im, (lo + hi) / 2, *col, lo=lo, hi=hi)
             box = (int(col[0] * W), max(0, int(top * H)), int(col[1] * W), min(H, int(y_end * H)))
             if box[3] - box[1] < 20:
                 continue
