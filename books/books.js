@@ -17,6 +17,10 @@ export const BOOKS_LIMIT = 2 * 1024 ** 3; // 2 ГБ на все книги
 // Версия обработки книг (book.py, rules.py, library.py). Поменял обработку — подними: после выкладки бот САМ
 // перечитает все книги (тихо, одно сообщение в конце), владельцу не нужно жать «🔄 Обновить все книги».
 export const BOOK_V = '29.11-t';
+// Какие книги перечитать при этой версии (владелец, 30.11: «не запускай проверку всех книг, а только тех, с которыми
+// следует поработать; все — только когда накопились задачи, и предупреждать меня»). Пусто — все книги.
+// 29.11-t: упражнения-формулы — алгебра и геометрия.
+export const BOOK_V_ONLY = ['mx233f63hh3', 'mx233hhybt1'];
 // каналов для картинок (основной + дополнительные): Telegram ограничивает скорость в каждом канале отдельно
 export const MAX_CHANNELS = 10;
 const TG_LIMIT = 20 * 1024 * 1024;        // столько бот может скачать из Telegram
@@ -98,6 +102,9 @@ function kwOf(word, nextIsNum) {
 // Запросы со значками по порядку слов: страница («стр 57», «страница 57», «с 57»), за ней значки («перо», «дом»),
 // за значком — номера заданий с этим значком («дом 1-2, 5-7»). Значок до страницы — к следующей странице.
 // → [{ from, to, icon, task?, taskTo? }] (пусто — значков в тексте нет)
+// Кнопки под картинкой ответа: «👍» (нажата — «👍 ✓», ещё раз — снимается) и «❌ не то» (с подтверждением)
+export const answerKb = (tok, liked) => kb([[btn(liked ? '👍 ✓' : '👍', `blk:${tok}`), btn('❌ не то', `bnt:${tok}`)]]);
+
 export function iconQueries(text, isIcon) {
   const t0 = norm(text);
   // «п2 вопросы», «№5», «упр 3», «тема…» — не про значки; без «стр/страница» — тоже (30.11: «п2 вопросы узб» стало страницей 2)
@@ -761,8 +768,8 @@ export const bookMethods = {
   },
 
   // Перечитать все книги на GitHub. → id запущенных
-  async reprocessAll(channel) {
-    const list = (await this.books()).filter((b) => b.kind !== 'collection' && b.asset);
+  async reprocessAll(channel, only = null) {
+    const list = (await this.books()).filter((b) => b.kind !== 'collection' && b.asset && (!only || only.includes(b.id)));
     const ids = [];
     for (const book of list) {
       if (await this.s.get(`bookjob:${book.id}`)) continue; // уже идёт
@@ -788,7 +795,8 @@ export const bookMethods = {
       await this.s.put('bookBatch', { ...cur, again: true });
       return true;
     }
-    const ids = await this.reprocessAll(channel);
+    const only = this.bookVOnly ?? BOOK_V_ONLY; // (проверки подменяют bookVOnly)
+    const ids = await this.reprocessAll(channel, only.length ? only : null);
     if (!ids.length) return false;
     await this.s.put('bookBatch', { kind: 'auto', msgId: null, items: Object.fromEntries(ids.map((id) => [id, { s: 'wait' }])), at: Date.now() });
     return true;
@@ -799,7 +807,8 @@ export const bookMethods = {
     let b = await this.s.get('bookBatch');
     if (b?.again) { // вышла новая версия, пока шло перечитывание — перечитать ещё раз, молча
       const channel = await this.s.get('bookChannel');
-      const ids = channel ? await this.reprocessAll(channel) : [];
+      const only = this.bookVOnly ?? BOOK_V_ONLY;
+      const ids = channel ? await this.reprocessAll(channel, only.length ? only : null) : [];
       if (ids.length) {
         await this.s.put('bookBatch', { kind: 'auto', msgId: null, items: Object.fromEntries(ids.map((id) => [id, { s: 'wait' }])), at: Date.now() });
         return;
@@ -1131,9 +1140,7 @@ export const bookMethods = {
 
   async bookCall(method, payload) {
     const ctx = this.bntCtx;
-    if (ctx && method === 'sendPhoto' && !payload.reply_markup) {
-      payload = { ...payload, reply_markup: kb([[btn('👍', `blk:${ctx.tok}`), btn('❌ не то', `bnt:${ctx.tok}`)]]) };
-    }
+    if (ctx && method === 'sendPhoto' && !payload.reply_markup) payload = { ...payload, reply_markup: answerKb(ctx.tok, false) };
     const r = await this.tg.call(method, payload);
     if (ctx && r?.ok) {
       ctx.msgs.push(...(Array.isArray(r.result) ? r.result : [r.result]).map((m) => m?.message_id).filter(Boolean));
@@ -1240,10 +1247,19 @@ export const bookMethods = {
   // «👍»: вырезка понравилась — в список «👍 Понравившиеся» (меню книг) и на GitHub (checks/books/likes.md)
   async bookLike(tok, msgId) {
     const ctx = await this.s.get(`bnt:${tok}`);
-    if (msgId) await this.tg.call('editMessageReplyMarkup', { chat_id: this.owner, message_id: msgId, reply_markup: kb([[btn('❌ не то', `bnt:${tok}`)]]) }).catch(() => {});
-    if (!ctx || ctx.liked) return ctx ? '👍 Уже есть' : 'Старый ответ';
+    if (!ctx) return 'Старый ответ';
+    const mark = (liked) => msgId && this.tg.call('editMessageReplyMarkup', { chat_id: this.owner, message_id: msgId, reply_markup: answerKb(tok, liked) }).catch(() => {});
+    let likes = (await this.s.get('bklikes')) || [];
+    if (ctx.liked) { // ещё раз — лайк снимается
+      likes = likes.filter((l) => l.tok !== tok);
+      await this.s.put('bklikes', likes);
+      await this.s.put(`bnt:${tok}`, { ...ctx, liked: false });
+      await mark(false);
+      await this.syncLikes(likes);
+      return '👍 Убрал';
+    }
+    await mark(true);
     const book = await this.s.get(`book:${ctx.book}`);
-    const likes = (await this.s.get('bklikes')) || [];
     for (const [i, x] of (ctx.sent || []).slice(0, 10).entries()) {
       const path = `checks/books/likes/${tok}-${i + 1}.jpg`;
       const up = await this.ghPutFile(path, await this.tg.fileBytes(x.fid).catch(() => null), 'Книги: 👍 — картинка');
@@ -1252,7 +1268,7 @@ export const bookMethods = {
     await this.s.put('bklikes', likes.slice(-300));
     await this.s.put(`bnt:${tok}`, { ...ctx, liked: true });
     await this.syncLikes(likes.slice(-300));
-    return '👍 Записал';
+    return '👍 Поставил';
   },
 
   // «👍 Понравившиеся» в меню книг — сами картинки альбомами по 10, подпись — книга и запрос
@@ -2052,7 +2068,14 @@ export const bookMethods = {
         await this.sendBookQueries(book, pend.qs);
         return true;
       }
-      case 'bnt': await this.bookWrong(a, msgId); return 'Записал'; // «❌ не то» под ответом по книге
+      case 'bnt': // «❌ не то» — сначала спросить (нажал случайно — «Нет»)
+        await this.tg.call('editMessageReplyMarkup', { chat_id: this.owner, message_id: msgId,
+          reply_markup: kb([[btn('✅ Да, не то', `bnty:${a}`), btn('↩️ Нет', `bntn:${a}`)]]) }).catch(() => {});
+        return 'Точно не то? Что-то не так с картинкой или бот взял не ту?';
+      case 'bnty': await this.bookWrong(a, msgId); return 'Записал';
+      case 'bntn': // передумал — кнопки как были
+        await this.tg.call('editMessageReplyMarkup', { chat_id: this.owner, message_id: msgId, reply_markup: answerKb(a, !!(await this.s.get(`bnt:${a}`))?.liked) }).catch(() => {});
+        return 'Ок, отменил';
       case 'bns': await this.s.delete('state'); return 'Ок'; // «Пропустить» комментарий к «не то»
       case 'blk': return this.bookLike(a, msgId); // «👍» под ответом по книге
       case 'blkl': await this.sendLikes(); return true; // меню: «👍 Понравившиеся»

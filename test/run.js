@@ -796,8 +796,14 @@ check('Нет книги по предмету — так и пишет', /кн�
   const ph = c.find((x) => x.method === 'sendPhoto' && x.payload.photo === 'T4');
   const nb = ph && kbOf(ph).find((b) => /^bnt:/.test(b.callback_data));
   check('«❌ не то»: кнопка под вырезкой задания', !!nb);
-  server.gh.length = 0;
   await bot.handleUpdate(cb(nb.callback_data)); c = take();
+  const conf = c.find((x) => x.method === 'editMessageReplyMarkup');
+  check('…нажал — сначала «Точно не то?»: «✅ Да, не то» / «↩️ Нет» (случайно — отменить)', !!conf && kbOf(conf).some((b) => /^bnty:/.test(b.callback_data)) && kbOf(conf).some((b) => /^bntn:/.test(b.callback_data))
+    && !(await storage.get('bntlog'))?.length);
+  await bot.handleUpdate(cb(nb.callback_data.replace('bnt:', 'bntn:'))); c = take();
+  check('…«Нет» — кнопки как были, ничего не записано', c.some((x) => x.method === 'editMessageReplyMarkup' && kbOf(x).some((b) => /^blk:/.test(b.callback_data))) && !(await storage.get('bntlog'))?.length);
+  server.gh.length = 0;
+  await bot.handleUpdate(cb(nb.callback_data.replace('bnt:', 'bnty:'))); c = take();
   check('…нажал — присылает страницу целиком и пишет в checks/books/wrong.md',
     c.some((x) => x.method === 'sendPhoto' && x.payload.photo === 'B2' && /целиком/.test(x.payload.caption))
     && server.gh.some((g) => g.method === 'PUT' && /checks\/books\/wrong\.md/.test(g.path) && /лит стр 2 №4/.test(Buffer.from(g.body.content, 'base64').toString('utf8')))
@@ -814,8 +820,11 @@ check('Нет книги по предмету — так и пишет', /кн�
   await bot.handleUpdate(cb(lk.callback_data)); c = take();
   check('«👍» под вырезкой: в «Понравившиеся» и на GitHub (likes.md)', (await storage.get('bklikes'))?.length === 1
     && server.gh.some((g) => g.method === 'PUT' && /likes\.md/.test(g.path)));
+  check('…кнопка стала «👍 ✓»', c.some((x) => x.method === 'editMessageReplyMarkup' && kbOf(x).some((b) => b.text === '👍 ✓')));
   const menu = await bot.booksMenu();
   check('…в меню книг — «👍 Понравившиеся (1)»', menu.markup.inline_keyboard.flat().some((b) => b.callback_data === 'blkl' && /\(1\)/.test(b.text)));
+  await bot.handleUpdate(cb(lk.callback_data)); c = take();
+  check('…ещё раз «👍» — лайк снят, кнопка снова «👍»', !(await storage.get('bklikes'))?.length && c.some((x) => x.method === 'editMessageReplyMarkup' && kbOf(x).some((b) => b.text === '👍')));
   await storage.delete('bklikes');
   await bot.handleUpdate(msg('лит ч1 п2')); c = take();
   const alb = c.find((x) => x.method === 'sendMediaGroup');
@@ -916,6 +925,14 @@ check('…«Обработал заново» — в том же сообщен�
     await storage.put('book:zz2', { ...keep, title: 'Химия - 10 класс (2022)' });
     await storage.put('book:zz4', { ...keep, id: 'zz4', asset: 44, at: 1, title: undefined, name: 'kimyo.pdf' });
     await storage.delete('tst:seen:books');
+    server.gh.length = 0;
+    bot.bookVOnly = ['zz4']; // версия только для нужных книг (BOOK_V_ONLY)
+    await bot.bookAutoUpdate(); take();
+    const only = server.gh.filter((g) => g.body?.inputs).map((g) => g.body.inputs.id);
+    check('Новая версия книг для одной книги (BOOK_V_ONLY) — перечитывает только её', only.length === 1 && only[0] === 'zz4');
+    await storage.delete('bookV'); await storage.delete('bookBatch');
+    for (const k of (await storage.list({ prefix: 'bookjob:' })).keys()) await storage.delete(k);
+    bot.bookVOnly = [];
     server.gh.length = 0;
     const started = await bot.bookAutoUpdate(); c = take();
     const ids = server.gh.filter((g) => g.body?.inputs).map((g) => g.body.inputs.id);
