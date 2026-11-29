@@ -26,3 +26,11 @@
 -   - other: 1 шт., 7,0 МБ
 - Прикидка известных способов: −1,2 МБ
 - Профиль: `{"size": 11210654, "pages": 192, "producer": "GPL Ghostscript 10.06.0", "creator": "Adobe InDesign 17.0 (Windows)", "vec": {"b": 2705741, "n": 582, "fine": 0.134}, "fonts": {"b": 0, "n": 4451}, "junk": {"b": 0, "n": 0}, "same": {"b": 1263394, "n": 2805}, "words": 128.6, "other": {"b": 7380412}, "images_n": 1241}`
+
+## 29.11.2026 22:00 · новое · «www.idum.uz__Algebra_10_rus_2022.pdf» (id `mx2338lps0p`)
+- Статус: **новое**
+- Книга: 7,1 МБ, 192 стр., Adobe InDesign 17.0 (Windows) / Adobe PDF Library 16.0.3
+- Не взял ни один способ: 2,4 МБ (33% файла)
+-   - other: 1 шт., 2,4 МБ
+- Прикидка известных способов: −0,8 МБ
+- Профиль: `{"size": 7486624, "pages": 192, "producer": "Adobe PDF Library 16.0.3", "creator": "Adobe InDesign 17.0 (Windows)", "vec": {"b": 2827542, "n": 471, "fine": 0.876}, "fonts": {"b": 0, "n": 4835}, "junk": {"b": 0, "n": 0}, "same": {"b": 27754, "n": 73}, "words": 114.9, "other": {"b": 2504623}, "images_n": 1566}`
