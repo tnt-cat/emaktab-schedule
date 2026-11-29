@@ -1,8 +1,3 @@
 {
- "on": true,
- "parts": [
-  "upload"
- ],
- "why": "обработку книг",
- "until": 1795933486672
+ "on": false
 }
