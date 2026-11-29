@@ -1917,23 +1917,23 @@ check('Без сайта: можно записать своё задание', 
   await bot.handleUpdate(tcb('tst:menu')); c = take();
   check('/test: отдельная кнопка «📚 Книги»', ed(c).some((x) => kbOf(x).some((b) => b.callback_data === 'tst:list:books')) && !ed(c).some((x) => /п24/.test(text(x))));
   await bot.handleUpdate(tcb('tst:list:books')); c = take();
-  check('Книги: свой список пунктов', ed(c).some((x) => /Книги/.test(text(x)) && /п3 вопросы/.test(text(x)) && kbOf(x).some((b) => b.callback_data === 'tst:gc:books')));
-  await bot.handleUpdate(tcb('tst:i:bkfind')); c = take();
-  check('Книги: пункт → «▶️ Проверить», «◀ Список» ведёт в книги', ed(c).some((x) => kbOf(x).some((b) => b.callback_data === 'tst:run:bkfind') && kbOf(x).some((b) => b.callback_data === 'tst:list:books')));
-  await bot.handleUpdate(tcb('tst:run:bkfind')); c = take();
+  check('Книги: свой список пунктов', ed(c).some((x) => /Книги/.test(text(x)) && /п2 вопросы узб/.test(text(x)) && kbOf(x).some((b) => b.callback_data === 'tst:gc:books')));
+  await bot.handleUpdate(tcb('tst:i:bkalg')); c = take();
+  check('Книги: пункт → «▶️ Проверить», «◀ Список» ведёт в книги', ed(c).some((x) => kbOf(x).some((b) => b.callback_data === 'tst:run:bkalg') && kbOf(x).some((b) => b.callback_data === 'tst:list:books')));
+  await bot.handleUpdate(tcb('tst:run:bkalg')); c = take();
   check('Книги: «▶️ Проверить» пишет запрос твоему боту, ответ уберётся после отметки', c.some((x) => x.method === 'sendMessage' && String(x.payload.chat_id) === '42') && ((await storage.get('tstJunk')) || []).length > 0);
   server.gh.length = 0;
-  await bot.handleUpdate(tcb('tst:ok:bkfind')); c = take();
+  await bot.handleUpdate(tcb('tst:ok:bkalg')); c = take();
   check('Книги: отметка — в файл checks/books/…', server.gh.some((g) => g.method === 'PUT' && /checks\/books\//.test(g.path)) && !server.gh.some((g) => g.method === 'PUT' && /checks\/[^b]/.test(g.path)));
   await bot.handleUpdate(tcb('tst:gc:books')); c = take();
   await bot.handleUpdate(msg('книги грузятся долго')); c = take();
   check('Книги: общий комментарий — в файле книг', /Проверка книг[\s\S]*## Общие комментарии[\s\S]*книги грузятся долго/.test(md()));
   // длинный комментарий: Telegram режет на части — склеиваются в один; короткий — дальше обычные сообщения
-  await bot.handleUpdate(tcb('tst:cm:bkfind')); c = take();
+  await bot.handleUpdate(tcb('tst:cm:bkalg')); c = take();
   const long1 = 'а'.repeat(4000), long2 = 'хвост комментария';
   await bot.handleUpdate(msg(long1)); c = take();
   await bot.handleUpdate(msg(long2)); c = take();
-  const bc = (await bot.checkRes('books')).bkfind?.c || '';
+  const bc = (await bot.checkRes('books')).bkalg?.c || '';
   check('Комментарий: длинный (4000+) и его продолжение — одним комментарием, целиком', bc.length === 4000 + 1 + long2.length && bc.endsWith(long2)
     && !(await storage.get('tstwait')));  // после короткого хвоста ожидание закончилось
   await storage.delete('tstwait');

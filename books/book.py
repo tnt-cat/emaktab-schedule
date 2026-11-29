@@ -1559,6 +1559,7 @@ def find_tasks(lines):
         # «3. Укажите строку…» и под ним «1) хорошо, плохо; 2) …» — «1)» это варианты ответа, а не задания
         if any(not it[3] for it in items):
             items = [it for it in items if not it[3]]
+        paren = any(it[3] for it in items)  # остались только «1)» — это пункты (русский 10: предложения упражнения)
         nodot = {(it[1], it[2]) for it in items if len(it) > 4 and it[4]}  # «4 Read» — номер без точки
         items = [it[:3] for it in items]
         lefts = [l[0] for l in lines[i]]
@@ -1581,10 +1582,20 @@ def find_tasks(lines):
         # если на странице есть крупные номера без точки, обычные номера без точки — пункты, а не упражнения
         if any((it[1], it[2]) in nodot and (round(it[1], 4), round(it[2], 4)) in tall for it in good):
             good = [it for it in good if (it[1], it[2]) not in nodot or (round(it[1], 4), round(it[2], 4)) in tall]
-        # соседний номер (n−1 или n+1) на этой же странице — строки идут не по порядку (две колонки упражнений алгебры:
-        # 9 слева, 10 справа, 11 слева…), поэтому сравниваем с любым номером страницы, а не с соседом в списке
-        nums_here = [it[0] for it in good]
-        seq = [it for it in good if any(next_num(o, it[0]) or next_num(it[0], o) for o in nums_here if o != it[0])]
+        # номер идёт подряд с соседом хотя бы в одном порядке чтения: как в тексте страницы, по строкам (две колонки
+        # упражнений алгебры: 9 слева, 10 справа, 11 слева…) или по колонкам. «Любой соседний номер на странице»
+        # не годится: в русском 10 предложения «1.», «3.» разных упражнений давали +120 ложных заданий
+        def adjacent(order):
+            return {id(it) for j, it in enumerate(order)
+                    if (j > 0 and next_num(order[j - 1][0], it[0])) or (j + 1 < len(order) and next_num(it[0], order[j + 1][0]))}
+        xs, col_of_x = sorted({round(it[1], 3) for it in good}), {}
+        for k, x in enumerate(xs):  # колонки номеров: x рядом (≤ 0,05) — одна колонка (русский 10: три колонки вопросов)
+            col_of_x[x] = col_of_x[xs[k - 1]] + (x - xs[k - 1] > 0.05) if k else 0
+        ok_ids = adjacent(good)
+        if not paren:  # другие порядки чтения — только для «5.», «4.17», а не для пунктов «1)»
+            ok_ids |= adjacent(sorted(good, key=lambda it: (round(it[2], 2), it[1]))) \
+                | adjacent(sorted(good, key=lambda it: (col_of_x[round(it[1], 3)], it[2])))
+        seq = [it for it in good if id(it) in ok_ids]
         seq.sort(key=lambda it: (it[1] >= 0.45, it[2]))  # порядок чтения: левая колонка, потом правая
         if len(seq) >= 2 or (len(seq) == 1 and explicit.get(i)):
             out[i] = seq
