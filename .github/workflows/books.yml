@@ -14,6 +14,7 @@ on:
       release: { description: "1 — взять PDF из релиза (повторная обработка)", required: false, default: "" }
       text_only: { description: "1 — только текст для поиска по словам", required: false, default: "" }
       squeeze: { description: "1 — при повторной обработке проверить сжатие (ещё ни разу не проверялось)", required: false, default: "" }
+      year: { description: "год издания, если его нет в самой книге (указал владелец)", required: false, default: "" }
 
 permissions:
   contents: write
@@ -50,6 +51,7 @@ jobs:
           BOOK_RELEASE: ${{ inputs.release }}
           BOOK_TEXT_ONLY: ${{ inputs.text_only }}
           BOOK_SQUEEZE: ${{ inputs.squeeze }}
+          BOOK_YEAR: ${{ inputs.year }}
         run: |
           export OWNER_ID=$(grep -oP 'OWNER_ID = "\K[0-9]+' wrangler.toml)
           python books/book.py

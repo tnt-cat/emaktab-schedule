@@ -952,6 +952,7 @@ export class BotLogic {
     if (!isMenu && this.replyTo && (await this.aiFollowText(text))) return; // ответ на сообщение ИИ
     if (state?.step === 'ai_chat' && !isMenu && (await this.aiChatText(state, text))) return;
     if (state?.step === 'bk_icon' && !isMenu) return this.onIconName(state, text);
+    if (state?.step === 'bk_year' && !isMenu) return this.onBookYear(state, text);
     if (state?.step === 'hw_edit' && !isMenu) {
       await this.s.delete('state');
       const it = await this.getHwItem(state.key);

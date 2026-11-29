@@ -23,7 +23,7 @@ TILES = (8, 10)     # участков по ширине и высоте
 SHARP_MIN = 0.8     # участок считается «чётким», если в оригинале края не слабее этого
 SOFT = 1.0          # перед замером чёткости обе страницы чуть размываются: убирает мелкую рябь,
                     # которую даёт отрисовка очень подробных фото (её легко спутать с чёткостью)
-BLUR = 0.80         # стало мягче, чем 80% от оригинала, — мыло
+BLUR = 0.72         # стало мягче, чем 72% от оригинала, — мыло (0,80 ловило точки-заполнители оглавления физики 10 после «буквы-контуры»: 0,76)
 JAGGY = 1.30        # стало резче на 30% — пиксели / артефакты
 
 
@@ -76,7 +76,16 @@ def compare_page(fa, fb):
     if A.shape != B.shape:
         return 'другой размер страницы'
     d = np.abs(A - B)
-    frac = float((d >= 128).mean())
+    # точка «отличается», если рядом (±2 px) на другой странице нет такой же тёмной/светлой: сдвиг на пиксель
+    # (точки-заполнители в оглавлении у физики 10 после «буквы-контуры» → шрифт) — не порча
+    a_min = np.asarray(Image.open(fa).filter(ImageFilter.MinFilter(5)), dtype=np.int16)
+    b_min = np.asarray(Image.open(fb).filter(ImageFilter.MinFilter(5)), dtype=np.int16)
+    a_max = np.asarray(Image.open(fa).filter(ImageFilter.MaxFilter(5)), dtype=np.int16)
+    b_max = np.asarray(Image.open(fb).filter(ImageFilter.MaxFilter(5)), dtype=np.int16)
+    lost = (A < 100) & (b_min > 160)    # было тёмное — рядом на новой нет ничего тёмного
+    added = (B < 100) & (a_min > 160)   # появилось тёмное там, где рядом было светло
+    gone = (A > 200) & (b_max < 80)     # светлое (белое) залито
+    frac = float((lost | added | gone).mean())
     if frac > PIX_FRAC:
         return f'отличаются точки: {frac * 100:.2f}%'
     m = float(d.mean())

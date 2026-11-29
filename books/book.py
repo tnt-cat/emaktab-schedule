@@ -401,12 +401,24 @@ def analyse(pdf, pages):
         heads = toc_heads(paras, titles, lines)  # заголовки тем — по названиям из оглавления
         log("заголовков тем по оглавлению:", len(heads), "из", len(paras))
     log("параграфов:", len(paras), kind)
+    heads = {k: (p, head_up(lines.get(p, []), y)) for k, (p, y) in heads.items()}
     return offset, paras, lines, kind, heads
 
 
 CHAPTER = re.compile(r"(?i)^(?:глава|раздел|часть|bob|bo['ʻ‘’`]?lim|qism|chapter|unit)\s*([IVXLC]{1,6}|\d{1,2})\b"
                      r"|^([IVXLC]{1,6}|\d{1,2})\s*[-–.]?\s*(?:глава|раздел|bob|bo['ʻ‘’`]?lim|qism)\b")
 ROMAN = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100}
+
+
+def head_up(ls, y):
+    """Заголовок темы в несколько строк ЗАГЛАВНЫМИ («КАРАКАЛПАКИ И КАРАКАЛПАКСКАЯ КУЛЬТУРА / ВО ВТОРОЙ ПОЛОВИНЕ XIX — /
+    НАЧАЛЕ XX ВЕКА»): тема начинается с первой строки заголовка, а не с той, где нашёлся номер/название."""
+    while True:
+        up = [l for l in ls if -0.01 <= y - l[3] < 0.025 and l[1] < y - 0.012 and len(l[4]) <= 70
+              and len(re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4])) >= 4 and re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4]).isupper()]
+        if not up:
+            return y
+        y = min(l[1] for l in up)
 
 
 def chapter_num(t):
@@ -875,7 +887,7 @@ def toc_paras(lines, n, offset):
     """Нет «§» — берём разделы из оглавления: «4.1. Законы наследственности ..... 107» → п4.1,
     без номеров — по порядку (урок 1, 2, 3…)."""
     pages = [i for i in list(range(1, min(n, 12) + 1)) + list(range(max(1, n - 11), n + 1))
-             if any(re.search(r"(?i)содержание|оглавление|mundarija", re.sub(r"\s", "", l[4])) for l in lines.get(i, []))]
+             if any(re.search(r"(?i)содержание|оглавление|mundarija|contents", re.sub(r"\s", "", l[4])) for l in lines.get(i, []))]
     # продолжение оглавления на следующих страницах (уже без слова «Содержание»)
     # (у распознанных строк правый край прикидочный — номер страницы часто отдельной строкой справа)
     toc_like = lambda i: sum(1 for l in lines.get(i, []) if re.search(r"(?:^|[\s.…])\d{1,3}\s*$", l[4].strip())
@@ -1093,15 +1105,21 @@ def find_tasks(lines):
     for i, ls in lines.items():
         for x0, y0, x1, y1, t in ls:
             t = t.strip()
+            # «…the words in / Exercise 1 or its opposite.» — ссылка, перенесённая на новую строку, а не заголовок упражнения
+            above = [m for m in ls if m[1] < y0 - 0.006 and -0.006 < y0 - m[3] < 0.012 and abs(m[0] - x0) < 0.06 and m[2] - m[0] > 0.25]  # строка того же абзаца
+            ref = bool(above) and bool(re.search(r"(?i)(?:^|\s)(?:in|to|from|at|of|the|for|with|и|в|из|к|на|по|упр\.?)\s*$", above[-1][4].strip()))
             for rx in EXPLICIT:
                 m = rx.match(t)
+                if m and ref:
+                    break
                 if m:
                     explicit.setdefault(i, []).append((m.group(1), x0, y0))
                     break
             else:
                 m = BARE.match(t)
                 # «5 класс», «12 лет» без точки — не задание; без точки берём только номера вида 4.17
-                if m and ("." in m.group(1) or re.match(r"^\d{1,3}\s*[.)]", t)):
+                # «4 Read the descriptions…» (английский: номер упражнения без точки, дальше слово с большой буквы)
+                if m and ("." in m.group(1) or re.match(r"^\d{1,3}\s*[.)]", t) or re.match(r"^\d{1,2}\s+[A-Z][a-z]{2,}", t)):
                     bare.setdefault(i, []).append((m.group(1), x0, y0, bool(re.match(r"^\d{1,3}\s*\)", t))))
     # оглавление и указатели («16. Архаизмы ..... 187») — не задания
     def listing_page(ls):  # строк «название … номер страницы» много и это большая часть страницы (не таблица с цифрами)
@@ -1111,8 +1129,13 @@ def find_tasks(lines):
     explicit = {i: v for i, v in explicit.items() if i not in listing}
     bare = {i: v for i, v in bare.items() if i not in listing}
     total = sum(len(v) for v in explicit.values())
-    if total >= 10:
+    # настоящие «Задача 1, 2, 3…» идут по порядку; ссылки «Exercise 3 …» в тексте — вразнобой
+    flat = [n for i in sorted(explicit) for n, *_ in explicit[i]]
+    in_order = sum(1 for a, b in zip(flat, flat[1:]) if next_num(a, b))
+    if total >= 10 and in_order >= 0.4 * (len(flat) - 1):
         return explicit
+    if total >= 10:  # это ссылки — не задания
+        explicit = {}
     # «5.» в начале строки — только у левого края колонки и по порядку (чтобы не ловить пункты внутри задания)
     out = {}
     for i, items in bare.items():
@@ -1122,7 +1145,11 @@ def find_tasks(lines):
         items = [it[:3] for it in items]
         lefts = [l[0] for l in lines[i]]
         col_lefts = [min([x for x in lefts if x < 0.45] or [1]), min([x for x in lefts if x >= 0.45] or [1])]
-        good = [it for it in items if any(abs(it[1] - c) < 0.03 for c in col_lefts)]
+        # или номер крупнее обычной строки (английский 10: «1 Look», «4 Read» — номер упражнения жирный и высокий)
+        import statistics
+        med_h = statistics.median([l[3] - l[1] for l in lines[i]] or [0.02])
+        tall = {(round(l[0], 4), round(l[1], 4)) for l in lines[i] if l[3] - l[1] >= 1.5 * med_h}
+        good = [it for it in items if any(abs(it[1] - c) < 0.03 for c in col_lefts) or (round(it[1], 4), round(it[2], 4)) in tall]
         seq = [it for j, it in enumerate(good)
                if (j > 0 and next_num(good[j - 1][0], it[0])) or (j + 1 < len(good) and next_num(it[0], good[j + 1][0]))]
         if len(seq) >= 2 or (len(seq) == 1 and explicit.get(i)):
@@ -1722,6 +1749,8 @@ def main():
     # и книга в хранилище учебников (ветка library); при повторной обработке — тоже (досортирует «Разобрать»)
     import library
     meta = library.meta(path, name)
+    if not meta.get("year") and re.fullmatch(r"(?:19|20)\d\d", os.environ.get("BOOK_YEAR", "")):
+        meta["year"] = int(os.environ["BOOK_YEAR"])  # года в книге нет — его указал владелец (кнопка «📅 Год издания»)
     spot, known = library.place(meta, name)
     title = os.path.basename(spot)[:-4] if known else None
     shelf = library.put(path, name, REPO, os.environ.get("GH_TOKEN", ""), WORK, meta=meta)

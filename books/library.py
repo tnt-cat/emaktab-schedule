@@ -109,6 +109,8 @@ def place(m, filename):
     """Путь в хранилище. Всё узнали — «N класс/Название - N класс (год).pdf», иначе «Разобрать/<исходное имя>»."""
     if m["subject"] and m["grade"] and m["year"]:
         return f"{ROOT}/{m['grade']} класс/{m['subject']} - {m['grade']} класс ({m['year']}).pdf", True
+    if m["subject"] and m["grade"]:  # года в книге нет (английский 10, Prepare) — без года, но в свой класс (год не выдумываем)
+        return f"{ROOT}/{m['grade']} класс/{m['subject']} - {m['grade']} класс.pdf", True
     safe = re.sub(r"[\\/:*?\"<>|]+", "_", os.path.basename(filename) or "книга.pdf")
     return f"{ROOT}/Разобрать/{safe if safe.lower().endswith('.pdf') else safe + '.pdf'}", False
 
@@ -151,6 +153,23 @@ def run(cmd, cwd=None, check=True):
     return r
 
 
+def big_to_release(pdf, path, repo, rep):
+    """Книга больше 95 МБ → релиз `uchebniki` («Учебники»), файл назван как в хранилище."""
+    name = os.path.basename(path)
+    try:
+        if subprocess.run(["gh", "release", "view", "uchebniki", "-R", repo], capture_output=True).returncode != 0:
+            run(["gh", "release", "create", "uchebniki", "-R", repo, "--title", "Учебники (больше 100 МБ)",
+                 "--notes", "Книги, которые не влезают в ветку library (GitHub не пускает в git файлы больше 100 МБ)."])
+        tmp = os.path.join(os.path.dirname(pdf), name)
+        if tmp != pdf:
+            import shutil
+            shutil.copy(pdf, tmp)
+        run(["gh", "release", "upload", "uchebniki", tmp, "-R", repo, "--clobber"])
+        return {**rep, "st": "release"}
+    except Exception as e:  # noqa: BLE001
+        return {**rep, "st": "error", "note": str(e)[:200]}
+
+
 def put(pdf, filename, repo, token, work, url=None, meta=None):
     """Положить книгу в хранилище. → {'path', 'st': 'added'|'exists'|'sort'|'big'|'error', 'note'}
     Книга узнана, а раньше лежала в «Разобрать» (под своим именем файла) — оттуда убирается."""
@@ -158,7 +177,10 @@ def put(pdf, filename, repo, token, work, url=None, meta=None):
     path, ok = place(m, filename)
     rep = {"path": path, "st": "added" if ok else "sort", "meta": m}
     if os.path.getsize(pdf) > 95 * 1024 * 1024:
-        return {**rep, "st": "big", "note": "больше 95 МБ — в git не влезет"}
+        # в git файл больше 100 МБ GitHub не пускает вообще — такие книги кладём в релиз «Учебники» (там до 2 ГБ)
+        if not ok or url:  # (в проверках url — локальный репозиторий, релизов нет)
+            return {**rep, "st": "big", "note": "больше 95 МБ — в git не влезет"}
+        return big_to_release(pdf, path, repo, rep)
     d = os.path.join(work, "library")
     url = url or f"https://x-access-token:{token}@github.com/{repo}.git"
     try:
@@ -169,8 +191,10 @@ def put(pdf, filename, repo, token, work, url=None, meta=None):
         for attempt in range(4):
             tree = run(["git", "-c", "core.quotePath=false", "ls-tree", "-r", "-l", "-z", "HEAD"], d).stdout  # русские имена как есть
             files = [(e.split("\t", 1)[1], int(e.split()[3])) for e in tree.split("\0") if "\t" in e and e.split()[3].isdigit()]
-            stray = place({"subject": None, "grade": None, "year": None}, filename)[0] if ok else None
-            stray = stray if stray and any(p == stray for p, _ in files) else None
+            # раньше лежала в «Разобрать» или без года — теперь знаем больше, старый файл убираем
+            olds = [place({"subject": None, "grade": None, "year": None}, filename)[0]] + \
+                ([place({**m, "year": None}, filename)[0]] if m.get("year") else []) if ok else []
+            stray = next((o for o in olds if o != path and any(p == o for p, _ in files)), None)
             have = any(p == path for p, _ in files)
             if have and not stray:
                 return {**rep, "st": "exists"}

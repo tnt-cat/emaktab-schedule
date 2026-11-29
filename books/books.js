@@ -15,7 +15,7 @@ const CHANNEL_HELP = 'Как подключить канал:\n1. Создай �
 export const BOOKS_LIMIT = 2 * 1024 ** 3; // 2 ГБ на все книги
 // Версия обработки книг (book.py, rules.py, library.py). Поменял обработку — подними: после выкладки бот САМ
 // перечитает все книги (тихо, одно сообщение в конце), владельцу не нужно жать «🔄 Обновить все книги».
-export const BOOK_V = '29.11-j';
+export const BOOK_V = '29.11-k';
 const TG_LIMIT = 20 * 1024 * 1024;        // столько бот может скачать из Telegram
 const MAX_PAGES = 40;                     // больше за раз не присылаем
 
@@ -189,8 +189,10 @@ export const prettyName = (n) => { const t = String(n || '').replace(/\.pdf$/i, 
 // Хранилище учебников (books/library.py): куда легла книга
 export function shelfLine(l) {
   const file = esc(String(l.path || '').split('/').pop().replace(/\.pdf$/i, ''));
-  if (l.st === 'added') return file;
-  if (l.st === 'exists') return `${file} <i>(уже было)</i>`;
+  const noYear = l.meta && !l.meta.year && ['added', 'exists', 'release'].includes(l.st) ? ' <i>(года в книге нет)</i>' : '';
+  if (l.st === 'added') return file + noYear;
+  if (l.st === 'exists') return `${file} <i>(уже было)</i>${noYear}`;
+  if (l.st === 'release') return `${file} <i>(больше 95 МБ — в Releases → «Учебники»)</i>${noYear}`;
   if (l.st === 'sort') return `<i>в «Разобрать»: не узнал ${[!l.meta?.subject && 'предмет', !l.meta?.grade && 'класс', !l.meta?.year && 'год'].filter(Boolean).join(', ') || 'название'}</i>`;
   if (l.st === 'big') return '<i>не положил: больше 95 МБ</i>';
   return `<i>не положил: ${esc(String(l.note || 'ошибка').slice(0, 60))}</i>`;
@@ -199,12 +201,16 @@ export function shelfLine(l) {
 // Отчёт о сжатии (books/compress): st done | small | none | kept | error
 const SQUEEZE_NAMES = { same: 'повторы', junk: 'служебные данные', glyphs: 'буквы-контуры', round: 'векторы', cmyk: 'CMYK → обычные цвета', photo: 'фото', pack: 'пересжатие' };
 const squeezeName = (id) => SQUEEZE_NAMES[id] || id;
+// Проверять ли сжатие при повторной обработке: ещё ни разу, или прошлый раз проверка качества не пустила (её с тех пор поправили)
+const needSqueeze = (b) => !b.squeeze || (b.squeeze.st === 'kept' && (b.squeeze.cv || 0) < SQUEEZE_CHECK_V);
+const SQUEEZE_CHECK_V = 2; // версия проверки качества сжатия (2 — 29.11: сдвиг точки на пиксель не порча)
+
 export function squeezeLine(q) {
   if (q.st === 'done') {
     const ways = (q.ways || []).filter((w) => w.b > 0).map((w) => squeezeName(w.id));
     return `<b>−${sizeMB(q.from - q.to)}</b> (${sizeMB(q.from)} → ${sizeMB(q.to)})${ways.length ? ` · ${esc(ways.join(', '))}` : ''}`;
   }
-  if (q.new && (q.st === 'none' || q.st === 'small')) return '<i>пока не умею сжимать такое — записал для ИИ</i>';
+  if (q.new && (q.st === 'none' || q.st === 'small')) return '<i>пока не умею сжимать такое</i>';
   if (q.st === 'small') return `<i>не нужно: выиграл бы ~${sizeMB(q.guess || 0)}</i>`;
   if (q.st === 'none') return '<i>не нужно: книга уже компактная</i>';
   if (q.st === 'kept') return `<i>оставил как было: ${esc(q.note || '')}</i>`;
@@ -359,6 +365,7 @@ export const bookMethods = {
       callback: (await this.s.get('origin')) || '', chat: String(channel.id), release: job.src === 'release' ? '1' : '',
       ...(job.textOnly ? { text_only: '1' } : {}),
       ...(job.squeeze ? { squeeze: '1' } : {}), // повторная обработка: сжатие ещё ни разу не проверялось
+      ...(job.year ? { year: String(job.year) } : {}), // года в книге нет — указал владелец
     });
   },
 
@@ -566,7 +573,7 @@ export const bookMethods = {
           ...old, pages: data.pages, offset: data.offset || 0, paras: data.paras || {}, tasks: data.tasks || {}, asset: data.asset || old.asset,
           taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons, failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0,
           paraCrops: data.paraCrops || {}, paraAlias: data.paraAlias || {}, structNotes: data.structNotes || 0,
-          ...(data.squeeze ? { squeeze: data.squeeze } : {}), ...(data.sha && !old.sha ? { sha: data.sha } : {}),
+          ...(data.squeeze ? { squeeze: { ...data.squeeze, cv: SQUEEZE_CHECK_V } } : {}), ...(data.sha && !old.sha ? { sha: data.sha } : {}),
           ...(data.squeeze?.st === 'done' && data.size ? { size: data.size } : {}), ...(data.fids ? { fids: data.fids } : {}),
           ...(data.title ? { title: data.title } : {}), ...(data.library ? { library: data.library } : {}),
         };
@@ -589,7 +596,7 @@ export const bookMethods = {
       offset: data.offset || 0, paras: data.paras || {}, tasks: data.tasks || {}, asset: data.asset || null, at: Date.now(), target: null,
       taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons: data.icons || [],
       failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0, paraCrops: data.paraCrops || {}, paraAlias: data.paraAlias || {}, structNotes: data.structNotes || 0,
-      ...(data.sha ? { sha: data.sha } : {}), ...(data.squeeze ? { squeeze: data.squeeze } : {}), ...(data.library ? { library: data.library } : {}),
+      ...(data.sha ? { sha: data.sha } : {}), ...(data.squeeze ? { squeeze: { ...data.squeeze, cv: SQUEEZE_CHECK_V } } : {}), ...(data.library ? { library: data.library } : {}),
       ...(data.title ? { title: data.title } : {}), // «Русский язык - 10 класс (2022)» — по титулу, вместо имени файла
       ...(data.fids ? { fids: data.fids } : {}), // <id>.fids.json в релизе — какие картинки уже в Telegram (повторная обработка их не грузит)
     };
@@ -662,7 +669,7 @@ export const bookMethods = {
     const ids = [];
     for (const book of list) {
       if (await this.s.get(`bookjob:${book.id}`)) continue; // уже идёт
-      const job = { id: book.id, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, squeeze: !book.squeeze, at: Date.now(), tries: 0 };
+      const job = { id: book.id, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, squeeze: needSqueeze(book), year: book.year, at: Date.now(), tries: 0 };
       await this.s.put(`bookjob:${book.id}`, job);
       if ((await this.dispatchBook(job, channel)).ok) ids.push(book.id);
       else await this.s.delete(`bookjob:${book.id}`);
@@ -1138,6 +1145,25 @@ export const bookMethods = {
     });
   },
 
+  // «📅 Год издания»: года в самой книге нет — владелец пишет его, книга перечитывается и ложится в хранилище с годом
+  async onBookYear(state, text) {
+    const y = Number((String(text).match(/(?:19|20)\d\d/) || [])[0]);
+    if (!y || y > new Date().getFullYear() + 1) return void await this.reply('Напиши год числом, например <code>2022</code>.');
+    await this.s.delete('state');
+    const book = await this.s.get(`book:${state.book}`);
+    if (!book) return void await this.reply('Книга не найдена.');
+    const m = book.library?.meta || {};
+    await this.s.put(`book:${book.id}`, { ...book, year: y, ...(m.subject && m.grade ? { title: `${m.subject} - ${m.grade} класс (${y})` } : {}) });
+    const channel = await this.s.get('bookChannel');
+    if (channel) {
+      const job = { id: book.id, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, year: y, at: Date.now(), tries: 0 };
+      await this.s.put(`bookjob:${book.id}`, job);
+      if ((await this.dispatchBook(job, channel)).ok) { await this.batchStart('one', [book.id], null); return; }
+      await this.s.delete(`bookjob:${book.id}`);
+    }
+    await this.reply(`📅 Год ${y} записал.`);
+  },
+
   async onIconName(state, text) {
     const book = await this.s.get(`book:${state.book}`);
     if (book?.icons?.[state.i]) {
@@ -1318,10 +1344,8 @@ export const bookMethods = {
       ...(b.paraCrops ? [] : ['Старая обработка — нажми «🔄 Обработать заново», чтобы заработали главы и «вопросы».']),
       ...(b.failedPages?.length ? [`Telegram не принял страницы: ${b.failedPages.slice(0, 20).join(', ')}${b.failedPages.length > 20 ? '…' : ''} — их бот прислать не сможет.`] : []),
       ...(b.failedTasks ? [`Не загрузились вырезанные задания: ${b.failedTasks} шт. — по ним бот пришлёт всю страницу.`] : []),
-      ...(b.structNotes ? ['В устройстве книги нашлось непонятное (заголовки, вопросы) — записал для ИИ. Скажи ему в книжном чате «продолжаем книги».'] : []),
-      ...(b.squeeze?.failed?.length ? [`Сжатие: ${b.squeeze.failed.map(squeezeName).join(', ')} испортило бы страницы — отменил и записал для ИИ.`] : []),
     ];
-    if (b.squeeze?.new) h += '<blockquote>🆕 В книге нашлось то, что я пока не умею сжимать, — записал для ИИ. Скажи ему в книжном чате «продолжаем книги».</blockquote>';
+    // непонятное в разборе и в сжатии ИИ видит сам (журналы learn/, листы review) — в карточке не пишем (владелец, 29.11: «убери эту хуйню»)
     h += warn.map((w) => `<blockquote>⚠️ ${w}</blockquote>`).join('');
     h += `<details><summary>💡 Как спросить</summary><ul>${this.bookTries(b).map((t) => `<li><b>${esc(t)}</b></li>`).join('')}</ul></details>`;
     return h;
@@ -1333,6 +1357,7 @@ export const bookMethods = {
     }
     const rows = [];
     if (b.icons?.length) rows.push([btn('🏷 Названия значков', `bn:${b.id}:0`)]);
+    if (b.library?.meta?.subject && b.library.meta.grade && !b.library.meta.year) rows.push([btn('📅 Год издания', `byr:${b.id}`)]); // в книге года нет
     rows.push([btn('🔄 Обработать заново', `brp:${b.id}`)]);
     rows.push([btn('🗑 Удалить', `bx:${b.id}`), btn('◀ Книги', 'bkm')]);
     return { html: this.bookCardHtml(b), markup: kb(rows) };
@@ -1396,6 +1421,10 @@ export const bookMethods = {
         return 'Удалено';
       }
       case 'bn': await this.askIconNames(a, Number(b) || 0); return true;
+      case 'byr': // «📅 Год издания» — года в книге нет
+        await this.s.put('state', { step: 'bk_year', book: a });
+        await this.reply('📅 Напиши год издания этого учебника, например <code>2022</code> — в самой книге его нет. Книга получит название по шаблону и ляжет в хранилище с годом.');
+        return true;
       case 'bch': await this.reply(`📦 ${CHANNEL_HELP}`); return true;
       case 'bcn': await this.newCollection(); return true;
       case 'bca': await this.collectionAddMode(a); return true;
@@ -1415,7 +1444,7 @@ export const bookMethods = {
         if (!book) return 'Книга не найдена';
         const channel = await this.s.get('bookChannel');
         if (!channel) { await this.reply(`📦 Сначала подключи канал.\n\n${CHANNEL_HELP}`); return true; }
-        const job = { id: a, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, squeeze: !book.squeeze, at: Date.now(), tries: 0 };
+        const job = { id: a, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, squeeze: needSqueeze(book), year: book.year, at: Date.now(), tries: 0 };
         await this.s.put(`bookjob:${a}`, job);
         const r = await this.dispatchBook(job, channel);
         if (!r.ok) { await this.s.delete(`bookjob:${a}`); await editText(`⚠️ Не смог запустить: ${esc(r.error)}`); return true; }

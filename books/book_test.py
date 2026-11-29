@@ -66,6 +66,7 @@ import library  # noqa: E402
 
 assert library.place({"subject": "ОГП", "grade": 10, "year": 2023}, "x.pdf")[0] == "Учебники/10 класс/ОГП - 10 класс (2023).pdf"
 assert library.place({"subject": "Химия", "grade": None, "year": 2022}, "Kimyo 10-sinf.pdf") == ("Учебники/Разобрать/Kimyo 10-sinf.pdf", False)
+assert library.place({"subject": "Английский язык", "grade": 10, "year": None}, "x.pdf") == ("Учебники/10 класс/Английский язык - 10 класс.pdf", True)  # года в книге нет — без года
 md = library.readme([("Учебники/9 класс/Химия - 9 класс (2021).pdf", 3 * 1048576), ("Учебники/10 класс/ОГП - 10 класс (2023).pdf", 6 * 1048576), ("README.md", 100)])
 assert md.index("### 9 класс") < md.index("### 10 класс") and "| ОГП - 10 класс (2023) | 6,0 МБ |" in md
 print("✅ Хранилище: путь «Название - N класс (год)», «Разобрать», README по классам")
@@ -175,6 +176,16 @@ for c in _cases:
         if ok and "right_min" in e: ok = boxes[0][2] >= e["right_min"]
         if ok and "bottom_max" in e: ok = boxes[0][3] <= e["bottom_max"]
         got = boxes[:1]
+    elif c["kind"] == "head":
+        got = book.head_up(ls[e["page"]], e["y"])
+        ok = got <= e["y_max"]
+    elif c["kind"] == "tasks_nums":
+        got = [t[0] for t in book.find_tasks(ls).get(e["page"], [])]
+        ok = got[:len(e["nums"])] == e["nums"]
+    elif c["kind"] == "tasks_not":
+        tl = [l for l in ls[e["page"]] if l[4].startswith(e["text"])]
+        got = [t for t in book.find_tasks(ls).get(e["page"], []) if any(abs(t[2] - l[1]) < 1e-6 for l in tl)]
+        ok = bool(tl) and not got
     else:
         tasks = book.find_tasks(ls)
         paren = {(round(l[0], 3), round(l[1], 3)) for p in ls.values() for l in p if re.match(r"^\d{1,2}\)", l[4].strip())}

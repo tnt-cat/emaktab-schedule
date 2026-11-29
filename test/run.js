@@ -953,7 +953,7 @@ check('«англ курсы стр 3» — слова в любом поряд�
   await bot.handleUpdate(cb(`bo:${sid}`)); c = take();
   const ready = text(c.find((x) => x.payload.rich_message) || c[0]);
   check('Сжатие: в карточке (и «Книга готова» — та же карточка) — сколько убрал и какими способами', /🗜 Сжатие<\/td><td><b>−14,5 МБ<\/b> \(44,5 МБ → 30,0 МБ\) · фото, повторы</.test(ready) && !/пересжатие/.test(ready));
-  check('Сжатие: новое — «записал для ИИ», отменённый способ — предупреждение', /🆕/.test(ready) && /CMYK → обычные цвета испортило бы страницы/.test(ready)
+  check('Сжатие: «записал для ИИ» и «испортило бы» в карточке не пишутся (ИИ видит журнал сам)', !/🆕/.test(ready) && !/испортило бы/.test(ready) && !/записал для ИИ/.test(ready)
     && (await storage.get(`book:${sid}`)).sha === 'abc');
   const { squeezeLine } = await import('../books/books.js');
   check('Сжатие: «не нужно» / «уже компактная» / «оставил как было»', /выиграл бы ~0,3 МБ/.test(squeezeLine({ st: 'small', guess: 0.3 * MB }))
@@ -1008,8 +1008,21 @@ check('«англ курсы стр 3» — слова в любом поряд�
   take(); await bot.bookSqueezeDemo(); c = take();
   check('«УРОК 1–2»: п2 находит тему 1 (paraAlias)', bot.resolvePara({ paras: { 1: [1, 2], 3: [3, 4] }, paraAlias: { 2: '1', 4: '3' } }, '2') === '1'
     && bot.resolvePara({ paras: { 1: [1, 2] }, paraAlias: {} }, '5') === null);
-  check('Карточка: непонятное в разборе — «записал для ИИ»', /непонятное/.test(bot.bookCardHtml?.({ id: 'x', name: 'x.pdf', pages: ['a'], paras: {}, tasks: {}, structNotes: 2 }) || '')
-    || /непонятное/.test(JSON.stringify(await bot.bookReadyHtml({ id: 'x', name: 'x.pdf', pages: ['a'], paras: {}, tasks: {}, structNotes: 2 }))));
+  check('Карточка: про непонятное в разборе не пишет (владелец: «убери»)', !/непонятное/.test(bot.bookCardHtml({ id: 'x', name: 'x.pdf', pages: ['a'], paras: {}, tasks: {}, structNotes: 2, paraCrops: {} })));
+  { // года в книге нет: кнопка «📅 Год издания» → пишешь год → название с годом, книга перечитывается с этим годом
+    const yb = { id: 'yb1', name: 'www.idum.uz__Grade_10_Prepare.pdf', size: 1, asset: 77, pages: ['a'], paras: {}, tasks: {}, paraCrops: {}, title: 'Английский язык - 10 класс',
+      library: { path: 'Учебники/10 класс/Английский язык - 10 класс.pdf', st: 'added', meta: { subject: 'Английский язык', grade: 10, year: null } } };
+    await storage.put('book:yb1', yb);
+    check('Года в книге нет — в карточке кнопка «📅 Год издания», в хранилище «(года в книге нет)»', kbOf({ payload: { reply_markup: bot.bookCard(yb).markup } }).some((x) => x.callback_data === 'byr:yb1')
+      && /года в книге нет/.test(bot.bookCardHtml(yb)));
+    await bot.handleUpdate(cb('byr:yb1')); take();
+    server.gh.length = 0;
+    await bot.handleUpdate(msg('2022')); take();
+    const yb2 = await storage.get('book:yb1');
+    check('…написал «2022» — название «Английский язык - 10 класс (2022)», перечитывается с годом', yb2.year === 2022 && yb2.title === 'Английский язык - 10 класс (2022)'
+      && server.gh.some((g) => g.body?.inputs?.id === 'yb1' && g.body.inputs.year === '2022'));
+    await storage.delete('book:yb1'); await storage.delete('bookjob:yb1');
+  }
   check('Имитация в /test: «Книга готова» с отчётом о сжатии и «Эта книга уже есть», ничего не сохранено', c.length === 2
     && /🗜 Сжатие/.test(text(c[0])) && /демо/.test(text(c[0])) && /Эта книга уже есть/.test(text(c[1])) && !(await storage.get('book:demo')));
   for (const k of ['dA', 'dB', 'dB2', 'dE', sid]) await storage.delete(`book:${k}`);
