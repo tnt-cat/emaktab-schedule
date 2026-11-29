@@ -441,7 +441,7 @@ QUESTIONS = re.compile(r"(?i)^(?:\W{0,3})(?:вопросы\s+и\s+задания
 
 def gap_top(ls, y):
     """Граница над строкой на высоте y: посередине промежутка до строки выше (не впритык к буквам), но не выше 2% страницы."""
-    above = [l[3] for l in ls if l[3] <= y + 0.003 and l[1] < y - 0.006]
+    above = [min(l[3], y) for l in ls if l[1] < y - 0.006]  # строки выше (налезающая снизу — до y, чужое не берём)
     if not above:
         return max(0.0, y - 0.02)
     b = max(above)
@@ -458,6 +458,27 @@ def next_piece(ls, l, taken):
         return min(x1, m[2]) - max(x0, m[0]) >= 0.5 * min(x1 - x0, m[2] - m[0])
     below = [(i, m) for i, m in enumerate(ls) if i not in taken and -0.015 <= m[1] - y1 < 0.03 and m[1] > y0 + 0.004 and len(m[4]) <= 40 and under(m)]
     return min(below, key=lambda b: b[1][1]) if below else (None, None)
+
+
+def snap_row(im, y, x0=0.0, x1=1.0, reach=0.012):
+    """Граница по картинке: в полосе ±reach от y ищем строку пикселей, где меньше всего «чернил» (промежуток между строками).
+    Так обрезка не задевает буквы ни сверху, ни снизу, даже если строки стоят вплотную. → y (доля страницы)"""
+    W, H = im.size
+    g = im.convert("L")
+    a, b = max(0, int((y - reach) * H)), min(H - 1, int((y + reach) * H))
+    if b <= a:
+        return y
+    xa, xb = int(x0 * W), max(int(x0 * W) + 1, int(x1 * W))
+    band = g.crop((xa, a, xb, b + 1)).point(lambda v: 255 if v < 150 else 0)
+    best, best_ink = int(y * H), None
+    data = band.load()
+    for row in range(b - a + 1):
+        ink = sum(1 for col in range(0, xb - xa, 2) if data[col, row])
+        dist = abs(a + row - y * H)
+        score = (ink, dist)
+        if best_ink is None or score < best_ink:
+            best_ink, best = score, a + row
+    return best / H
 
 
 def block_heads(ls, skip=lambda y: False, consumed=None):
@@ -555,6 +576,10 @@ def crop_parts(pages, parts):
     def cut(pg, y0, y1, path, x0=0.0, x1=1.0):
         im = Image.open(pages[pg - 1])
         W, H = im.size
+        if y0 > 0.005:
+            y0 = snap_row(im, y0, x0, x1)
+        if y1 < 0.995:
+            y1 = snap_row(im, y1, x0, x1)
         box = (int(x0 * W), max(0, int(y0 * H)), int(x1 * W), min(H, int(y1 * H)))
         if box[3] - box[1] < 40:
             return None
@@ -916,21 +941,26 @@ def crop_tasks(pages, lines, tasks):
         W, H = im.size
         ls = lines[i]
         cols = two_columns(ls)
+        split = min([l[0] for l in ls if l[0] > 0.45] or [0.5]) - 0.008
+        heads = block_heads(ls)  # «Обсудите и сделайте выводы», «Вопросы…» — задача на них заканчивается
         for it in items:
             n, x0, y0 = it[0], it[1], it[2]
             typ = it[3] if len(it) > 3 else None
-            if cols:
-                split = min([l[0] for l in ls if l[0] > 0.45] or [0.5]) - 0.008
-                col = (0.0, split) if x0 < 0.45 else (split, 1.0)
+            # колонка — только если строка самой задачи не пересекает середину (рядом может быть просто рисунок с подписями)
+            own = [l for l in ls if abs(l[1] - y0) < 0.01 and abs(l[0] - x0) < 0.03]
+            in_col = cols and not any(l[0] < split - 0.03 and l[2] > split + 0.03 for l in own)
+            col = ((0.0, split) if x0 < 0.45 else (split, 1.0)) if in_col else (0.0, 1.0)
+            side = lambda x: (not in_col) or ((x < 0.45) == (x0 < 0.45))  # noqa: E731
+            col_ls = [l for l in ls if side(l[0])]
+            same = [t for t in items if side(t[1]) and t[2] > y0 + 0.005]
+            stops = [t[2] for t in same] + [h[0] for h in heads if h[0] > y0 + 0.01 and side(h[3])]
+            if stops:
+                y_end = gap_top(col_ls, min(stops))
             else:
-                col = (0.0, 1.0)
-            same = [t for t in items if (not cols or (t[1] < 0.45) == (x0 < 0.45)) and t[2] > y0 + 0.005]
-            if same:
-                y_end = gap_top([l for l in ls if not cols or (l[0] < 0.45) == (x0 < 0.45)], min(t[2] for t in same))
-            else:
-                below = [l[3] for l in ls if l[1] >= y0 and (not cols or (l[0] < 0.45) == (x0 < 0.45)) and l[3] < 0.93]
+                below = [l[3] for l in col_ls if l[1] >= y0 and l[3] < 0.93]
                 y_end = (max(below) if below else 0.95) + 0.01
-            top = gap_top([l for l in ls if not cols or (l[0] < 0.45) == (x0 < 0.45)], y0)
+            top = snap_row(im, gap_top(col_ls, y0), *col)
+            y_end = snap_row(im, y_end, *col)
             box = (int(col[0] * W), max(0, int(top * H)), int(col[1] * W), min(H, int(y_end * H)))
             if box[3] - box[1] < 20:
                 continue

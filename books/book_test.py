@@ -79,3 +79,14 @@ assert not is_garbage("востребованность") and not is_garbage("л
 assert junk_line("ta’lim markazi © uz") and junk_line("Respublika ta'lim markazi") and not junk_line("Пустыня — это не обязательно песок")
 assert book.HYPHEN_GAP.sub(r"\1\2", "письменно предложе- ние: и северо-запад") == "письменно предложение: и северо-запад"
 print("✅ Поиск: латиница в русских словах, узоры, водяные знаки, разорванные переносы")
+
+# ---------- обрезка по картинке: граница — в пустой полоске между строками ----------
+from PIL import Image, ImageDraw  # noqa: E402
+
+im = Image.new("RGB", (400, 1000), "white")
+dr = ImageDraw.Draw(im)
+dr.rectangle((20, 480, 380, 497), fill="black")   # строка выше (низ на 0,497)
+dr.rectangle((20, 503, 380, 520), fill="black")   # строка ниже (верх на 0,503)
+y = book.snap_row(im, 0.506)  # по координатам граница попала бы в нижнюю строку
+assert 0.497 < y < 0.503, y
+print("✅ Обрезка: граница сама уходит в пустую полоску между строками")
