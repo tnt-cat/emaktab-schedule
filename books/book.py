@@ -848,17 +848,6 @@ def review_notes():
 
 
 # ---------- коллаж тем ----------
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"  # пакет fonts-dejavu-core (books.yml)
-
-
-def _font(size):
-    from PIL import ImageFont
-    try:
-        return ImageFont.truetype(FONT, size)
-    except OSError:
-        return ImageFont.load_default()
-
-
 def opening_box(ls, hy):
     """Где на странице «открытие» темы: от верха (или от заголовка, если выше текст прошлой темы) до первого блока
     («Активирующие вопросы», «Сегодня на уроке») или первого абзаца под заголовком. → (y_от, y_до) или None"""
@@ -873,98 +862,34 @@ def opening_box(ls, hy):
     return (round(top, 4), round(bottom, 4)) if bottom - top >= 0.06 else None
 
 
-def topic_title(ls, hy):
-    """Название темы ЗАГЛАВНЫМИ на её первой странице: группа строк ЗАГЛАВНЫМИ (не плашки блоков) у заголовка."""
-    def caps(l):
-        t = re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4])
-        return len(t) >= 4 and t.isupper() and l[3] < 0.93 and not block_kind(l[4].strip())[0]
-    groups = []
-    for l in sorted((l for l in ls if caps(l)), key=lambda l: l[1]):
-        if groups and l[1] - groups[-1][-1][3] < 0.02:
-            groups[-1].append(l)
-        else:
-            groups.append([l])
-    if not groups:
-        return ""
-    at = [g for g in groups if any(abs(l[1] - hy) < 0.012 for l in g)]
-    above = [g for g in groups if g[-1][1] < hy - 0.012][::-1]  # ближние выше — первыми
-    for g in at + above + groups:  # заголовок нашёлся на плашке («СЕГОДНЯ НА УРОКЕ») — название выше неё
-        for i in range(1, len(g)):  # «СЕГОДНЯ / НА УРОКЕ» сразу под названием — плашка из двух строк, не название
-            if block_kind(g[i][4].strip(), g[i + 1][4].strip() if i + 1 < len(g) else "")[0]:
-                g = g[:i]
-                break
-        text = re.sub(r"\s+", " ", " ".join(l[4].strip() for l in g))
-        if not block_kind(text)[0] and not block_kind(g[0][4].strip(), g[1][4].strip() if len(g) > 1 else "")[0]:
-            return text[:160]
-    return ""
-
-
-def _wrap(d, text, font, width):
-    out, cur = [], ""
-    for w in text.split():
-        t = f"{cur} {w}".strip()
-        if cur and d.textlength(t, font=font) > width:
-            out.append(cur)
-            cur = w
-        else:
-            cur = t
-    return out + ([cur] if cur else [])
-
-
 def collage(pages, paras, heads, lines, title, side=640):
     """Коллаж тем — квадратные карточки, по одной на тему (бот шлёт их альбомами по 10: в Telegram это сетка квадратов,
-    каждую можно открыть крупно). Книга, где тема открывается картинкой с «ТЕМА N» и названием (всемирная история), —
-    эти «открытки»; тема открывается только заголовком (история Узбекистана) — свои карточки с номером и названием.
-    Только если заголовок найден у ≥ 60% тем (и их ≥ 5). → [(тема, путь)] или None"""
-    from PIL import Image, ImageDraw
+    каждую можно открыть крупно). Только для книг, где тема открывается картинкой с «ТЕМА N» и названием (всемирная
+    история; владелец, 29.11: «про остальные не говорил»), и если заголовок найден у ≥ 60% тем (и их ≥ 5).
+    → [(тема, путь)] или None"""
+    from PIL import Image
     keys = sorted((k for k in paras if k in heads), key=lambda k: (heads[k][0], heads[k][1]))
     if len(keys) < 5 or len(keys) < 0.6 * len(paras):
         return None
     boxes = {k: opening_box(lines.get(heads[k][0], []), heads[k][1]) for k in keys}
     lift = sorted(heads[k][1] - b[0] for k, b in boxes.items() if b)
-    pictures = bool(lift) and lift[len(lift) // 2] >= 0.15  # над заголовком обычно картинка
+    if not lift or lift[len(lift) // 2] < 0.15:  # над заголовком темы обычно нет картинки — коллаж не нужен
+        return None
     S = side
-    f_num, f_small = _font(52), _font(22)
     os.makedirs(f"{WORK}/col", exist_ok=True)
     out = []
     for k in keys:
-        pg, hy = heads[k]
-        ls = lines.get(pg, [])
-        if pictures:
-            box = boxes[k]
-            if not box:
-                continue
-            im = Image.open(pages[pg - 1]).convert("RGB")
-            W, H = im.size
-            crop = im.crop((0, int(box[0] * H), W, int(box[1] * H)))
-            sc = max(S / crop.width, S / crop.height)  # заполнить квадрат: по бокам режем поровну, сверху — картинку
-            crop = crop.resize((max(S, round(crop.width * sc)), max(S, round(crop.height * sc))), Image.LANCZOS)
-            x = (crop.width - S) // 2
-            card = crop.crop((x, crop.height - S, x + S, crop.height))
-        else:  # своя карточка: номер в круге, название, книга внизу
-            name = topic_title(ls, hy)
-            if not name:
-                continue
-            card = Image.new("RGB", (S, S), (250, 248, 243))
-            d = ImageDraw.Draw(card)
-            d.rectangle((0, 0, 14, S), fill=(231, 103, 80))
-            d.ellipse((52, 52, 160, 160), fill=(231, 103, 80))
-            t = str(k)
-            f = f_num if len(t) <= 2 else _font(36)
-            bb = d.textbbox((0, 0), t, font=f)
-            d.text((106 - (bb[2] + bb[0]) / 2, 106 - (bb[3] + bb[1]) / 2), t, font=f, fill="white")
-            for size in (34, 31, 28, 25, 22):  # длинное слово («СОЦИАЛЬНО-ПОЛИТИЧЕСКОЕ») не влезло — шрифт мельче
-                f_title = _font(size)
-                rows = _wrap(d, name, f_title, S - 112)
-                if len(rows) <= 8 and all(d.textlength(r, font=f_title) <= S - 90 for r in rows):
-                    break
-            step = int(size * 1.35)
-            y = max(200, (S - step * len(rows[:8])) // 2 + 40)
-            for i, line in enumerate(rows[:8]):
-                d.text((56, y + i * step), line, font=f_title, fill=(45, 55, 72))
-            d.text((56, S - 60), (title or "")[:44], font=f_small, fill=(150, 150, 150))
+        box = boxes[k]
+        if not box:
+            continue
+        im = Image.open(pages[heads[k][0] - 1]).convert("RGB")
+        W, H = im.size
+        crop = im.crop((0, int(box[0] * H), W, int(box[1] * H)))
+        sc = max(S / crop.width, S / crop.height)  # заполнить квадрат: по бокам режем поровну, сверху — картинку
+        crop = crop.resize((max(S, round(crop.width * sc)), max(S, round(crop.height * sc))), Image.LANCZOS)
+        x = (crop.width - S) // 2
         path = f"{WORK}/col/{len(out) + 1:02d}.jpg"
-        card.save(path, quality=88)
+        crop.crop((x, crop.height - S, x + S, crop.height)).save(path, quality=88)
         out.append((k, path))
     return out if len(out) >= 5 else None
 
@@ -2100,7 +2025,7 @@ def main():
             icon_list.append({"fid": fid, "count": cnt, "names": []})
     col = None
     try:  # коллаж тем — кнопка «🖼 Коллаж тем» в карточке (альбомы квадратов); не вышел — книга без него
-        cards = collage(pages, paras, heads, lines, title or name) if heads else None
+        cards = collage(pages, paras, heads, lines, title or name) if heads else None  # только «открытки» с картинками
         if cards:
             col = [[k, fid] for (k, _), fid in zip(cards, upload([p for _, p in cards])) if fid] or None
         log("коллаж тем:", len(col or []), "карточек")
