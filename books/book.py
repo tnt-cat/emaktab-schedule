@@ -270,6 +270,21 @@ def fix_tall(ls, img):
     return [(l[0], l[1] + best, l[2], l[1] + best + h, l[4]) if l[3] - l[1] > 1.6 * S else l for l in ls]
 
 
+def pick_ocr_langs(pages, need):
+    """Книга на кириллице — распознаём «rus+eng», без узбекской (латинской) модели: с ней русское оглавление
+    распознавалось хуже (русский язык 10: 18 тем вместо 26). Пробуем 3 страницы из середины."""
+    if len(need) < 10 or os.environ.get("OCR_LANGS"):
+        return
+    sample = [need[len(need) * k // 4] for k in (1, 2, 3)]
+    text = " ".join(" ".join(w["t"] for w in ocr(pages[i - 1])) for i in sample)
+    cyr_n = len(re.findall(r"[А-Яа-яЁё]", text))
+    lat_n = len(re.findall(r"[A-Za-zʻ‘’]", text))
+    if cyr_n > 4 * max(1, lat_n):
+        os.environ["OCR_LANGS"] = "rus+eng"
+        ocr.cache_clear()
+        log(f"распознавание: книга на кириллице ({cyr_n} кир. / {lat_n} лат.) — языки rus+eng")
+
+
 def pmap(fn, items, pct=None, what=""):
     """fn по всем items в CPU потоков, по порядку. pct = (от, до) — проценты двигаются по мере готовности страниц."""
     items, out = list(items), []
@@ -352,6 +367,7 @@ def analyse(pdf, pages):
     layer = text_layer(pdf)
     need_ocr = [i for i in range(1, n + 1) if sum(len(l[4]) for l in layer.get(i, [])) < 40]
     OCR_PAGES.update(need_ocr)
+    pick_ocr_langs(pages, need_ocr)
     log(f"текстовый слой: {n - len(need_ocr)} стр., распознаю: {len(need_ocr)} стр.")
     ocred = dict(zip(need_ocr, pmap(lambda i: ocr_lines(pages[i - 1]), need_ocr, (30, 42), "распознаю стр.")))
     edges = dict(zip(need_ocr, pmap(lambda i: edge_numbers(pages[i - 1]), need_ocr, (42, 44), "номера стр.")))

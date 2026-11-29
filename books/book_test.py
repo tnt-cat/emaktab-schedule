@@ -184,3 +184,16 @@ for c in _cases:
         _bad.append(f"{c['name']}: {got}")
 assert not _bad, "\n".join(_bad)
 print(f"✅ Учебные случаи вырезок: {len(_cases)} из настоящих книг")
+
+# ---------- язык распознавания: кириллическая книга — без узбекской латинской модели ----------
+_real_ocr = book.ocr
+class _Fake:
+    def __call__(self, img): return [{"t": "Какие задания выполняются на уроке русского языка"}]
+    def cache_clear(self): pass
+book.ocr = _Fake()
+os.environ.pop("OCR_LANGS", None)
+book.pick_ocr_langs(["x"] * 20, list(range(1, 21)))
+assert os.environ.get("OCR_LANGS") == "rus+eng"
+os.environ.pop("OCR_LANGS", None)
+book.ocr = _real_ocr
+print("✅ Распознавание: кириллическая книга — rus+eng")
