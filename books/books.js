@@ -260,11 +260,21 @@ export const bookMethods = {
       if (u.new_chat_member.can_post_messages === false) {
         return void await this.reply(`📦 Меня добавили в «${esc(ch.title)}», но без права публиковать сообщения. Включи «Публикация сообщений» в правах бота.`);
       }
+      if (cur && String(cur.id) !== String(ch.id)) { // уже есть основной — это дополнительный: картинки грузятся во все каналы разом, быстрее
+        const extra = ((await this.s.get('bookExtra')) || []).filter((x) => String(x.id) !== String(ch.id));
+        if (extra.length >= 4) return void await this.reply('📦 Каналов уже 5 — больше не нужно. Этот не подключил.');
+        extra.push({ id: ch.id, title: ch.title || 'канал' });
+        await this.s.put('bookExtra', extra);
+        return void await this.reply(`✅ Ещё один канал для картинок: «${esc(ch.title)}» (всего ${extra.length + 1} из 5). Новые книги будут загружаться быстрее — Telegram ограничивает скорость в каждом канале отдельно.`);
+      }
       await this.s.put('bookChannel', { id: ch.id, title: ch.title || 'канал' });
       await this.reply(`✅ Канал «${esc(ch.title)}» подключён — страницы книг будут складываться туда, в этот чат ничего не придёт.`);
       const waiting = (await this.s.get('bookWaiting')) || [];
       await this.s.delete('bookWaiting');
       for (const job of waiting) await this.startBook(job);
+    } else if (['left', 'kicked', 'member', 'restricted'].includes(st) && ((await this.s.get('bookExtra')) || []).some((x) => String(x.id) === String(ch.id))) {
+      await this.s.put('bookExtra', ((await this.s.get('bookExtra')) || []).filter((x) => String(x.id) !== String(ch.id)));
+      await this.reply(`📦 Канал «${esc(ch.title)}» больше не используется для картинок.`);
     } else if (cur && String(cur.id) === String(ch.id) && ['left', 'kicked', 'member', 'restricted'].includes(st)) {
       await this.s.delete('bookChannel');
       await this.reply(`⚠️ Меня убрали из админов канала «${esc(ch.title)}». Уже загруженные книги работают, а для новых нужно снова добавить меня в канал.`);
@@ -362,7 +372,9 @@ export const bookMethods = {
   async dispatchBook(job, channel) {
     return this.ghDispatch('books.yml', {
       id: job.id, file_id: job.fileId || '', url: job.url || '', name: job.name || '',
-      callback: (await this.s.get('origin')) || '', chat: String(channel.id), release: job.src === 'release' ? '1' : '',
+      callback: (await this.s.get('origin')) || '', release: job.src === 'release' ? '1' : '',
+      // основной канал и дополнительные (до 4): картинки грузятся во все разом
+      chat: [channel.id, ...(channel.id ? ((await this.s.get('bookExtra')) || []).map((x) => x.id) : [])].map(String).join(','),
       ...(job.textOnly ? { text_only: '1' } : {}),
       ...(job.squeeze ? { squeeze: '1' } : {}), // повторная обработка: сжатие ещё ни разу не проверялось
       ...(job.year ? { year: String(job.year) } : {}), // года в книге нет — указал владелец
@@ -1289,7 +1301,7 @@ export const bookMethods = {
       : `• <b>${esc(b.target?.name || '—')}</b> — ${b.pages.length} стр., ${sizeMB(b.size || 0)}${b.paraCrops ? '' : ' · <i>старая обработка</i>'}`));
     const ch = await this.s.get('bookChannel');
     const text = `📚 <b>Книги на GitHub:</b> ${books.length} шт · ${sizeMB(used)} из 2 ГБ\n`
-      + `📦 Канал для страниц: ${ch ? `«${esc(ch.title)}»` : 'не подключён'}\n`
+      + `📦 Канал для страниц: ${ch ? `«${esc(ch.title)}»${(await this.s.get('bookExtra'))?.length ? ` + ещё ${(await this.s.get('bookExtra')).length}` : ''}` : 'не подключён'}\n`
       + `${(await this.s.list({ prefix: 'bookjob:' })).size ? `⏳ В обработке: ${(await this.s.list({ prefix: 'bookjob:' })).size}\n` : ''}\n`
       + (lines.length ? lines.join('\n') : 'Пока пусто. Пришли PDF прямо в чат (до 20 МБ) или ссылку на Google Диск.')
       + '\n\nСтраницы: <code>рус стр 51</code>, <code>стр 51, 53 русский</code>\nТемы: <code>инфа п18</code>, <code>п1-4</code>, <code>гл2 т1</code>, <code>п24 вопросы</code>'

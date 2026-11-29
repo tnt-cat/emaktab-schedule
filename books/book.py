@@ -1391,7 +1391,10 @@ def crop_tasks(pages, lines, tasks):
 
 
 # ---------- 4. в Telegram ----------
-CHAT = os.environ.get("BOOK_CHAT") or OWNER  # канал для книг (архив); без канала — чат с владельцем
+# каналы для картинок (основной + до 4 дополнительных через запятую); без канала — чат с владельцем.
+# Telegram ограничивает скорость в каждом канале отдельно, поэтому несколько каналов грузят быстрее.
+CHATS = [c for c in (os.environ.get("BOOK_CHAT") or OWNER).split(",") if c.strip()] or [OWNER]
+CHAT = CHATS[0]
 
 
 def tg_post(method, data=None, files=None):
@@ -1437,10 +1440,10 @@ def fit_for_telegram(path):
     return out
 
 
-def send_photos(chunk):
+def send_photos(chunk, chat=None):
     """Отправляет до 10 фото; если группа не прошла — по одному. → список file_id (None, если фото не принято)."""
     paths = [fit_for_telegram(p) for p in chunk]
-    base = {"chat_id": CHAT, "disable_notification": "true"}
+    base = {"chat_id": chat or CHAT, "disable_notification": "true"}
     try:
         if len(paths) == 1:
             msgs = [tg_post("sendPhoto", data=base, files={"photo": paths[0]})]
@@ -1455,7 +1458,7 @@ def send_photos(chunk):
             return [None], []
         ids, mids = [], []
         for p in chunk:
-            i, m = send_photos([p])
+            i, m = send_photos([p], chat)
             ids += i
             mids += m
         return ids, mids
@@ -1508,24 +1511,33 @@ def upload(pages, pct=None, done=None):
     todo = [i for i, fid in enumerate(ids) if not fid]
     if len(todo) < len(pages):
         log(f"уже в Telegram: {len(pages) - len(todo)} из {len(pages)}")
-    for j in range(0, len(todo), 10):
-        chunk = todo[j:j + 10]
-        got, mids = send_photos([pages[i] for i in chunk])
-        for i, fid in zip(chunk, got):
-            ids[i] = fid
-            if fid:
-                FIDS[keys[i]] = fid
-        if pct:
-            progress(pct[0] + (pct[1] - pct[0]) * (j + len(chunk)) / max(1, len(todo)), "загружаю картинки в канал")
-        if done is not None:
-            done[0] = len(pages) - len(todo) + j + len(chunk)
-        if CHAT == OWNER and mids:  # без канала — убираем из чата
-            try:
-                tg_post("deleteMessages", data={"chat_id": CHAT, "message_ids": json.dumps(mids)})
-            except RuntimeError as e:
-                log("не удалил:", e)
-        log(f"загружено {j + len(chunk)}/{len(todo)}")
-        time.sleep(0.5)
+    chunks = [todo[j:j + 10] for j in range(0, len(todo), 10)]
+    sent = [0]
+
+    def lane(k):  # канал k грузит каждую len(CHATS)-ю пачку — каналы работают одновременно
+        chat = CHATS[k]
+        for chunk in chunks[k::len(CHATS)]:
+            got, mids = send_photos([pages[i] for i in chunk], chat)
+            for i, fid in zip(chunk, got):
+                ids[i] = fid
+                if fid:
+                    FIDS[keys[i]] = fid
+            sent[0] += len(chunk)
+            if pct:
+                progress(pct[0] + (pct[1] - pct[0]) * sent[0] / max(1, len(todo)), "загружаю картинки в канал")
+            if done is not None:
+                done[0] = len(pages) - len(todo) + sent[0]
+            if chat == OWNER and mids:  # без канала — убираем из чата
+                try:
+                    tg_post("deleteMessages", data={"chat_id": chat, "message_ids": json.dumps(mids)})
+                except RuntimeError as e:
+                    log("не удалил:", e)
+            log(f"загружено {sent[0]}/{len(todo)}")
+            time.sleep(0.5)
+
+    if chunks:
+        with ThreadPoolExecutor(min(len(CHATS), len(chunks))) as ex:
+            list(ex.map(lane, range(min(len(CHATS), len(chunks)))))
     for k, fid in zip(keys, ids):
         if fid:
             USED[k] = fid

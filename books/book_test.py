@@ -123,13 +123,28 @@ for k in range(3):
     Image.new("RGB", (20, 20), (k * 40, 0, 0)).save(f)
     files.append(f)
 sent = []
-book.send_photos = lambda chunk: (sent.extend(chunk), ([f"fid-{os.path.basename(p)}" for p in chunk], []))[1]
+book.send_photos = lambda chunk, chat=None: (sent.extend(chunk), ([f"fid-{os.path.basename(p)}" for p in chunk], []))[1]
 book.time.sleep = lambda s: None
 book.FIDS.clear(); book.USED.clear()
 assert book.upload(files) == ["fid-0.jpg", "fid-1.jpg", "fid-2.jpg"] and len(sent) == 3
 sent.clear()
 assert book.upload(files) == ["fid-0.jpg", "fid-1.jpg", "fid-2.jpg"] and not sent and len(book.USED) == 3
 print("✅ Память загрузок: повторная обработка не грузит те же картинки")
+
+# ---------- несколько каналов: пачки картинок расходятся по всем каналам ----------
+many = []
+for k in range(25):
+    f = f"{tmp}/m{k}.jpg"
+    Image.new("RGB", (20, 20), (k * 9, 50, 0)).save(f)
+    many.append(f)
+used_chats = []
+book.send_photos = lambda chunk, chat=None: (used_chats.append(chat), ([f"x{os.path.basename(p)}" for p in chunk], []))[1]
+book.CHATS = ["-1001", "-1002", "-1003"]
+book.FIDS.clear()
+got = book.upload(many)
+assert len(got) == 25 and all(got) and sorted(set(used_chats)) == ["-1001", "-1002", "-1003"], used_chats
+book.CHATS = [book.CHAT]
+print("✅ Несколько каналов: картинки грузятся во все разом")
 
 # ---------- задания: соседняя колонка, варианты ответа, одинаковые номера ----------
 ls3 = [(0.10, 0.10 + 0.02 * k, 0.36, 0.115 + 0.02 * k, "текст левой колонки про что-то") for k in range(3)] \

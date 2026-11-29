@@ -665,6 +665,14 @@ await bot.handleUpdate({ message: { chat: { id: 42 }, document: { file_id: 'DOCW
 check('Книга без канала: ждёт и объясняет, как подключить', /подключи канал/.test(text(c[0])) && !server.gh.some((g) => g.method !== 'GET'));
 await bot.handleUpdate({ my_chat_member: { chat: { id: -100777, type: 'channel', title: 'Книги' }, from: { id: 42 }, new_chat_member: { status: 'administrator', can_post_messages: true } } }); c = take();
 check('Бота добавили в канал: подключён и книга пошла в обработку', /Канал «Книги» подключён/.test(text(c[0])) && server.gh.some((g) => g.body?.inputs?.chat === '-100777' && g.body.inputs.file_id === 'DOCW'));
+{ // ещё каналы (до 5): картинки новых книг грузятся во все разом
+  await bot.handleUpdate({ my_chat_member: { chat: { id: -100778, type: 'channel', title: 'Книги 2' }, from: { id: 42 }, new_chat_member: { status: 'administrator', can_post_messages: true } } }); c = take();
+  check('Второй канал — дополнительный («всего 2 из 5»), основной остался', /всего 2 из 5/.test(text(c[0])) && String((await storage.get('bookChannel')).id) === '-100777');
+  const inp = (await bot.dispatchBook({ id: 'zz9', fileId: 'F', name: 'x.pdf' }, await storage.get('bookChannel')), server.gh.at(-1).body.inputs);
+  check('…в обработку уходят оба канала через запятую', inp.chat === '-100777,-100778');
+  await bot.handleUpdate({ my_chat_member: { chat: { id: -100778, type: 'channel', title: 'Книги 2' }, from: { id: 42 }, new_chat_member: { status: 'left' } } }); c = take();
+  check('…убрали бота из второго — он больше не используется, основной на месте', !(await storage.get('bookExtra'))?.length && !!(await storage.get('bookChannel')));
+}
 server.gh.length = 0; take();
 const docMsg = (name, size) => ({ message: { chat: { id: 42 }, document: { file_id: 'DOC1', file_name: name, mime_type: 'application/pdf', file_size: size } } });
 await bot.handleUpdate(docMsg('Большая.pdf', 30 * 1024 * 1024)); c = take();
