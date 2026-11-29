@@ -173,6 +173,8 @@ export const findMethods = {
   },
 
   async bookSearchScreen(query, offset = 0, partOnly = false) {
+    const busy = await this.bookBusy('find');
+    if (busy) return { text: busy, markup: null };
     const books = (await this.books()).filter((b) => b.kind !== 'collection');
     if (!books.length) return { text: '📚 Книг пока нет. Пришли PDF прямо сюда (до 20 МБ) или ссылку на Google Диск.', markup: null };
     const ready = books.filter((b) => b.search);
@@ -227,6 +229,8 @@ export const findMethods = {
 
   // Прочитать заново текст всех книг без поиска (только текст, страницы не перезагружаются)
   async enableBookSearch() {
+    const busy = await this.bookBusy('upload');
+    if (busy) return busy;
     const channel = await this.s.get('bookChannel');
     const books = (await this.books()).filter((b) => b.kind !== 'collection' && (b.search?.v || 0) < SEARCH_V && b.asset);
     if (!books.length) return 'Поиск уже готов во всех книгах.';

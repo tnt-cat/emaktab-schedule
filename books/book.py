@@ -1143,6 +1143,11 @@ def main():
         log("сжатие:", json.dumps(squeeze, ensure_ascii=False))
     if squeeze and cancelled():  # сжатие могло идти несколько минут
         return
+    shelf = None
+    if not again:  # новая книга — сама в хранилище учебников (ветка library) с нормальным названием
+        import library
+        shelf = library.put(path, name, REPO, os.environ.get("GH_TOKEN", ""), WORK)
+        log("хранилище:", json.dumps(shelf, ensure_ascii=False))
     size = os.path.getsize(path)
     asset_path, asset = to_release(path, sha, replace=again and bool(squeeze) and squeeze.get("st") == "done")
     pages = render(asset_path)
@@ -1203,7 +1208,7 @@ def main():
                 continue
             icon_list.append({"fid": fid, "count": cnt, "names": []})
     report({"id": BOOK_ID, "ok": True, "name": name, "size": size, "asset": asset, "pages": ids, "sha": sha, "squeeze": squeeze,
-            "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind, "paraCrops": para_crops, "paraAlias": alias, "structNotes": len(notes),
+            "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind, "paraCrops": para_crops, "paraAlias": alias, "structNotes": len(notes), "library": shelf,
             "failedPages": failed_pages, "failedTasks": failed_tasks, "search": send_search(build_search(asset_path, pages))})
 
 

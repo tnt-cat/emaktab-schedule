@@ -183,6 +183,16 @@ export function qDecode(code) {
 
 // «всемирная_история_10_класс.pdf» → «Всемирная история 10 класс»
 export const prettyName = (n) => { const t = String(n || '').replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : 'Книга'; };
+// Хранилище учебников (books/library.py): куда легла книга
+export function shelfLine(l) {
+  const file = esc(String(l.path || '').split('/').pop().replace(/\.pdf$/i, ''));
+  if (l.st === 'added') return file;
+  if (l.st === 'exists') return `${file} <i>(уже было)</i>`;
+  if (l.st === 'sort') return `<i>в «Разобрать»: не узнал ${[!l.meta?.subject && 'предмет', !l.meta?.grade && 'класс', !l.meta?.year && 'год'].filter(Boolean).join(', ') || 'название'}</i>`;
+  if (l.st === 'big') return '<i>не положил: больше 95 МБ</i>';
+  return `<i>не положил: ${esc(String(l.note || 'ошибка').slice(0, 60))}</i>`;
+}
+
 // Отчёт о сжатии (books/compress): st done | small | none | kept | error
 const SQUEEZE_NAMES = { same: 'повторы', junk: 'служебные данные', glyphs: 'буквы-контуры', round: 'векторы', cmyk: 'CMYK → обычные цвета', photo: 'фото', pack: 'пересжатие' };
 const squeezeName = (id) => SQUEEZE_NAMES[id] || id;
@@ -282,7 +292,29 @@ export const bookMethods = {
     await this.startBook({ src: 'tg', fileId: d.file_id, name, size: d.file_size || 0 });
   },
 
+  // «Технические работы»: ИИ переделывает часть книг — она временно недоступна (флаг books.json в ветке status,
+  // ставит и снимает ИИ: books/busy.py). part: upload — загрузка и обработка, query — «п24 рус», find — «найди …».
+  async bookBusy(part) {
+    if (this.lite || this.sandbox || !this.env.GH_TOKEN || !this.env.GH_REPO) return null;
+    const now = Date.now();
+    if (!this._busy || now - this._busy.at > 60 * 1000) { // спрашиваем GitHub не чаще раза в минуту
+      let val = null;
+      try {
+        const r = await this.http(`${this.env.GH_API || 'https://api.github.com'}/repos/${this.env.GH_REPO}/contents/books.json?ref=status`, {
+          headers: { Authorization: `Bearer ${this.env.GH_TOKEN}`, Accept: 'application/vnd.github.raw+json', 'User-Agent': 'emaktab-bot' },
+        });
+        if (r.ok) val = JSON.parse(await r.text());
+      } catch { val = null; }
+      this._busy = { at: now, val };
+    }
+    const v = this._busy.val;
+    if (!v?.on || (v.until && now > v.until) || !(v.parts || []).some((p) => p === part || p === 'all')) return null;
+    return `🛠 <b>Книги: идут работы</b>\nИИ сейчас переделывает ${esc(v.why || 'эту часть книг')}, поэтому ${{ upload: 'загрузка и обработка книг', query: 'запросы по книгам', find: 'поиск по словам' }[part]} временно недоступны. Это ненадолго — попробуй чуть позже.`;
+  },
+
   async startBook(job) {
+    const busy = await this.bookBusy('upload');
+    if (busy) return void await this.reply(`${busy}\n\nКнигу пришли ещё раз, когда работы закончатся.`);
     if (!this.env.GH_TOKEN) {
       return void await this.reply('📚 Для книг нужен ключ GitHub (секрет GH_TOKEN) — его ещё нет. Попроси Claude, он подскажет.');
     }
@@ -514,7 +546,7 @@ export const bookMethods = {
       offset: data.offset || 0, paras: data.paras || {}, tasks: data.tasks || {}, asset: data.asset || null, at: Date.now(), target: null,
       taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons: data.icons || [],
       failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0, paraCrops: data.paraCrops || {}, paraAlias: data.paraAlias || {}, structNotes: data.structNotes || 0,
-      ...(data.sha ? { sha: data.sha } : {}), ...(data.squeeze ? { squeeze: data.squeeze } : {}),
+      ...(data.sha ? { sha: data.sha } : {}), ...(data.squeeze ? { squeeze: data.squeeze } : {}), ...(data.library ? { library: data.library } : {}),
     };
     await this.s.put(`book:${book.id}`, book);
     if (data.search) await this.saveBookSearch(book.id, data.search);
@@ -688,6 +720,8 @@ export const bookMethods = {
     if (this.lite) return false;
     const P = parseBookText(text);
     if (!P) return false;
+    const busy = await this.bookBusy('query');
+    if (busy) { await this.reply(busy); return true; }
     const books = await this.books();
     const words = P.words.map((x) => x.w);
     if (!books.length) {
@@ -1137,6 +1171,7 @@ export const bookMethods = {
       ['🔎 Поиск по словам', b.search?.v ? 'есть' : '<i>нет</i>'],
       ['💾 Размер', sizeMB(b.size || 0)],
       ...(b.squeeze ? [['🗜 Сжатие', squeezeLine(b.squeeze)]] : []),
+      ...(b.library ? [['🗂 Хранилище', shelfLine(b.library)]] : []),
       ...(b.icons?.length ? [['🏷 Значки', b.icons.map((x) => esc(x.names?.[0] || '—')).join(', ')]] : []),
     ];
     h += `<table bordered>${rows.map(([x, y]) => `<tr><td>${x}</td><td>${y}</td></tr>`).join('')}</table>`;
@@ -1231,7 +1266,13 @@ export const bookMethods = {
         await editText(`📸 «${esc(book?.name || '')}»: ${(book?.items || []).length} заданий. Добавить ещё — ⚙️ Настройки → 📚 Книги.`);
         return true;
       }
-      case 'brp': { // обработать заново (PDF уже в релизе)
+      case 'brp': case 'brpa': { // обработать заново / обновить все — пока идут работы, нельзя
+        const busy = await this.bookBusy('upload');
+        if (busy) { await this.reply(busy); return true; }
+        if (kind === 'brpa') return this.onBookCallback('brpa!', a, b, c, msgId);
+        return this.onBookCallback('brp!', a, b, c, msgId);
+      }
+      case 'brp!': { // обработать заново (PDF уже в релизе)
         const book = await this.s.get(`book:${a}`);
         if (!book) return 'Книга не найдена';
         const channel = await this.s.get('bookChannel');
@@ -1263,7 +1304,7 @@ export const bookMethods = {
         await editText(`✖ <b>Отменил</b>${job.name ? ` «${esc(prettyName(job.name))}»` : ''} — книга не загружена.`, kb([[btn('📚 Все книги', 'bkm')]]));
         return true;
       }
-      case 'brpa': { // обновить все книги разом (после новой версии обработки)
+      case 'brpa!': { // обновить все книги разом (после новой версии обработки)
         const channel = await this.s.get('bookChannel');
         if (!channel) { await this.reply(`📦 Сначала подключи канал.\n\n${CHANNEL_HELP}`); return true; }
         const list = (await this.books()).filter((b) => b.kind !== 'collection' && b.asset);

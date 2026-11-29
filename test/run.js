@@ -37,6 +37,7 @@ http.createServer((req, res) => {
       server.gh.push({ method: req.method, path: url.pathname, body: body ? JSON.parse(body) : null });
       if (req.method === 'GET' && server.ghRelease && url.pathname.endsWith('/releases/tags/books')) return send(200, server.ghRelease, 'application/json');
       if (req.method === 'GET' && server.ghRuns && url.pathname.endsWith('/books.yml/runs')) return send(200, server.ghRuns, 'application/json');
+      if (req.method === 'GET' && server.ghBusy && url.pathname.endsWith('/contents/books.json')) return send(200, JSON.stringify(server.ghBusy), 'application/json');
       if (req.method === 'GET') return url.pathname.endsWith('/heads/main') ? send(200, { object: { sha: 'm1' } }, 'application/json') : send(404, {}, 'application/json');
       return send(204, '');
     }
@@ -927,6 +928,23 @@ check('«англ курсы стр 3» — слова в любом поряд�
   check('Дубли: одна книга у двух разных предметов — оставил обе и сказал', !!(await storage.get('book:dB')) && !!(await storage.get('book:dB2'))
     && c.some((x) => /Дубли книг/.test(text(x)) && /освободил 19,0 МБ/.test(text(x)) && /Химия и Биология/.test(text(x))));
   check('Дубли: второй раз не запускается', (await bot.bookDupScan()) === null);
+  // «технические работы»: пока ИИ переделывает часть книг — она отвечает «сейчас нельзя», остальное работает
+  server.ghBusy = { on: true, parts: ['find', 'upload'], why: 'поиск по словам', until: Date.now() + 3600e3 };
+  bot._busy = null; server.gh.length = 0; take();
+  await bot.handleUpdate({ message: { chat: { id: 42 }, text: 'найди клетка' } }); c = take();
+  check('Работы: «найди» — «идут работы, поиск по словам временно недоступен»', c.some((x) => /идут работы/.test(text(x)) && /поиск по словам/.test(text(x))));
+  await bot.handleUpdate(docMsg('Химия 10.pdf', 1024)); c = take();
+  check('Работы: новая книга не запускается, «пришли ещё раз, когда закончатся»', c.some((x) => /идут работы/.test(text(x)) && /ещё раз/.test(text(x)))
+    && !server.gh.some((g) => g.body?.inputs));
+  check('Работы: запросы по книгам (не в списке) работают', (await bot.bookBusy('query')) === null);
+  server.ghBusy = { on: true, parts: ['all'], why: 'x', until: Date.now() - 1000 }; bot._busy = null;
+  check('Работы: забыли выключить — флаг сам гаснет по времени', (await bot.bookBusy('find')) === null);
+  server.ghBusy = { on: false }; bot._busy = null;
+  check('Работы: выключены — всё как обычно', (await bot.bookBusy('upload')) === null);
+  delete server.ghBusy; bot._busy = null;
+  const { shelfLine } = await import('../books/books.js');
+  check('Хранилище в карточке: куда легла / уже было / «Разобрать»', shelfLine({ st: 'added', path: 'books/library/10 класс/Химия - 10 класс (2022).pdf' }) === 'Химия - 10 класс (2022)'
+    && /уже было/.test(shelfLine({ st: 'exists', path: 'a/b.pdf' })) && /не узнал класс, год/.test(shelfLine({ st: 'sort', meta: { subject: 'Химия' } })));
   take(); await bot.bookSqueezeDemo(); c = take();
   check('«УРОК 1–2»: п2 находит тему 1 (paraAlias)', bot.resolvePara({ paras: { 1: [1, 2], 3: [3, 4] }, paraAlias: { 2: '1', 4: '3' } }, '2') === '1'
     && bot.resolvePara({ paras: { 1: [1, 2] }, paraAlias: {} }, '5') === null);
