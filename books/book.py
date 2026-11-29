@@ -219,8 +219,18 @@ def to_release(path, sha=None, replace=False):
 
 # ---------- 3. страницы и распознавание ----------
 def render(pdf):
+    """Картинки страниц — в CPU потоков пачками по 6 страниц (pdftoppm рисует в одно ядро; «Воспитание 10» с тысячами
+    градиентных полосок рисовалось 28 минут)."""
     os.makedirs(f"{WORK}/p", exist_ok=True)
-    subprocess.run(["pdftoppm", "-jpeg", "-jpegopt", "quality=82", "-scale-to", "1600", pdf, f"{WORK}/p/p"], check=True)
+    n = int((re.search(r"Pages:\s+(\d+)", subprocess.run(["pdfinfo", pdf], capture_output=True, text=True).stdout) or [0, 0])[1])
+    if n < 1:
+        subprocess.run(["pdftoppm", "-jpeg", "-jpegopt", "quality=82", "-scale-to", "1600", pdf, f"{WORK}/p/p"], check=True)
+    else:
+        def part(a):
+            subprocess.run(["pdftoppm", "-jpeg", "-jpegopt", "quality=82", "-scale-to", "1600", "-f", str(a), "-l", str(min(n, a + 5)),
+                            pdf, f"{WORK}/p/p"], check=True)
+        with ThreadPoolExecutor(CPU) as ex:
+            list(ex.map(part, range(1, n + 1, 6)))
     return sorted(glob.glob(f"{WORK}/p/p-*.jpg"), key=lambda p: int(re.search(r"-(\d+)\.jpg$", p).group(1)))
 
 
