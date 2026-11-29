@@ -40,8 +40,8 @@ WORK = "work"
 SECRET = hashlib.sha256(f"books:{TOKEN}".encode()).hexdigest()[:48]
 
 
-def log(*a):
-    print(*a, flush=True)
+def log(*a, sep=" "):
+    print(*a, sep=sep, flush=True)
 
 
 def report(data):
@@ -70,6 +70,22 @@ def ask(data):
             log("бот не ответил:", e)
         time.sleep(3 * (attempt + 1))
     return {}
+
+
+_last_pct = [0, 0.0]
+
+
+def progress(pct, what):
+    """Сколько процентов готово — боту (ход обработки в процентах). Не чаще раза в 20 с; ошибки не важны."""
+    pct = max(_last_pct[0], min(99, int(pct)))
+    if pct == _last_pct[0] or time.time() - _last_pct[1] < 20 and pct < 99:
+        return
+    _last_pct[:] = [pct, time.time()]
+    try:
+        requests.post(f"{CALLBACK}/books", json={"id": BOOK_ID, "kind": "progress", "pct": pct, "what": what},
+                      headers={"X-Books-Secret": SECRET}, timeout=15)
+    except requests.RequestException:
+        pass
 
 
 def cancelled():
@@ -996,11 +1012,14 @@ def send_photos(chunk):
         return ids, mids
 
 
-def upload(pages):
+def upload(pages, pct=None):
+    """pct = (от, до) — двигать проценты хода обработки по мере загрузки."""
     ids = []
     for i in range(0, len(pages), 10):
         got, mids = send_photos(pages[i:i + 10])
         ids += got
+        if pct:
+            progress(pct[0] + (pct[1] - pct[0]) * len(ids) / max(1, len(pages)), "загружаю страницы в канал")
         if CHAT == OWNER and mids:  # без канала — убираем из чата
             try:
                 tg_post("deleteMessages", data={"chat_id": CHAT, "message_ids": json.dumps(mids)})
@@ -1181,8 +1200,11 @@ SEARCH_HEAD = """# Журнал поиска по книгам
 def text_only():
     """Только текст для поиска (книга уже обработана): без загрузки страниц заново."""
     path, name = download()
+    progress(10, "рисую страницы")
     pages = render(path)
+    progress(30, "читаю текст")
     search = build_search(path, pages)
+    progress(90, "отправляю боту")
     journal_search(search, len(pages), name)
     log("слов в указателе:", len(search["index"]))
     report({"id": BOOK_ID, "ok": True, "kind": "text", "search": send_search(search)})
@@ -1193,7 +1215,9 @@ def main():
         return
     if os.environ.get("BOOK_TEXT_ONLY"):
         return text_only()
+    progress(1, "скачиваю книгу")
     path, name = download()
+    progress(5, "скачал")
     log("книга:", name, os.path.getsize(path))
     sha, squeeze = None, None
     again = bool(os.environ.get("BOOK_RELEASE"))  # «Обработать заново» / «Обновить все книги»
@@ -1207,6 +1231,7 @@ def main():
                 log("эта книга уже есть:", other)
                 return
         import compress
+        progress(7, "проверяю, можно ли сжать")
         squeeze = compress.run(path, WORK, {"id": BOOK_ID, "name": name})
         log("сжатие:", json.dumps(squeeze, ensure_ascii=False))
     if squeeze and cancelled():  # сжатие могло идти несколько минут
@@ -1218,12 +1243,16 @@ def main():
         log("хранилище:", json.dumps(shelf, ensure_ascii=False))
     size = os.path.getsize(path)
     asset_path, asset = to_release(path, sha, replace=again and bool(squeeze) and squeeze.get("st") == "done")
+    progress(20, "рисую страницы")
     pages = render(asset_path)
+    progress(30, "читаю текст и ищу темы")
     log("страниц:", len(pages))
     offset, paras, lines, para_kind, heads = analyse(asset_path, pages)
     parts = para_parts(paras, heads, lines, len(pages)) if heads else {}
     alias = lesson_ranges(paras, heads, lines)  # «УРОК 1–2»: п2 → п1
+    progress(45, "готовлю поиск по словам")
     search = build_search(asset_path, pages)
+    progress(60, "ищу задания")
     search_n = journal_search(search, len(pages), name)
     notes = structure_notes(paras, heads, parts, lines, para_kind, len(pages))
     if notes:  # журнал непонятного — для ИИ (ветка learn, learn/structure.md)
@@ -1239,7 +1268,7 @@ def main():
     if sum(len(v) for v in icons.values()) > max(20, sum(len(v) for v in numbered.values())):
         numbered, kind = icons, "icons"  # задания отмечены значками, а не номерами
     crops = crop_tasks(pages, lines, numbered)
-    ids = upload(pages)
+    ids = upload(pages, (65, 95))
     failed_pages = [i + 1 - offset for i, fid in enumerate(ids) if fid is None]
     failed_tasks = 0
     tasks = {}

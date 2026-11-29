@@ -753,10 +753,15 @@ check('…«Обработал заново» — в том же сообщен�
   await storage.put('book:zz2', { ...rb, id: 'zz2', asset: 12, target: { type: 's', id: '99', name: 'Химия' }, name: 'химия_10_класс.pdf' });
   server.gh.length = 0;
   await bot.handleUpdate(cb('brpa')); c = take();
-  check('Обновить все: одно новое сообщение «Обновляю книги · 0 из 2», меню книг на месте', c.filter((x) => x.method === 'sendMessage' && /Обновляю книги<\/b> · 0 из 2/.test(text(x))).length === 1
+  check('Обновить все: одно новое сообщение «Обновляю книги · 0%», меню книг на месте', c.filter((x) => x.method === 'sendMessage' && /Обновляю книги<\/b> · 0%/.test(text(x))).length === 1
     && c.some((x) => x.method === 'editMessageText' && /Книги на GitHub/.test(text(x))) && server.gh.length === 2);
+  await bot.bookDone({ id: 'zz2', kind: 'progress', pct: 40, what: 'читаю текст' }); c = take();
+  check('Ход в процентах: книга прислала 40% — общий 20%, у книги «40% читаю текст»', c.length === 1 && c[0].method === 'editMessageText'
+    && /Обновляю книги<\/b> · 20%/.test(text(c[0])) && /40% <i>читаю текст/.test(text(c[0])));
+  await bot.bookDone({ id: 'zz2', kind: 'progress', pct: 45, what: 'читаю текст' }); c = take();
+  check('Ход в процентах: чаще раза в 15 с сообщение не правится', c.length === 0 && (await storage.get('bookBatch')).items.zz2.pct === 45);
   await bot.bookDone({ id: bk.id, ok: true, name: bk.name, size: bk.size, asset: 13, pages: ['R1', 'R2'], offset: 0, paras: { 1: [1, 2] } }); c = take();
-  check('Обновить все: готова одна — то же сообщение «1 из 2», нового нет', c.length === 1 && c[0].method === 'editMessageText' && /1 из 2/.test(text(c[0])) && /✅/.test(text(c[0])) && /⏳/.test(text(c[0])));
+  check('Обновить все: готова одна — то же сообщение «73%», нового нет', c.length === 1 && c[0].method === 'editMessageText' && /73%/.test(text(c[0])) && /✅/.test(text(c[0])) && /⏳/.test(text(c[0])));
   await bot.bookDone({ id: 'zz2', ok: false, error: 'упало' }); c = take();
   check('Обновить все: всё — «Книги обновлены», ошибка с кнопкой «Повторить»', c.length === 1 && /Книги обновлены<\/b> · 2 из 2/.test(text(c[0])) && /❌/.test(text(c[0]))
     && kbOf(c[0]).some((b) => b.callback_data === 'brp:zz2') && kbOf(c[0]).some((b) => b.callback_data === 'bkm'));
@@ -807,6 +812,9 @@ check('…«Обработал заново» — в том же сообщен�
   const nid = server.gh.find((g) => g.body?.inputs)?.body.inputs.id;
   const acc = c.find((x) => /Принял/.test(text(x)));
   check('«Принял»: кнопка «✖ Отменить»', kbOf(acc).some((b) => b.callback_data === `bkx:${nid}`));
+  await bot.bookDone({ id: nid, kind: 'progress', pct: 30, what: 'рисую страницы' }); c = take();
+  check('Новая книга: «Обрабатываю · 30%» в том же сообщении, кнопка «Отменить» на месте', c.length === 1 && c[0].method === 'editMessageText'
+    && /Обрабатываю.*30%/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data === `bkx:${nid}`));
   server.ghRuns = { workflow_runs: [{ id: 601, status: 'queued', display_title: `Книга ${nid}` }] };
   server.ghRelease = { assets: [{ id: 701, name: `${nid}.pdf`, size: MB }, { id: 702, name: 'другая.pdf', size: MB }] };
   server.gh.length = 0;
@@ -1785,6 +1793,24 @@ check('Без сайта: можно записать своё задание', 
   await bot.handleUpdate(tcb('tst:gc:books')); c = take();
   await bot.handleUpdate(msg('книги грузятся долго')); c = take();
   check('Книги: общий комментарий — в файле книг', /Проверка книг[\s\S]*## Общие комментарии[\s\S]*книги грузятся долго/.test(md()));
+  // длинный комментарий: Telegram режет на части — склеиваются в один; короткий — дальше обычные сообщения
+  await bot.handleUpdate(tcb('tst:cm:bkfind')); c = take();
+  const long1 = 'а'.repeat(4000), long2 = 'хвост комментария';
+  await bot.handleUpdate(msg(long1)); c = take();
+  await bot.handleUpdate(msg(long2)); c = take();
+  const bc = (await bot.checkRes('books')).bkfind?.c || '';
+  check('Комментарий: длинный (4000+) и его продолжение — одним комментарием, целиком', bc.length === 4000 + 1 + long2.length && bc.endsWith(long2)
+    && !(await storage.get('tstwait')));  // после короткого хвоста ожидание закончилось
+  await storage.delete('tstwait');
+  await bot.handleUpdate(tcb('tst:list:books')); c = take();
+  check('Список: длинный комментарий — коротко (целиком на GitHub), кнопка «♻️ Сбросить ответы»', ed(c).some((x) => /целиком — на GitHub/.test(text(x)) && text(x).length < 4096
+    && kbOf(x).some((b) => b.callback_data === 'tst:rs:books')));
+  await bot.handleUpdate(tcb('tst:rs:books')); c = take();
+  check('Сброс ответов: сначала спрашивает', ed(c).some((x) => /Сбросить все отметки/.test(text(x)) && kbOf(x).some((b) => b.callback_data === 'tst:rsy:books')));
+  server.gh.length = 0;
+  await bot.handleUpdate(tcb('tst:rsy:books')); c = take();
+  check('Сброс ответов: отметки и комментарии пустые, на GitHub тоже', Object.keys(await bot.checkRes('books')).length === 0
+    && server.gh.some((g) => g.method === 'PUT' && /checks\/books\//.test(g.path)) && ed(c).some((x) => !kbOf(x).some((b) => b.callback_data === 'tst:rs:books')));
   const sentBefore = ((await sb.s.get('demo:sent')) || []).length;
   await bot.handleUpdate(msg('⏹ Выйти из демо')); c = take();
   check('Выход из демо: снова свой бот и свои кнопки', !(await storage.get('sandboxOn')) && c.some((x) => x.payload.reply_markup?.keyboard && !x.payload.reply_markup.keyboard.flat().some((b) => /демо/.test(b.text))));

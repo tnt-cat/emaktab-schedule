@@ -1,6 +1,6 @@
 """Хранилище учебников (ветка `library`): книга, присланная боту, сама кладётся сюда с нормальным названием.
 
-Путь в ветке: <N класс>/<Название - N класс (год)>.pdf — по-русски; ОГП и НДП сокращением.
+Путь в ветке: Учебники/<N класс>/<Название - N класс (год)>.pdf; рядом с папкой — README.md (список книг) — по-русски; ОГП и НДП сокращением.
 Предмет, класс и год берутся с первых страниц книги. Что-то не узнали — книга кладётся в «Разобрать»
 с исходным именем (ничего не придумываем), бот говорит об этом.
 """
@@ -13,6 +13,7 @@ from collections import Counter
 from rules import cyr
 
 BRANCH = "library"
+ROOT = "Учебники"  # папка с классами внутри ветки; README.md (список) — рядом, не внутри
 
 # Предметы: как пишется на обложке (рус / узб / англ) → название в хранилище. Длинные — раньше коротких.
 SUBJECTS = [
@@ -105,14 +106,14 @@ def meta(pdf, filename=""):
 def place(m, filename):
     """Путь в хранилище. Всё узнали — «N класс/Название - N класс (год).pdf», иначе «Разобрать/<исходное имя>»."""
     if m["subject"] and m["grade"] and m["year"]:
-        return f"{m['grade']} класс/{m['subject']} - {m['grade']} класс ({m['year']}).pdf", True
+        return f"{ROOT}/{m['grade']} класс/{m['subject']} - {m['grade']} класс ({m['year']}).pdf", True
     safe = re.sub(r"[\\/:*?\"<>|]+", "_", os.path.basename(filename) or "книга.pdf")
-    return f"Разобрать/{safe if safe.lower().endswith('.pdf') else safe + '.pdf'}", False
+    return f"{ROOT}/Разобрать/{safe if safe.lower().endswith('.pdf') else safe + '.pdf'}", False
 
 
 README_HEAD = """# 📚 Хранилище учебников
 
-Учебники по классам — с 1 по 11. Книга, присланная боту, кладётся сюда сама.
+Учебники по классам — с 1 по 11, в папке «Учебники». Книга, присланная боту, кладётся туда сама.
 Этот файл бот пересобирает при каждой новой книге.
 
 ## Названия
@@ -127,7 +128,7 @@ def readme(files):
     groups = {}
     for p, size in files:
         if p.lower().endswith(".pdf"):
-            parts = p.split("/")
+            parts = p.split("/")[1:] if p.startswith(ROOT + "/") else []
             if len(parts) == 2:
                 groups.setdefault(parts[0], []).append((parts[1][:-4], size))
     def order(g):

@@ -33,6 +33,8 @@ const LISTS = {
   books: { def: () => BOOK_CHECKS, icon: '📚', name: 'Книги', file: (v) => `checks/books/${v}.md`, store: (v) => `checkres:books:${v}`, seen: 'checksAnnounced:books', title: 'Проверка книг, версия' },
 };
 const listOf = (id) => (BOOK_CHECKS.items.some(([x]) => x === id) ? 'books' : 'main');
+const short = (t, n) => (t.length > n ? `${t.slice(0, n)}… (целиком — на GitHub)` : t);
+const COMMENT_MAX = 12000; // длинный текст Telegram режет на части — части подряд склеиваются (см. «comment»)
 const listCb = (list) => (list === 'books' ? 'tst:list:books' : 'tst:list');
 
 export const testMethods = {
@@ -78,12 +80,13 @@ export const testMethods = {
     const L = LISTS[list], { ver, items } = L.def();
     const res = await this.checkRes(list);
     const text = `${L.icon} <b>${L.name}</b> (версия ${esc(ver)})\n\n`
-      + items.map(([id, t], i) => `${ST[res[id]?.s] || '⬜'} <b>${i + 1}.</b> ${esc(t)}${res[id]?.c ? `\n      💬 <i>${esc(res[id].c)}</i>` : ''}`).join('\n\n')
+      + items.map(([id, t], i) => `${ST[res[id]?.s] || '⬜'} <b>${i + 1}.</b> ${esc(t)}${res[id]?.c ? `\n      💬 <i>${esc(short(res[id].c, 120))}</i>` : ''}`).join('\n\n')
       + '\n\nНажми номер → «Работает» или «Не работает» с комментарием. Всё записывается на GitHub — я оттуда вижу и исправляю.';
     const nums = items.map(([id], i) => btn(`${ST[res[id]?.s] || '⬜'} ${i + 1}`, `tst:i:${id}`));
     const rows = [];
     for (let i = 0; i < nums.length; i += 4) rows.push(nums.slice(i, i + 4));
     if (list === 'books') rows.push([btn('💬 Общий комментарий о книгах', 'tst:gc:books')]);
+    if (Object.keys(res).length) rows.push([btn('♻️ Сбросить ответы', `tst:rs:${list}`)]);
     rows.push([btn('◀ Проверка', 'tst:menu')]);
     return { text, markup: kb(rows) };
   },
@@ -96,7 +99,7 @@ export const testMethods = {
     const [, t, run] = items[i];
     const r = res[id];
     const text = `${L.icon} <b>${list === 'books' ? 'Книги · п' : 'П'}ункт ${i + 1} из ${items.length}</b>\n\n${esc(t)}\n\n`
-      + `Итог: ${r ? `${ST[r.s]} ${r.s === 'ok' ? 'работает' : 'не работает'}` : '⬜ не проверено'}${r?.c ? `\n💬 <i>${esc(r.c)}</i>` : ''}`
+      + `Итог: ${r ? `${ST[r.s]} ${r.s === 'ok' ? 'работает' : 'не работает'}` : '⬜ не проверено'}${r?.c ? `\n💬 <i>${esc(short(r.c, 2500))}</i>` : ''}`
       + (waiting ? '\n\n✍️ <b>Напиши, что не так</b> — сообщение сразу уберу из чата и запишу на GitHub.' : '');
     const rows = [];
     if (run?.web) { const w = await this.webRow(run.web); if (w) rows.push(w); } else if (run) rows.push([btn('▶️ Проверить', `tst:run:${id}`)]);
@@ -269,6 +272,18 @@ export const testMethods = {
         await this.sandboxHook('reset');
         if (await this.s.get('sandboxOn')) { await this.s.delete('sandboxOn'); await this.ensureDemo(); }
         toast = 'Демо сброшено';
+      } else if (act === 'rs' || act === 'rsy') { // сбросить ответы этой версии (с подтверждением)
+        const list = arg === 'books' ? 'books' : 'main', L = LISTS[list];
+        if (act === 'rs') {
+          const sc = await this.checksScreen(list);
+          await show({ text: `${sc.text}\n\n♻️ <b>Сбросить все отметки и комментарии этой версии?</b> На GitHub тоже станет пусто.`,
+            markup: kb([[btn('Да, сбросить', `tst:rsy:${list}`), btn('Отмена', listCb(list))]]) });
+        } else {
+          await this.s.put(L.store(L.def().ver), {});
+          const g = await this.syncChecks(list);
+          await show(await this.checksScreen(list));
+          toast = g.ok ? 'Ответы сброшены' : `Сбросил, но на GitHub не записал: ${g.error}`;
+        }
       } else if (act === 'list') {
         await this.clearTestJunk();
         await show(await this.checksScreen(arg === 'books' ? 'books' : 'main'));
@@ -295,16 +310,23 @@ export const testMethods = {
       } else if (act === 'comment') {
         await this.s.delete('tstwait');
         let g;
+        const more = wait.more && Date.now() < wait.more; // продолжение: Telegram разрезал длинное сообщение
+        // Telegram режет текст длиннее ~4000 знаков на части: после такого куска ещё 15 с ждём продолжение
+        if (txt.length >= 3500) await this.s.put('tstwait', { ...wait, more: Date.now() + 15000 });
         if (wait.id === '_general') {
           const list = wait.list === 'books' ? 'books' : 'main', L = LISTS[list];
           const res = await this.checkRes(list);
-          res._general = [...(res._general || []), { c: txt.slice(0, 1000), at: Date.now() }].slice(-50);
+          const gen = res._general || [];
+          if (more && gen.length) gen[gen.length - 1].c = `${gen[gen.length - 1].c}\n${txt}`.slice(0, COMMENT_MAX);
+          else gen.push({ c: txt.slice(0, COMMENT_MAX), at: Date.now() });
+          res._general = gen.slice(-50);
           await this.s.put(L.store(L.def().ver), res);
           g = await this.syncChecks(list);
           const sc = list === 'books' ? await this.checksScreen('books') : await this.testScreen();
           await show({ ...sc, text: `${sc.text}\n\n${g.ok ? '✅ Общий комментарий записал на GitHub.' : `⚠️ Сохранил, но на GitHub не записал: ${esc(g.error)}`}` });
         } else {
-          g = await this.setCheck(wait.id, { c: txt.slice(0, 500), ...((await this.checkRes(listOf(wait.id)))[wait.id]?.s ? {} : { s: 'bad' }) });
+          const prev = (await this.checkRes(listOf(wait.id)))[wait.id];
+          g = await this.setCheck(wait.id, { c: (more && prev?.c ? `${prev.c}\n${txt}` : txt).slice(0, COMMENT_MAX), ...(prev?.s ? {} : { s: 'bad' }) });
           const sc = await this.itemScreen(wait.id);
           await show({ ...sc, text: `${sc.text}\n\n${g.ok ? '✅ Записал на GitHub.' : `⚠️ На GitHub не записал: ${esc(g.error)}`}` });
         }

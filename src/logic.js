@@ -799,7 +799,9 @@ export class BotLogic {
     if (this.users && this.sandboxHook) {
       const t = u.message?.text?.trim() || '';
       if (/^\/test(@\w+)?$/i.test(t) || u.callback_query?.data?.startsWith('tst:') || t === SANDBOX_EXIT) return this.onTestUpdate(u);
-      if (u.message?.text && (await this.s.get('tstwait'))) return this.onTestUpdate(u); // коммент к проверке
+      const tw = u.message?.text && (await this.s.get('tstwait'));
+      if (tw && tw.more && Date.now() > tw.more) await this.s.delete('tstwait'); // 15 с после комментария прошли — дальше обычные сообщения
+      else if (tw) return this.onTestUpdate(u); // коммент к проверке (или его продолжение)
       if (await this.s.get('sandboxOn')) {
         if (u.message?.text) { // «чистый чат» и для сообщений основного бота
           const prev = (await this.s.get('screens')) || [];

@@ -97,10 +97,10 @@ _Q = re.compile(r"[ʻ‘’ʼ']")
 JUNK_SET = [_Q.sub('', squash(x)) for x in JUNK_LINES]
 
 # Латинские буквы, которые распознавание путает с русскими в русском слове («kpacне», «говоpht», «диалекtu3mob»)
-_MIX = str.maketrans({'a': 'а', 'b': 'в', 'c': 'с', 'e': 'е', 'h': 'н', 'k': 'к', 'm': 'м', 'n': 'п', 'o': 'о', 'p': 'р',
+_MIX = str.maketrans({'é': 'е', 'è': 'е', 'ë': 'ё', 'a': 'а', 'b': 'в', 'c': 'с', 'e': 'е', 'h': 'н', 'k': 'к', 'm': 'м', 'n': 'п', 'o': 'о', 'p': 'р',
                       't': 'т', 'u': 'и', 'x': 'х', 'y': 'у', '3': 'з', '6': 'б', 'A': 'А', 'B': 'В', 'C': 'С', 'E': 'Е',
                       'H': 'Н', 'K': 'К', 'M': 'М', 'O': 'О', 'P': 'Р', 'T': 'Т', 'X': 'Х', 'Y': 'У'})
-_WORD = re.compile(r"[0-9A-Za-zА-Яа-яЁё]+")
+_WORD = re.compile(r"[0-9A-Za-zА-Яа-яЁёéèë]+")
 
 
 def junk_line(t):
@@ -112,9 +112,11 @@ def fix_mixed(text):
     """В словах, где есть русские буквы и латинские «двойники», латиницу меняем на русскую. Чисто латинские слова не трогаем."""
     def one(m):
         w = m.group(0)
-        if re.search(r'[А-Яа-яЁё]', w) and re.search(r'[A-Za-z]', w):
+        # русские буквы вперемешку с латиницей — или латиница с «é»/цифрой посреди букв («amé6a» = «амёба»)
+        odd = re.search(r'[éèë]', w) or re.search(r'[A-Za-z][36][A-Za-z]', w)
+        if (re.search(r'[А-Яа-яЁё]', w) or odd) and re.search(r'[A-Za-zéèë]', w):
             fixed = w.translate(_MIX)
-            if not re.search(r'[A-Za-z]', fixed):
+            if not re.search(r'[A-Za-zéèë0-9]', fixed) or (re.search(r'[А-Яа-яЁё]', w) and not re.search(r'[A-Za-z]', fixed)):
                 return fixed
         return w
     return _WORD.sub(one, text)

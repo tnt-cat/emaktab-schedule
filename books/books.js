@@ -211,6 +211,11 @@ const bookDupHtml = (name, other) => `<p><b>📚 Эта книга уже ест
 const bookIc = (b) => (b.kind === 'collection' ? '📸' : (b.target?.type === 's' && subjIc(b.target.name)) || '📚');
 const bookTitle = (b) => esc(b.target?.name || prettyName(b.name));
 const plural = (n, one, few, many) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many; };
+// «Принял» новой книги; с процентами — пока идёт обработка
+const acceptText = (job, pct = null, what = '', channel = '') => (pct === null
+  ? `📚 <b>Принял</b>${job.name ? ` «${esc(prettyName(job.name))}»` : ' книгу'}\n\n⏳ Обработка займёт 2–5 минут (большие книги — до 15). `
+    + `Страницы складываю в канал${channel ? ` «${esc(channel)}»` : ''}. Когда будет готово — это сообщение обновится.`
+  : `📚 <b>Обрабатываю</b>${job.name ? ` «${esc(prettyName(job.name))}»` : ' книгу'} · <b>${pct}%</b>\n${bar(pct, 100)}\n<i>${esc(what)}</i>\n\nКогда будет готово — это сообщение обновится.`);
 const bar = (done, all) => { const n = all ? Math.round((done / all) * 10) : 0; return '▰'.repeat(n) + '▱'.repeat(10 - n); };
 
 function sizeMB(b) {
@@ -335,8 +340,7 @@ export const bookMethods = {
       await this.s.delete(`bookjob:${id}`);
       return void await this.reply(`⚠️ Не смог запустить обработку на GitHub: ${esc(r.error)}`);
     }
-    const r2 = await this.reply(`📚 <b>Принял</b>${job.name ? ` «${esc(prettyName(job.name))}»` : ' книгу'}\n\n⏳ Обработка займёт 2–5 минут (большие книги — до 15). `
-      + `Страницы складываю в канал «${esc(channel.title)}». Когда будет готово — это сообщение обновится.`, kb([[btn('✖ Отменить', `bkx:${id}`)]]));
+    const r2 = await this.reply(acceptText(job, null, '', channel.title), kb([[btn('✖ Отменить', `bkx:${id}`)]]));
     const mid = r2?.result?.message_id;
     if (mid) { // это сообщение потом превратится в «Книга готова» — «чистый чат» его не трогает
       if (this.tg.rec) this.tg.rec.ids = this.tg.rec.ids.filter((x) => x !== mid);
@@ -481,7 +485,28 @@ export const bookMethods = {
   async bookDone(data) {
     const job = await this.s.get(`bookjob:${data.id}`);
     if (!job) return { ok: false, error: 'unknown job' };
-    if (data.kind === 'alive') return { ok: true }; // book.py: «меня не отменили?» (нет задания — ответ выше: ok:false)
+    if (data.kind === 'alive') return { ok: true };
+    if (data.kind === 'progress') { // book.py: «готово N%» — правим сообщение не чаще раза в 15 с
+      const pct = Math.max(0, Math.min(99, Math.round(Number(data.pct) || 0))), what = String(data.what || '').slice(0, 40);
+      if (job.batch) {
+        const b = await this.s.get('bookBatch');
+        if (b?.items?.[data.id]?.s === 'wait') {
+          b.items[data.id] = { ...b.items[data.id], pct, what };
+          const due = !b.shown || Date.now() - b.shown > 15000;
+          if (due) b.shown = Date.now();
+          await this.s.put('bookBatch', b);
+          if (due) await this.batchShow(b);
+        }
+      } else if (job.msgId) {
+        const due = !job.shown || Date.now() - job.shown > 15000;
+        await this.s.put(`bookjob:${data.id}`, { ...job, pct, what, ...(due ? { shown: Date.now() } : {}) });
+        if (due) {
+          await this.tg.call('editMessageText', { chat_id: this.owner, message_id: job.msgId, parse_mode: 'HTML', text: acceptText(job, pct, what),
+            reply_markup: kb([[btn('✖ Отменить', `bkx:${data.id}`)]]) }).catch(() => {});
+        }
+      }
+      return { ok: true };
+    } // book.py: «меня не отменили?» (нет задания — ответ выше: ok:false)
     if (data.kind === 'searchpart') { // текст и указатель для поиска приходят частями
       await this.saveSearchPart(data.id, data);
       return { ok: true };
@@ -599,6 +624,8 @@ export const bookMethods = {
     const ids = Object.keys(b.items);
     const done = ids.filter((id) => b.items[id].s !== 'wait').length;
     const fin = done === ids.length;
+    // общий процент: готовые — 100, идущие — сколько прислал book.py
+    const pct = Math.round(ids.reduce((s, id) => s + (b.items[id].s === 'wait' ? (b.items[id].pct || 0) : 100), 0) / Math.max(1, ids.length));
     const books = b.fake || Object.fromEntries((await Promise.all(ids.map((id) => this.s.get(`book:${id}`)))).filter(Boolean).map((x) => [x.id, x]));
     if (b.kind === 'one' && fin) {
       const [id] = ids, it = b.items[id], book = books[id];
@@ -610,13 +637,13 @@ export const bookMethods = {
     const line = (id) => {
       const it = b.items[id], book = books[id];
       const name = book ? `${bookIc(book)} <b>${bookTitle(book)}</b>` : '📚 <b>Книга</b>';
-      if (it.s === 'wait') return `⏳ ${name}`;
+      if (it.s === 'wait') return `⏳ ${name} · ${it.pct || 0}%${it.what ? ` <i>${esc(it.what)}</i>` : ''}`;
       if (it.s === 'fail') return `❌ ${name} — ${esc(String(it.err || 'ошибка').slice(0, 80))}`;
       if (it.s === 'stop') return `✖ ${name} — отменено`;
       return `✅ ${name}${b.kind === 'search' || !book ? '' : `\n      ${this.bookStats(book)}`}`;
     };
     const stopped = ids.some((id) => b.items[id].s === 'stop');
-    const text = `<b>${fin ? (stopped ? '✖ Остановил' : title[1]) : title[0]}</b>${b.fake ? ' <i>(демо)</i>' : ''} · ${done} из ${ids.length}\n${bar(done, ids.length)}\n\n${ids.map(line).join('\n')}`
+    const text = `<b>${fin ? (stopped ? '✖ Остановил' : title[1]) : title[0]}</b>${b.fake ? ' <i>(демо)</i>' : ''} · ${fin ? `${done} из ${ids.length}` : `${pct}%`}\n${bar(pct, 100)}\n\n${ids.map(line).join('\n')}`
       + (fin ? (b.kind === 'search' ? '\n\nПиши, например: <code>найди клетка</code>' : '') : '\n\n<i>Пока идёт обработка, старые версии работают. 3–10 минут.</i>');
     const failed = ids.filter((id) => b.items[id].s === 'fail').slice(0, 4);
     // в имитации «Повторить» повторяет имитацию (настоящих книг d1–d3 нет)
@@ -1079,9 +1106,9 @@ export const bookMethods = {
       sent = true;
     }
     if (sent) return true;
-    await this.reply(book.paraCrops
-      ? `📚 В ${r.title} блок «Вопросы и задания» не нашёл — вот тема целиком.`
-      : '📚 Эта книга обработана до того, как бот научился вырезать «Вопросы и задания». Обнови её: ⚙️ → 📚 Книги → книга → 🔄 Обработать заново. Пока — тема целиком.');
+    await this.reply(book.paraAlias // есть только у книг, разобранных новой версией (29.11: правила, все блоки вопросов)
+      ? `📚 В ${r.title} блока вопросов не нашёл — вот тема целиком.`
+      : '📚 Эта книга разобрана старой версией — новые блоки вопросов она не знает. Обнови: ⚙️ → 📚 Книги → «🔄 Обновить все книги». Пока — тема целиком.');
     return this.sendBookPart(book, { ...q, questions: false });
   },
 
