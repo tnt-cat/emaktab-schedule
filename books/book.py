@@ -340,7 +340,7 @@ PARA = [
     re.compile(r"(?<!\d)(\d{1,3})\s*[-–]?\s*§"),
     re.compile(r"(?i)\bпараграф\s*(\d{1,3})(?!\d)"),
     re.compile(r"(?i)(?<!\d)(\d{1,3})\s*-\s*mavzu"),
-    re.compile(r"(?i)^(?:тема|mavzu|урок|dars)\s*№?\s*(\d{1,3})(?!\d)"),
+    re.compile(r"(?i)^(?:тем[аы]|mavzu|урок[и]?|dars)\s*№?\s*(\d{1,3})(?!\d)"),  # «Темы 2-3. Семья…» (воспитание 10)
 ]
 HEAD_WORD = re.compile(r"(?i)^(?:тема|mavzu|урок|dars)$")  # «ТЕМА» в кружке, а номер строкой ниже
 
@@ -402,6 +402,9 @@ def analyse(pdf, pages):
         log("заголовков тем по оглавлению:", len(heads), "из", len(paras))
     log("параграфов:", len(paras), kind)
     heads = {k: (p, head_up(lines.get(p, []), y)) for k, (p, y) in heads.items()}
+    ans = answers_start(lines)
+    if ans:  # раздел ответов — не часть последней темы (физика 10: «Упражнение 8. 1. 16 J…» считалось вопросами темы)
+        paras = {k: [a, min(b, ans - 1)] if a < ans else [a, b] for k, (a, b) in paras.items()}
     return offset, paras, lines, kind, heads
 
 
@@ -626,6 +629,9 @@ def block_extent(lines, pg, y, x0, stop, last_pg, np_=None, ny=None):
             if (got or first) and l[1] - last > (0.035 if got else 0.06):
                 ended = True
                 break
+            if got and len(l[4]) <= 45 and min(l[2], xb) - max(l[0], xa) > 0.02 and block_kind(l[4].strip())[0]:
+                ended = True  # заголовок другого блока прямо под этим («Для размышления» на плашке справа) — блок кончился
+                break
             caps = re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4])
             if got and (len(caps) >= 8 and caps.isupper() and len(l[4]) <= 45 or re.match(r"^\s*[§$]\s*\d", l[4])):  # или «§ 15. Практическое занятие»
                 ended = True  # заголовок ЗАГЛАВНЫМИ («ЗАДАНИЯ К ГЛАВЕ VII») — уже другой раздел
@@ -702,7 +708,9 @@ def para_parts(paras, heads, lines, n):
                 continue
             # следующий заголовок — только в той же колонке («ДЛЯ ИНФОРМАЦИИ» справа не обрывает «ТВОРЧЕСКОЕ ЗАДАНИЕ» слева)
             col = column_of(lines.get(pg, []), x0)
-            stop = next((f[1] for f in found[i + 1:] if f[0] == pg and f[1] > y + 0.01 and column_of(lines.get(pg, []), f[3]) == col), None)
+            # (или заголовок почти под ним: в «Воспитании» плашки сдвинуты, а «две колонки» находятся из-за картинок)
+            stop = next((f[1] for f in found[i + 1:] if f[0] == pg and f[1] > y + 0.01
+                         and (column_of(lines.get(pg, []), f[3]) == col or abs(f[3] - x0) < 0.25)), None)
             if pg == np_ and ny is not None:
                 stop = min(stop, ny) if stop is not None else ny
             for seg in block_extent(lines, pg, y, x0, stop, b if pg < b else pg, np_, ny):
@@ -1020,7 +1028,7 @@ def structure_notes(paras, heads, parts, lines, kind, n):
     return notes
 
 
-RANGE = re.compile(r"(?i)(?:урок|тема|§|параграф|dars|mavzu)\s*№?\s*(\d{1,3})\s*[–—-]\s*(\d{1,3})(?!\d)")
+RANGE = re.compile(r"(?i)(?:урок[и]?|тем[аы]|§|параграф|dars|mavzu)\s*№?\s*(\d{1,3})\s*[–—-]\s*(\d{1,3})(?!\d)")
 
 
 def lesson_ranges(paras, heads, lines):
@@ -1099,6 +1107,12 @@ def next_num(a, b):
     return (pb[0] == pa[0] and pb[1] == pa[1] + 1) or (pb[0] == pa[0] + 1 and pb[1] == 1)
 
 
+def answers_start(lines):
+    """Первая страница раздела ответов в конце книги («ОТВЕТЫ К УПРАЖНЕНИЯМ», «Javoblar») или 0."""
+    return min([i for i, ls in lines.items() if i > len(lines) * 0.7 and any(
+        l[1] < 0.25 and re.fullmatch(r"(?i)ответы(?:\s+к\s+.*)?|javoblar|answers", l[4].strip(" .:")) for l in ls)] or [0])
+
+
 def find_tasks(lines):
     """Начала заданий на страницах: {страница: [(номер, x0, y0)]}."""
     explicit, bare = {}, {}
@@ -1126,6 +1140,10 @@ def find_tasks(lines):
         k = sum(1 for l in ls if re.search(r"[A-Za-zА-Яа-яЁё]{3}.*[\s.…]\d{1,3}\s*$", l[4].strip()) and l[2] > 0.6)
         return k >= 8 and k >= 0.4 * len(ls)
     listing = {i for i, ls in lines.items() if listing_page(ls)}
+    # страницы ответов («ОТВЕТЫ», «Javoblar»): «Упражнение 8. 1. 16 J; 2. …» — не задания. Ответы идут до конца книги
+    ans = answers_start(lines)
+    if ans:
+        listing |= {i for i in lines if i >= ans}
     explicit = {i: v for i, v in explicit.items() if i not in listing}
     bare = {i: v for i, v in bare.items() if i not in listing}
     total = sum(len(v) for v in explicit.values())
@@ -1149,7 +1167,11 @@ def find_tasks(lines):
         import statistics
         med_h = statistics.median([l[3] - l[1] for l in lines[i]] or [0.02])
         tall = {(round(l[0], 4), round(l[1], 4)) for l in lines[i] if l[3] - l[1] >= 1.5 * med_h}
-        good = [it for it in items if any(abs(it[1] - c) < 0.03 for c in col_lefts) or (round(it[1], 4), round(it[2], 4)) in tall]
+        # «красная строка»: номер с отступом 0,03–0,05, а продолжение задачи — от края колонки (физика 10: «1. Уравнение колебаний…»)
+        def red_line(it):
+            nxt = [l for l in lines[i] if 0.005 < l[1] - it[2] < 0.03 and abs(l[0] - it[1]) < 0.2]
+            return any(0.02 < it[1] - c < 0.05 for c in col_lefts) and any(abs(l[0] - c) < 0.01 for l in nxt for c in col_lefts)
+        good = [it for it in items if any(abs(it[1] - c) < 0.03 for c in col_lefts) or (round(it[1], 4), round(it[2], 4)) in tall or red_line(it)]
         seq = [it for j, it in enumerate(good)
                if (j > 0 and next_num(good[j - 1][0], it[0])) or (j + 1 < len(good) and next_num(it[0], good[j + 1][0]))]
         if len(seq) >= 2 or (len(seq) == 1 and explicit.get(i)):

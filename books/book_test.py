@@ -176,6 +176,7 @@ for c in _cases:
         ok = bool(q) or e.get("count_min", 1) == 0
         if ok and "first_bottom_min" in e: ok = q[0][2] >= e["first_bottom_min"]
         if ok and "first_right_max" in e: ok = q[0][4] <= e["first_right_max"]
+        if ok and "first_bottom_max" in e: ok = q[0][2] <= e["first_bottom_max"]
         if ok and "last_bottom_min" in e: ok = q[-1][2] >= e["last_bottom_min"]
         if ok and "no_top_on" in e: ok = not any(s[0] == e["no_top_on"] and s[1] < 0.05 for s in q)  # нет «продолжения» сверху страницы
         if ok and "count_min" in e: ok = len(q) >= e["count_min"]
@@ -191,6 +192,12 @@ for c in _cases:
         if ok and "right_min" in e: ok = boxes[0][2] >= e["right_min"]
         if ok and "bottom_max" in e: ok = boxes[0][3] <= e["bottom_max"]
         got = boxes[:1]
+    elif c["kind"] == "answers":
+        got = book.answers_start(ls)
+        ok = got == e["start"] and not any(p >= e["start"] for p in book.find_tasks(ls))
+    elif c["kind"] == "paras":
+        got = sorted(book.find_paras({i: ls.get(i, []) for i in range(1, max(ls) + 1)}, max(ls))[0])
+        ok = all(k in got for k in e["keys"])
     elif c["kind"] == "head":
         got = book.head_up(ls[e["page"]], e["y"])
         ok = got <= e["y_max"]
