@@ -36,6 +36,7 @@ http.createServer((req, res) => {
     if (url.pathname.startsWith('/gh/')) {
       server.gh.push({ method: req.method, path: url.pathname, body: body ? JSON.parse(body) : null });
       if (req.method === 'GET' && server.ghRelease && url.pathname.endsWith('/releases/tags/books')) return send(200, server.ghRelease, 'application/json');
+      if (req.method === 'GET' && server.ghRuns && url.pathname.endsWith('/books.yml/runs')) return send(200, server.ghRuns, 'application/json');
       if (req.method === 'GET') return url.pathname.endsWith('/heads/main') ? send(200, { object: { sha: 'm1' } }, 'application/json') : send(404, {}, 'application/json');
       return send(204, '');
     }
@@ -773,6 +774,49 @@ check('…«Обработал заново» — в том же сообщен�
   await bot.handleUpdate(cb(rk.callback_data)); c = take();
   check('Демо: «Повторить: Химия» — повтор имитации в том же сообщении, без «Книга не найдена»', rk.callback_data === 'bkdr'
     && c.filter((x) => x.method === 'editMessageText').length === 2 && !/❌/.test(text(c.filter((x) => x.method === 'editMessageText').at(-1))) && !c.some((x) => /не найдена/.test(x.payload.text || '')));
+  // повторная обработка: сжатие — только у книг, где его ещё не проверяли; отмена
+  const MB = 1024 * 1024;
+  await storage.put('book:zz3', { ...rb, id: 'zz3', asset: 14, squeeze: { st: 'none', from: MB, to: MB }, target: { type: 's', id: '98', name: 'Физика' }, name: 'физика.pdf' });
+  const fresh = await storage.get(`book:${bk.id}`); delete fresh.squeeze; await storage.put(`book:${bk.id}`, fresh);
+  server.gh.length = 0;
+  await bot.handleUpdate(cb('brpa')); c = take();
+  const disp = server.gh.filter((g) => g.body?.inputs);
+  check('Обновить все: сжатие проверяется только у книг, где его ещё не было (уже сжатые/компактные — только перечитать)',
+    disp.find((g) => g.body.inputs.id === bk.id)?.body.inputs.squeeze === '1' && !('squeeze' in (disp.find((g) => g.body.inputs.id === 'zz3')?.body.inputs || { squeeze: 1 })));
+  const prog = c.find((x) => x.method === 'sendMessage' && /Обновляю книги/.test(text(x)));
+  check('Ход обработки: кнопка «✖ Отменить»', kbOf(prog).some((b) => b.callback_data === 'bkx:b'));
+  check('book.py: «меня не отменили?» — нет', (await bot.bookDone({ id: 'zz3', kind: 'alive' })).ok === true);
+  await bot.bookDone({ id: bk.id, ok: true, name: bk.name, size: 3 * MB, asset: 15, sha: 's1', pages: ['R1', 'R2'], offset: 0, paras: { 1: [1, 2] },
+    squeeze: { st: 'done', from: 5 * MB, to: 3 * MB, ways: [{ id: 'photo', b: 2 * MB }] } }); take();
+  const sq = await storage.get(`book:${bk.id}`);
+  check('Повторная обработка со сжатием: отчёт, новый размер и файл сохранены', sq.squeeze?.st === 'done' && sq.size === 3 * MB && sq.asset === 15 && sq.sha === 's1');
+  server.ghRuns = { workflow_runs: [{ id: 501, status: 'in_progress', display_title: 'Книга zz3' }, { id: 502, status: 'completed', display_title: 'Книга zz3' },
+    { id: 503, status: 'queued', display_title: `Книга ${bk.id}` }] };
+  server.gh.length = 0;
+  await bot.handleUpdate(cb('bkx:b')); c = take();
+  const cancels = server.gh.filter((g) => g.method === 'POST' && /\/cancel$/.test(g.path)).map((g) => g.path.split('/').at(-2));
+  check('✖ Отменить (обновление): остановлен только идущий запуск оставшейся книги, файл книги не тронут', cancels.join() === '501'
+    && !server.gh.some((g) => g.method === 'DELETE') && !(await storage.get('bookjob:zz3')) && !!(await storage.get('book:zz3')));
+  check('✖ Отменить: сообщение — «Остановил», у книги «отменено»', c.some((x) => /✖ Остановил/.test(text(x)) && /отменено/.test(text(x)) && /✅/.test(text(x))));
+  check('book.py после отмены: «меня отменили» → ok:false', (await bot.bookDone({ id: 'zz3', kind: 'alive' })).ok === false);
+  await storage.delete('book:zz3');
+  // новая книга: «Принял» с кнопкой отмены; отмена — запуск остановлен, файл из релиза убран
+  server.gh.length = 0;
+  await bot.handleUpdate(docMsg('Физика 9 класс.pdf', 5 * MB)); c = take();
+  const nid = server.gh.find((g) => g.body?.inputs)?.body.inputs.id;
+  const acc = c.find((x) => /Принял/.test(text(x)));
+  check('«Принял»: кнопка «✖ Отменить»', kbOf(acc).some((b) => b.callback_data === `bkx:${nid}`));
+  server.ghRuns = { workflow_runs: [{ id: 601, status: 'queued', display_title: `Книга ${nid}` }] };
+  server.ghRelease = { assets: [{ id: 701, name: `${nid}.pdf`, size: MB }, { id: 702, name: 'другая.pdf', size: MB }] };
+  server.gh.length = 0;
+  await bot.handleUpdate(cb(`bkx:${nid}`)); c = take();
+  check('✖ Отменить (новая книга): запуск остановлен, её файл убран, другие не тронуты, задание забыто',
+    server.gh.some((g) => g.method === 'POST' && g.path.endsWith('/runs/601/cancel')) && server.gh.filter((g) => g.method === 'DELETE').map((g) => g.path.split('/').pop()).join() === '701'
+    && !(await storage.get(`bookjob:${nid}`)) && c.some((x) => /Отменил/.test(text(x))));
+  await bot.handleUpdate(cb(`bkx:${nid}`)); c = take();
+  check('✖ Отменить ещё раз — «уже закончилась»', c.some((x) => /уже закончилась/.test(text(x))));
+  delete server.ghRuns; delete server.ghRelease;
+  await storage.put(`book:${bk.id}`, { ...sq, size: bk.size }); // размер как был — дальше проверяется «сколько занято»
 }
 await bot.handleUpdate(cb('sm:bk')); c = take();
 check('Настройки → Книги: сколько занято из 2 ГБ', /1 шт · 4,0 МБ из 2 ГБ/.test(text(c[0])) && /рус п18 №5/.test(text(c[0])));

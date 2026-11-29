@@ -69,6 +69,15 @@ def ask(data):
     return {}
 
 
+def cancelled():
+    """Владелец нажал «✖ Отменить»: бот забыл задание и отвечает ok:false. Бот не ответил — считаем, что не отменено."""
+    r = ask({"id": BOOK_ID, "kind": "alive"})
+    if r and r.get("ok") is False:
+        log("обработку отменили — останавливаюсь")
+        return True
+    return False
+
+
 def file_sha(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -154,22 +163,35 @@ def download():
 
 
 # ---------- 2. релиз ----------
-def to_release(path, sha=None):
-    if os.environ.get("BOOK_RELEASE"):  # книга уже лежит в релизе
-        asset = os.path.join(WORK, f"{BOOK_ID}.pdf")
-        os.replace(path, asset)
-        out = subprocess.run(["gh", "api", f"repos/{REPO}/releases/tags/books", "--jq",
-                              f'.assets[] | select(.name=="{BOOK_ID}.pdf") | .id'], capture_output=True, text=True, check=True)
-        return asset, int(out.stdout.strip() or 0)
-    if subprocess.run(["gh", "release", "view", "books", "-R", REPO], capture_output=True).returncode != 0:
-        subprocess.run(["gh", "release", "create", "books", "-R", REPO, "--title", "Книги", "--notes", "PDF книг для бота"], check=True)
+def asset_id(name):
+    out = subprocess.run(["gh", "api", f"repos/{REPO}/releases/tags/books", "--jq",
+                          f'.assets[] | select(.name=="{name}") | .id'], capture_output=True, text=True, check=True)
+    return int(out.stdout.strip().splitlines()[0]) if out.stdout.strip() else 0
+
+
+def to_release(path, sha=None, replace=False):
+    """Положить PDF в релиз. Повторная обработка — файл уже там; replace — заменить его сжатым."""
     asset = os.path.join(WORK, f"{BOOK_ID}.pdf")
     os.replace(path, asset)
-    # подпись файла — отпечаток оригинала: по нему узнаём ту же книгу, даже если файл сжат
-    subprocess.run(["gh", "release", "upload", "books", f"{asset}#sha256:{sha}" if sha else asset, "-R", REPO, "--clobber"], check=True)
-    out = subprocess.run(["gh", "api", f"repos/{REPO}/releases/tags/books", "--jq",
-                          f'.assets[] | select(.name=="{BOOK_ID}.pdf") | .id'], capture_output=True, text=True, check=True)
-    return asset, int(out.stdout.strip() or 0)
+    label = f"{asset}#sha256:{sha}" if sha else asset  # подпись — отпечаток оригинала: по нему узнаём ту же книгу, даже сжатую
+    if os.environ.get("BOOK_RELEASE"):  # книга уже лежит в релизе
+        old = asset_id(f"{BOOK_ID}.pdf")
+        if not replace or not old:
+            return asset, old
+        # старый файл сначала переименовываем и удаляем только после загрузки нового — книга не пропадёт
+        api = f"repos/{REPO}/releases/assets/{old}"
+        subprocess.run(["gh", "api", "-X", "PATCH", api, "-f", f"name={BOOK_ID}.old.pdf"], check=True, capture_output=True)
+        up = subprocess.run(["gh", "release", "upload", "books", label, "-R", REPO], capture_output=True, text=True)
+        if up.returncode != 0:
+            subprocess.run(["gh", "api", "-X", "PATCH", api, "-f", f"name={BOOK_ID}.pdf"], capture_output=True)
+            log("сжатый файл не загрузился, оставил старый:", up.stderr[-300:])
+            return asset, old
+        subprocess.run(["gh", "api", "-X", "DELETE", api], capture_output=True)
+        return asset, asset_id(f"{BOOK_ID}.pdf")
+    if subprocess.run(["gh", "release", "view", "books", "-R", REPO], capture_output=True).returncode != 0:
+        subprocess.run(["gh", "release", "create", "books", "-R", REPO, "--title", "Книги", "--notes", "PDF книг для бота"], check=True)
+    subprocess.run(["gh", "release", "upload", "books", label, "-R", REPO, "--clobber"], check=True)
+    return asset, asset_id(f"{BOOK_ID}.pdf")
 
 
 # ---------- 3. страницы и распознавание ----------
@@ -228,17 +250,6 @@ def ocr_lines(img):
         y1 = max(w["y"] + w["h"] for w in ws) / H
         out.append((x0, y0, x0 + 0.01 * len(" ".join(w["t"] for w in ws)), y1, " ".join(w["t"] for w in ws)))
     return sorted(out, key=lambda l: (l[1], l[0]))
-
-
-def lines_of(words):
-    groups = {}
-    for w in words:
-        groups.setdefault((w["block"], w["par"], w["line"]), []).append(w)
-    out = []
-    for ws in groups.values():
-        ws.sort(key=lambda w: w["x"])
-        out.append((min(w["y"] for w in ws), " ".join(w["t"] for w in ws)))
-    return sorted(out)
 
 
 PARA = [
@@ -930,22 +941,30 @@ def text_only():
 
 
 def main():
+    if cancelled():
+        return
     if os.environ.get("BOOK_TEXT_ONLY"):
         return text_only()
     path, name = download()
     log("книга:", name, os.path.getsize(path))
     sha, squeeze = None, None
-    if not os.environ.get("BOOK_RELEASE"):  # новая книга (не «Обработать заново»)
+    again = bool(os.environ.get("BOOK_RELEASE"))  # «Обработать заново» / «Обновить все книги»
+    # новая книга — всегда; повторная — только если сжатие ни разу не проверялось (бот передаёт BOOK_SQUEEZE=1).
+    # Уже сжата или сжимать нечего — только перечитываем (страницы, темы, поиск).
+    if not again or os.environ.get("BOOK_SQUEEZE"):
         sha = file_sha(path)
-        other = same_book(sha)
-        if other and ask({"id": BOOK_ID, "kind": "dup", "of": other, "sha": sha}).get("dup"):
-            log("эта книга уже есть:", other)
-            return
+        if not again:
+            other = same_book(sha)
+            if other and ask({"id": BOOK_ID, "kind": "dup", "of": other, "sha": sha}).get("dup"):
+                log("эта книга уже есть:", other)
+                return
         import compress
         squeeze = compress.run(path, WORK, {"id": BOOK_ID, "name": name})
         log("сжатие:", json.dumps(squeeze, ensure_ascii=False))
+    if squeeze and cancelled():  # сжатие могло идти несколько минут
+        return
     size = os.path.getsize(path)
-    asset_path, asset = to_release(path, sha)
+    asset_path, asset = to_release(path, sha, replace=again and bool(squeeze) and squeeze.get("st") == "done")
     pages = render(asset_path)
     log("страниц:", len(pages))
     offset, paras, lines, para_kind, heads = analyse(asset_path, pages)

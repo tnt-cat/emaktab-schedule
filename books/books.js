@@ -304,7 +304,7 @@ export const bookMethods = {
       return void await this.reply(`⚠️ Не смог запустить обработку на GitHub: ${esc(r.error)}`);
     }
     const r2 = await this.reply(`📚 <b>Принял</b>${job.name ? ` «${esc(prettyName(job.name))}»` : ' книгу'}\n\n⏳ Обработка займёт 2–5 минут (большие книги — до 15). `
-      + `Страницы складываю в канал «${esc(channel.title)}». Когда будет готово — это сообщение обновится.`);
+      + `Страницы складываю в канал «${esc(channel.title)}». Когда будет готово — это сообщение обновится.`, kb([[btn('✖ Отменить', `bkx:${id}`)]]));
     const mid = r2?.result?.message_id;
     if (mid) { // это сообщение потом превратится в «Книга готова» — «чистый чат» его не трогает
       if (this.tg.rec) this.tg.rec.ids = this.tg.rec.ids.filter((x) => x !== mid);
@@ -317,6 +317,7 @@ export const bookMethods = {
       id: job.id, file_id: job.fileId || '', url: job.url || '', name: job.name || '',
       callback: (await this.s.get('origin')) || '', chat: String(channel.id), release: job.src === 'release' ? '1' : '',
       ...(job.textOnly ? { text_only: '1' } : {}),
+      ...(job.squeeze ? { squeeze: '1' } : {}), // повторная обработка: сжатие ещё ни разу не проверялось
     });
   },
 
@@ -360,6 +361,28 @@ export const bookMethods = {
     } catch (e) {
       return { ok: false, error: String(e.message || e) };
     }
+  },
+
+  // Отменить идущую обработку: остановить запуск на GitHub (по имени «Книга <id>»), забыть задание.
+  // Новая книга — убрать её файл из релиза, если уже успел загрузиться. Повторная — книга остаётся как была.
+  async bookCancel(ids) {
+    const api = `${this.env.GH_API || 'https://api.github.com'}/repos/${this.env.GH_REPO}`;
+    const headers = { Authorization: `Bearer ${this.env.GH_TOKEN}`, Accept: 'application/vnd.github+json', 'User-Agent': 'emaktab-bot' };
+    const jobs = (await Promise.all(ids.map((id) => this.s.get(`bookjob:${id}`)))).filter(Boolean);
+    for (const j of jobs) await this.s.delete(`bookjob:${j.id}`); // сначала забыть: book.py спросит «жив ли» и сам остановится
+    const titles = new Set(jobs.map((j) => `Книга ${j.id}`));
+    let runs = [];
+    const r = await this.http(`${api}/actions/workflows/books.yml/runs?per_page=100`, { headers }).catch(() => null);
+    if (r?.ok) runs = ((await r.json()).workflow_runs || []).filter((x) => x.status !== 'completed' && titles.has(x.display_title));
+    for (const x of runs) await this.http(`${api}/actions/runs/${x.id}/cancel`, { method: 'POST', headers }).catch(() => {});
+    const fresh = jobs.filter((j) => !j.reprocess && !j.textOnly);
+    if (fresh.length) {
+      const rel = await this.http(`${api}/releases/tags/books`, { headers }).catch(() => null);
+      const assets = rel?.ok ? (await rel.json()).assets || [] : [];
+      for (const j of fresh) for (const a of assets.filter((x) => x.name === `${j.id}.pdf`)) await this.ghDeleteAsset(a.id);
+    }
+    await this.logEv(`книги: отменил ${jobs.length}`);
+    return { jobs, runs: runs.length };
   },
 
   async ghDeleteAsset(assetId) {
@@ -426,6 +449,7 @@ export const bookMethods = {
   async bookDone(data) {
     const job = await this.s.get(`bookjob:${data.id}`);
     if (!job) return { ok: false, error: 'unknown job' };
+    if (data.kind === 'alive') return { ok: true }; // book.py: «меня не отменили?» (нет задания — ответ выше: ok:false)
     if (data.kind === 'searchpart') { // текст и указатель для поиска приходят частями
       await this.saveSearchPart(data.id, data);
       return { ok: true };
@@ -468,6 +492,8 @@ export const bookMethods = {
           ...old, pages: data.pages, offset: data.offset || 0, paras: data.paras || {}, tasks: data.tasks || {}, asset: data.asset || old.asset,
           taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons, failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0,
           paraCrops: data.paraCrops || {},
+          ...(data.squeeze ? { squeeze: data.squeeze } : {}), ...(data.sha && !old.sha ? { sha: data.sha } : {}),
+          ...(data.squeeze?.st === 'done' && data.size ? { size: data.size } : {}),
         };
         await this.s.put(`book:${data.id}`, upd);
         if (data.search) await this.saveBookSearch(data.id, data.search);
@@ -544,6 +570,7 @@ export const bookMethods = {
     const books = b.fake || Object.fromEntries((await Promise.all(ids.map((id) => this.s.get(`book:${id}`)))).filter(Boolean).map((x) => [x.id, x]));
     if (b.kind === 'one' && fin) {
       const [id] = ids, it = b.items[id], book = books[id];
+      if (it.s === 'stop') return { text: `✖ <b>Отменил</b>${book ? `\n\n${bookIc(book)} <b>${bookTitle(book)}</b> — осталась как была` : ''}`, markup: kb([[btn('◀ Книги', 'bkm')]]) };
       if (it.s === 'ok' && book) return { text: `🔄 <b>Обработал заново</b>\n\n${bookIc(book)} <b>${bookTitle(book)}</b>\n${this.bookStats(book)}`, markup: kb([[btn('📖 Карточка книги', `bo:${id}`), btn('◀ Книги', 'bkm')]]) };
       return { text: `❌ <b>Не получилось обработать заново</b>\n\n${esc(it.err || '')}`, markup: kb([[btn('🔄 Повторить', `brp:${id}`)], [btn('◀ Книги', 'bkm')]]) };
     }
@@ -553,13 +580,16 @@ export const bookMethods = {
       const name = book ? `${bookIc(book)} <b>${bookTitle(book)}</b>` : '📚 <b>Книга</b>';
       if (it.s === 'wait') return `⏳ ${name}`;
       if (it.s === 'fail') return `❌ ${name} — ${esc(String(it.err || 'ошибка').slice(0, 80))}`;
+      if (it.s === 'stop') return `✖ ${name} — отменено`;
       return `✅ ${name}${b.kind === 'search' || !book ? '' : `\n      ${this.bookStats(book)}`}`;
     };
-    const text = `<b>${fin ? title[1] : title[0]}</b>${b.fake ? ' <i>(демо)</i>' : ''} · ${done} из ${ids.length}\n${bar(done, ids.length)}\n\n${ids.map(line).join('\n')}`
+    const stopped = ids.some((id) => b.items[id].s === 'stop');
+    const text = `<b>${fin ? (stopped ? '✖ Остановил' : title[1]) : title[0]}</b>${b.fake ? ' <i>(демо)</i>' : ''} · ${done} из ${ids.length}\n${bar(done, ids.length)}\n\n${ids.map(line).join('\n')}`
       + (fin ? (b.kind === 'search' ? '\n\nПиши, например: <code>найди клетка</code>' : '') : '\n\n<i>Пока идёт обработка, старые версии работают. 3–10 минут.</i>');
     const failed = ids.filter((id) => b.items[id].s === 'fail').slice(0, 4);
     // в имитации «Повторить» повторяет имитацию (настоящих книг d1–d3 нет)
-    const rows = fin ? [...failed.map((id) => [btn(`🔄 Повторить: ${books[id]?.target?.name || 'книга'}`.slice(0, 40), b.fake ? 'bkdr' : b.kind === 'search' ? 'bsi' : `brp:${id}`)]), [btn('◀ Книги', 'bkm')]] : [];
+    const rows = fin ? [...failed.map((id) => [btn(`🔄 Повторить: ${books[id]?.target?.name || 'книга'}`.slice(0, 40), b.fake ? 'bkdr' : b.kind === 'search' ? 'bsi' : `brp:${id}`)]), [btn('◀ Книги', 'bkm')]]
+      : b.fake ? [] : [[btn('✖ Отменить', 'bkx:b')]];
     return { text, markup: kb(rows) };
   },
 
@@ -1204,11 +1234,31 @@ export const bookMethods = {
         if (!book) return 'Книга не найдена';
         const channel = await this.s.get('bookChannel');
         if (!channel) { await this.reply(`📦 Сначала подключи канал.\n\n${CHANNEL_HELP}`); return true; }
-        const job = { id: a, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, at: Date.now(), tries: 0 };
+        const job = { id: a, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, squeeze: !book.squeeze, at: Date.now(), tries: 0 };
         await this.s.put(`bookjob:${a}`, job);
         const r = await this.dispatchBook(job, channel);
         if (!r.ok) { await this.s.delete(`bookjob:${a}`); await editText(`⚠️ Не смог запустить: ${esc(r.error)}`); return true; }
         await this.batchStart('one', [a], null); // отдельным сообщением: «чистый чат» его не удалит
+        return true;
+      }
+      case 'bkx': { // ✖ Отменить: bkx:b — всё, что ещё идёт в общем сообщении; bkx:<id> — новая книга («Принял»)
+        if (a === 'b') {
+          const bb = await this.s.get('bookBatch');
+          const wait = Object.keys(bb?.items || {}).filter((id) => bb.items[id].s === 'wait');
+          await this.bookCancel(wait);
+          const cur = await this.s.get('bookBatch');
+          if (cur?.items) {
+            for (const id of wait) if (cur.items[id]?.s === 'wait') cur.items[id] = { s: 'stop' };
+            if (!cur.msgId && msgId) cur.msgId = msgId;
+            await this.s.put('bookBatch', cur);
+            await this.batchShow(cur);
+          }
+          return true;
+        }
+        const job = await this.s.get(`bookjob:${a}`);
+        if (!job) { await editText('Обработка уже закончилась.'); return true; }
+        await this.bookCancel([a]);
+        await editText(`✖ <b>Отменил</b>${job.name ? ` «${esc(prettyName(job.name))}»` : ''} — книга не загружена.`, kb([[btn('📚 Все книги', 'bkm')]]));
         return true;
       }
       case 'brpa': { // обновить все книги разом (после новой версии обработки)
@@ -1217,7 +1267,7 @@ export const bookMethods = {
         const list = (await this.books()).filter((b) => b.kind !== 'collection' && b.asset);
         const ids = [];
         for (const book of list) {
-          const job = { id: book.id, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, at: Date.now(), tries: 0 };
+          const job = { id: book.id, src: 'release', name: book.name, size: book.size, reprocess: true, batch: true, squeeze: !book.squeeze, at: Date.now(), tries: 0 };
           await this.s.put(`bookjob:${book.id}`, job);
           if ((await this.dispatchBook(job, channel)).ok) ids.push(book.id);
           else await this.s.delete(`bookjob:${book.id}`);

@@ -21,7 +21,7 @@ import pikepdf
 from PIL import Image
 
 from . import glyphs, img, vec
-from .look import duplicates, page_streams, private_streams, raw_len
+from .look import duplicates, page_streams, raw_len
 
 KB = 1024
 MB = 1024 * 1024
@@ -34,9 +34,6 @@ def _cmyk(im):
 def _jpeg(im):
     return im['f'] == 'DCT'
 
-
-def _flate(im):
-    return im['f'] == 'Flate'
 
 
 # ---------- повторы ----------

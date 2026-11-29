@@ -1,4 +1,5 @@
 name: Книга
+run-name: Книга ${{ inputs.id }}  # по id бот находит запуск, чтобы отменить обработку
 
 # Запускает бот, когда ему прислали PDF или ссылку на книгу.
 on:
@@ -12,6 +13,7 @@ on:
       chat: { description: "канал для страниц", required: false, default: "" }
       release: { description: "1 — взять PDF из релиза (повторная обработка)", required: false, default: "" }
       text_only: { description: "1 — только текст для поиска по словам", required: false, default: "" }
+      squeeze: { description: "1 — при повторной обработке проверить сжатие (ещё ни разу не проверялось)", required: false, default: "" }
 
 permissions:
   contents: write
@@ -47,6 +49,7 @@ jobs:
           BOOK_CHAT: ${{ inputs.chat }}
           BOOK_RELEASE: ${{ inputs.release }}
           BOOK_TEXT_ONLY: ${{ inputs.text_only }}
+          BOOK_SQUEEZE: ${{ inputs.squeeze }}
         run: |
           export OWNER_ID=$(grep -oP 'OWNER_ID = "\K[0-9]+' wrangler.toml)
           python books/book.py

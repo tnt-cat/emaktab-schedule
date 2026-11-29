@@ -172,14 +172,6 @@ export const findMethods = {
     return safeText(`${from > 0 && !sb ? '…' : ''}${out.trim()}${to < text.length && !fwd ? '…' : ''}`);
   },
 
-  // первые ~n знаков, не разрывая слово
-  cutWords(text, from, n) {
-    if (text.length <= from + n) return text.slice(from);
-    let to = from + n;
-    while (to < text.length && !/\s/.test(text[to])) to++;
-    return `${text.slice(from, to)}…`;
-  },
-
   async bookSearchScreen(query, offset = 0, partOnly = false) {
     const books = (await this.books()).filter((b) => b.kind !== 'collection');
     if (!books.length) return { text: '📚 Книг пока нет. Пришли PDF прямо сюда (до 20 МБ) или ссылку на Google Диск.', markup: null };

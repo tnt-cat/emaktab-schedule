@@ -8,7 +8,6 @@ import hashlib
 import os
 import re
 import subprocess
-import zlib
 
 import pikepdf
 
@@ -183,6 +182,3 @@ def look(path):
     pdf.close()
     return prof
 
-
-def zsize(data):
-    return len(zlib.compress(data, 9))
