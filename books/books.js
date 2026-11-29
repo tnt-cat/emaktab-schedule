@@ -15,7 +15,7 @@ const CHANNEL_HELP = 'Как подключить канал:\n1. Создай �
 export const BOOKS_LIMIT = 2 * 1024 ** 3; // 2 ГБ на все книги
 // Версия обработки книг (book.py, rules.py, library.py). Поменял обработку — подними: после выкладки бот САМ
 // перечитает все книги (тихо, одно сообщение в конце), владельцу не нужно жать «🔄 Обновить все книги».
-export const BOOK_V = '29.11-n';
+export const BOOK_V = '29.11-o';
 const TG_LIMIT = 20 * 1024 * 1024;        // столько бот может скачать из Telegram
 const MAX_PAGES = 40;                     // больше за раз не присылаем
 
@@ -606,7 +606,7 @@ export const bookMethods = {
           ...(data.squeeze ? { squeeze: { ...data.squeeze, cv: SQUEEZE_CHECK_V } } : {}), ...(data.sha && !old.sha ? { sha: data.sha } : {}),
           ...(data.squeeze?.st === 'done' && data.size ? { size: data.size } : {}), ...(data.fids ? { fids: data.fids } : {}),
           ...(data.title ? { title: data.title } : {}), ...(data.library ? { library: data.library } : {}),
-          collage: data.collage || null, // «🖼 Коллаж тем» (file_id одной картинки)
+          collage: data.collage || null, // «🖼 Коллаж тем»: [[тема, file_id], …] — квадратные карточки
         };
         await this.s.put(`book:${data.id}`, upd);
         if (data.search) await this.saveBookSearch(data.id, data.search);
@@ -1517,10 +1517,17 @@ export const bookMethods = {
         await this.reply(`📘 Какая это часть учебника? Напиши цифру: <code>1</code>, <code>2</code>…${book?.part ? ' или <code>0</code>, если книга одна' : ''}. На обложке номера нет — после этого книга получит название вроде «Литература - 10 класс, часть 1 (2022)» и так ляжет в хранилище.`);
         return true;
       }
-      case 'bcl': { // «🖼 Коллаж тем» — одна картинка с началами всех тем (делает book.py)
+      case 'bcl': { // «🖼 Коллаж тем» — квадратные карточки тем (делает book.py) альбомами по 10: в Telegram это сетка квадратов
         const book = await this.s.get(`book:${a}`);
-        if (!book?.collage) { await this.reply('🖼 Коллажа у этой книги нет — он делается при обработке.'); return true; }
-        await this.tg.call('sendPhoto', { chat_id: this.owner, photo: book.collage, caption: `🖼 ${book.title || prettyName(book.name)} · темы` });
+        const cards = Array.isArray(book?.collage) ? book.collage : book?.collage ? [['', book.collage]] : [];
+        if (!cards.length) { await this.reply('🖼 Коллажа у этой книги нет — он делается при обработке.'); return true; }
+        const name = book.title || prettyName(book.name);
+        for (let i = 0; i < cards.length; i += 10) {
+          const part = cards.slice(i, i + 10);
+          const cap = `🖼 ${name} · ${part[0][0] ? `темы ${part[0][0]}–${part.at(-1)[0]}` : 'темы'}`;
+          if (part.length === 1) await this.tg.call('sendPhoto', { chat_id: this.owner, photo: part[0][1], caption: cap });
+          else await this.tg.call('sendMediaGroup', { chat_id: this.owner, media: part.map(([, f], j) => ({ type: 'photo', media: f, ...(j ? {} : { caption: cap }) })) });
+        }
         return true;
       }
       case 'bch': await this.reply(`📦 ${CHANNEL_HELP}`); return true;

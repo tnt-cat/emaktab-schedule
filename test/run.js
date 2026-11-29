@@ -1041,13 +1041,14 @@ check('«англ курсы стр 3» — слова в любом поряд�
   check('Имитация в /test: «Книга готова» с отчётом о сжатии и «Эта книга уже есть», ничего не сохранено', c.length === 2
     && /🗜 Сжатие/.test(text(c[0])) && /демо/.test(text(c[0])) && /Эта книга уже есть/.test(text(c[1])) && !(await storage.get('book:demo')));
   { // учебник из двух частей: «📘 Часть книги» → «1» → «Литература - 10 класс, часть 1 (2022)», перечитывается с частью
-    const lb = { id: 'lb1', name: 'lit.pdf', size: 1, asset: 78, pages: ['a'], paras: {}, tasks: {}, paraCrops: {}, title: 'Литература - 10 класс (2022)', collage: 'COL1',
+    const lb = { id: 'lb1', name: 'lit.pdf', size: 1, asset: 78, pages: ['a'], paras: {}, tasks: {}, paraCrops: {}, title: 'Литература - 10 класс (2022)', collage: Array.from({ length: 12 }, (_, i) => [String(i + 1), `C${i + 1}`]),
       library: { path: 'Учебники/10 класс/Литература - 10 класс (2022).pdf', st: 'added', meta: { subject: 'Литература', grade: 10, year: 2022 } } };
     await storage.put('book:lb1', lb);
     const keys = kbOf({ payload: { reply_markup: bot.bookCard(lb).markup } }).map((x) => x.callback_data);
     check('Карточка: «📘 Часть книги» и «🖼 Коллаж тем»; год в книге есть — кнопки года нет', keys.includes('bpt:lb1') && keys.includes('bcl:lb1') && !keys.includes('byr:lb1'));
     await bot.handleUpdate(cb('bcl:lb1')); c = take();
-    check('«🖼 Коллаж тем» → одна картинка', photosOf(c).join() === 'COL1', c.map((x) => x.method).join());
+    check('«🖼 Коллаж тем» → карточки тем альбомами по 10, подпись «темы 1–10»', photosOf(c).length === 12 && c[0].method === 'sendMediaGroup' && c[0].payload.media.length === 10
+      && /темы 1–10/.test(c[0].payload.media[0].caption) && /темы 11–12/.test(c[1].payload.media[0].caption));
     await bot.handleUpdate(cb('bpt:lb1')); take();
     server.gh.length = 0;
     await bot.handleUpdate(msg('первая')); c = take();

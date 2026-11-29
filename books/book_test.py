@@ -256,6 +256,6 @@ for i in range(1, 7):
                  (0.1, 0.70, 0.9, 0.72, "АКТИВИРУЮЩИЕ ВОПРОСЫ И ЗАДАНИЯ"), (0.1, 0.74, 0.9, 0.76, "1. Какие черты эпохи вы знаете и почему они важны сегодня?")]
     _paras[str(i)] = [i, i]; _heads[str(i)] = (i, 0.45)
 _col = book.collage(_pages, _paras, _heads, _lines, "Всемирная история - 10 класс (2022)")
-assert _col and os.path.exists(_col) and _I.open(_col).size[0] > 800
+assert _col and len(_col) == 6 and all(os.path.exists(p) and _I.open(p).size == (640, 640) for _, p in _col)  # квадраты
 assert book.collage(_pages, _paras, {"1": (1, 0.45)}, _lines, "x") is None  # заголовков почти нет — коллажа нет
-print("✅ Коллаж тем: картинка собирается; если заголовки тем не найдены — не делается")
+print("✅ Коллаж тем: квадратная карточка на каждую тему; если заголовки тем не найдены — не делается")

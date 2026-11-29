@@ -868,7 +868,7 @@ def opening_box(ls, hy):
     bottom = gap_top(ls, min(below)) if below else hy + 0.25
     if below:  # значок плашки выше её текста — отступаем, но не в название темы
         title_end = max((l[3] for l in ls if hy - 0.005 <= l[1] < min(below) - 0.005), default=hy)
-        bottom = max(title_end + 0.015, bottom - 0.05)
+        bottom = max(title_end + 0.008, bottom - 0.05)
     bottom = min(bottom, hy + 0.45, 0.93)
     return (round(top, 4), round(bottom, 4)) if bottom - top >= 0.06 else None
 
@@ -911,10 +911,11 @@ def _wrap(d, text, font, width):
     return out + ([cur] if cur else [])
 
 
-def collage(pages, paras, heads, lines, title):
-    """Одна картинка со «входами» во все темы. Книга, где тема открывается картинкой с «ТЕМА N» и названием
-    (всемирная история), — эти «открытки»; тема открывается только заголовком (история Узбекистана) — свои карточки
-    с номером и названием. Только если заголовок найден у ≥ 60% тем (и их ≥ 5). → путь или None"""
+def collage(pages, paras, heads, lines, title, side=640):
+    """Коллаж тем — квадратные карточки, по одной на тему (бот шлёт их альбомами по 10: в Telegram это сетка квадратов,
+    каждую можно открыть крупно). Книга, где тема открывается картинкой с «ТЕМА N» и названием (всемирная история), —
+    эти «открытки»; тема открывается только заголовком (история Узбекистана) — свои карточки с номером и названием.
+    Только если заголовок найден у ≥ 60% тем (и их ≥ 5). → [(тема, путь)] или None"""
     from PIL import Image, ImageDraw
     keys = sorted((k for k in paras if k in heads), key=lambda k: (heads[k][0], heads[k][1]))
     if len(keys) < 5 or len(keys) < 0.6 * len(paras):
@@ -922,10 +923,10 @@ def collage(pages, paras, heads, lines, title):
     boxes = {k: opening_box(lines.get(heads[k][0], []), heads[k][1]) for k in keys}
     lift = sorted(heads[k][1] - b[0] for k, b in boxes.items() if b)
     pictures = bool(lift) and lift[len(lift) // 2] >= 0.15  # над заголовком обычно картинка
-    CW, GAP, PAD, HEAD = (420 if pictures else 540), 14, 28, 96
-    probe_d = ImageDraw.Draw(Image.new("RGB", (1, 1)))
-    f_title, f_num = _font(21), _font(30)
-    cells = []
+    S = side
+    f_num, f_small = _font(52), _font(22)
+    os.makedirs(f"{WORK}/col", exist_ok=True)
+    out = []
     for k in keys:
         pg, hy = heads[k]
         ls = lines.get(pg, [])
@@ -935,58 +936,37 @@ def collage(pages, paras, heads, lines, title):
                 continue
             im = Image.open(pages[pg - 1]).convert("RGB")
             W, H = im.size
-            cells.append((k, im.crop((0, int(box[0] * H), W, int(box[1] * H))),
-                          any(re.search(r"тема|mavzu|урок|§", cyr(l[4]).lower()) for l in ls if box[0] <= l[1] <= box[1])))
-        else:
+            crop = im.crop((0, int(box[0] * H), W, int(box[1] * H)))
+            sc = max(S / crop.width, S / crop.height)  # заполнить квадрат: по бокам режем поровну, сверху — картинку
+            crop = crop.resize((max(S, round(crop.width * sc)), max(S, round(crop.height * sc))), Image.LANCZOS)
+            x = (crop.width - S) // 2
+            card = crop.crop((x, crop.height - S, x + S, crop.height))
+        else:  # своя карточка: номер в круге, название, книга внизу
             name = topic_title(ls, hy)
-            if name:
-                cells.append((k, _wrap(probe_d, name, f_title, CW - 124)[:7], True))
-    if len(cells) < 5:
-        return None
-    if pictures:
-        ratio = sorted(c.height / c.width for _, c, _ in cells)[len(cells) // 2]  # высота ячейки — по средней «открытке»
-        CH = int(CW * ratio)
-    else:
-        CH = max(120, 40 + 28 * max(len(c) for _, c, _ in cells))
-    cols = min(range(2, 7), key=lambda c: abs(-(-len(cells) // c) * CH / (c * CW) - 1.3) + (0.3 if len(cells) % c == 1 else 0))
-    rows = -(-len(cells) // cols)
-    Wt, Ht = cols * CW + (cols - 1) * GAP + 2 * PAD, HEAD + rows * CH + (rows - 1) * GAP + 2 * PAD
-    sheet = Image.new("RGB", (Wt, Ht), (34, 39, 46))
-    d = ImageDraw.Draw(sheet)
-    d.text((PAD, PAD), title or "Книга", font=_font(38), fill=(240, 240, 240))
-    d.text((PAD, PAD + 48), f"Темы: {len(cells)}", font=_font(22), fill=(160, 170, 180))
-    mask = Image.new("L", (CW, CH), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, CW - 1, CH - 1), 16, fill=255)
-    for n, (k, body, has_num) in enumerate(cells):
-        cell = Image.new("RGB", (CW, CH), (250, 248, 243))
-        cd = ImageDraw.Draw(cell)
-        if pictures:
-            im = body.resize((CW, max(1, int(body.height * CW / body.width))))
-            if im.height > CH:  # выше ячейки — оставляем низ (там «ТЕМА N» и название), картинка сверху чуть короче
-                im = im.crop((0, im.height - CH, CW, im.height))
-            cell.paste(im, (0, (CH - im.height) // 2))
-        else:  # своя карточка: номер в круге слева, название справа
-            cd.rectangle((0, 0, 8, CH), fill=(231, 103, 80))
-            ty = (CH - 28 * len(body)) // 2
-            for i, line in enumerate(body):
-                cd.text((104, ty + i * 28), line, font=f_title, fill=(45, 55, 72))
-        if not has_num or not pictures:
-            cx, cy = (52, CH // 2) if not pictures else (38, 38)
-            cd.ellipse((cx - 30, cy - 30, cx + 30, cy + 30), fill=(231, 103, 80))
+            if not name:
+                continue
+            card = Image.new("RGB", (S, S), (250, 248, 243))
+            d = ImageDraw.Draw(card)
+            d.rectangle((0, 0, 14, S), fill=(231, 103, 80))
+            d.ellipse((52, 52, 160, 160), fill=(231, 103, 80))
             t = str(k)
-            f = f_num if len(t) <= 2 else _font(20)
-            box = cd.textbbox((0, 0), t, font=f)
-            cd.text((cx - (box[2] + box[0]) / 2, cy - (box[3] + box[1]) / 2), t, font=f, fill="white")
-        r, c = divmod(n, cols)
-        left = len(cells) - r * cols  # последний неполный ряд — по центру
-        shift = (cols - left) * (CW + GAP) // 2 if left < cols else 0
-        sheet.paste(cell, (PAD + shift + c * (CW + GAP), PAD + HEAD + r * (CH + GAP)), mask)
-    if max(sheet.size) > 2560:  # Telegram всё равно ужмёт до 2560 по большей стороне
-        sc = 2560 / max(sheet.size)
-        sheet = sheet.resize((int(sheet.width * sc), int(sheet.height * sc)), Image.LANCZOS)
-    path = f"{WORK}/collage.jpg"
-    sheet.save(path, quality=88)
-    return path
+            f = f_num if len(t) <= 2 else _font(36)
+            bb = d.textbbox((0, 0), t, font=f)
+            d.text((106 - (bb[2] + bb[0]) / 2, 106 - (bb[3] + bb[1]) / 2), t, font=f, fill="white")
+            for size in (34, 31, 28, 25, 22):  # длинное слово («СОЦИАЛЬНО-ПОЛИТИЧЕСКОЕ») не влезло — шрифт мельче
+                f_title = _font(size)
+                rows = _wrap(d, name, f_title, S - 112)
+                if len(rows) <= 8 and all(d.textlength(r, font=f_title) <= S - 90 for r in rows):
+                    break
+            step = int(size * 1.35)
+            y = max(200, (S - step * len(rows[:8])) // 2 + 40)
+            for i, line in enumerate(rows[:8]):
+                d.text((56, y + i * step), line, font=f_title, fill=(45, 55, 72))
+            d.text((56, S - 60), (title or "")[:44], font=f_small, fill=(150, 150, 150))
+        path = f"{WORK}/col/{len(out) + 1:02d}.jpg"
+        card.save(path, quality=88)
+        out.append((k, path))
+    return out if len(out) >= 5 else None
 
 
 def review_sheets(name):
@@ -2119,9 +2099,11 @@ def main():
                 continue
             icon_list.append({"fid": fid, "count": cnt, "names": []})
     col = None
-    try:  # коллаж тем — кнопка «🖼 Коллаж» в карточке; не вышел — книга без него
-        path = collage(pages, paras, heads, lines, title or name) if heads else None
-        col = upload([path])[0] if path else None
+    try:  # коллаж тем — кнопка «🖼 Коллаж тем» в карточке (альбомы квадратов); не вышел — книга без него
+        cards = collage(pages, paras, heads, lines, title or name) if heads else None
+        if cards:
+            col = [[k, fid] for (k, _), fid in zip(cards, upload([p for _, p in cards])) if fid] or None
+        log("коллаж тем:", len(col or []), "карточек")
     except Exception as e:  # noqa: BLE001
         log("коллаж не вышел:", e)
     fids = save_fids()
