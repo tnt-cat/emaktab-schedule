@@ -1418,6 +1418,8 @@ export class BotLogic {
       if ('emoji' in st) { const { emoji, ...rest } = st; await this.s.put('settings', rest); }
       await this.s.put('mig:clean1', true);
     }
+    // книги: новая версия обработки (BOOK_V в books/books.js) — бот сам перечитывает все книги. НЕ УБИРАТЬ (книжный чат)
+    await this.bookAutoUpdate().catch((e) => console.log('bookAutoUpdate', e));
     await this.announceChecks().catch(() => {});
     // /pult — скрытая команда: ни в одном меню её нет (убираем старые личные меню с ней)
     await this.setAdminCommands(this.owner);

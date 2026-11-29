@@ -159,6 +159,13 @@ await storage.put('uiRefreshAt', 0);
 await bot.setup('https://example.workers.dev', 'sec'); c = take();
 check('setup ещё раз: кнопки не менялись — ничего не присылает', !c.some((x) => /Кнопки обновлены/.test(text(x))));
 check('setup: вход выполнен один раз', server.logins === 1);
+{ // /setup сам перечитывает книги при новой версии обработки (BOOK_V) — строку в setup не убирать
+  let called = 0; const orig = bot.bookAutoUpdate;
+  bot.bookAutoUpdate = async () => { called++; return false; };
+  await bot.setup('https://example.workers.dev', 'sec'); take();
+  bot.bookAutoUpdate = orig;
+  check('setup: вызывает перечитывание книг (bookAutoUpdate)', called === 1);
+}
 
 await bot.handleUpdate(msg('/start')); c = take();
 check('/start: приветствие с клавиатурой', c[0]?.payload.reply_markup?.keyboard?.length === 3);
