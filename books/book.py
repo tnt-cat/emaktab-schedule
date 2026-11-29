@@ -779,6 +779,25 @@ def next_piece(ls, l, taken):
     return min(below, key=lambda b: b[1][1]) if below else (None, None)
 
 
+def blank_gap(im, lo, hi, min_run=4):
+    """Пустая полоса (≥ min_run строк пикселей без чернил по всей ширине) между lo и hi, ближайшая к hi —
+    граница над упражнением-формулой (выше неё — прошлое упражнение, ниже — степени и дроби этого). → y"""
+    W, H = im.size
+    k = 800 / W
+    g = im.convert("L").resize((800, max(1, int(H * k))))
+    a, b = int(lo * g.size[1]), int(hi * g.size[1])
+    if b <= a:
+        return lo
+    px = g.crop((0, a, 800, b)).point(lambda v: 255 if v < 150 else 0).load()
+    blank = [not any(px[c, r] for c in range(0, 800, 2)) for r in range(b - a)]
+    best, run = None, 0
+    for r in range(len(blank)):
+        run = run + 1 if blank[r] else 0
+        if run >= min_run:
+            best = r - run // 2  # середина последней (самой нижней) пустой полосы
+    return (a + best) / g.size[1] if best is not None else snap_row(im, (lo + hi) / 2, reach=(hi - lo) / 2 + 0.002, lo=lo, hi=hi)
+
+
 def snap_row(im, y, x0=0.0, x1=1.0, reach=0.012, lo=None, hi=None):
     """Граница по картинке: в полосе ±reach от y ищем строку пикселей, где меньше всего «чернил» (промежуток между строками).
     Так обрезка не задевает буквы ни сверху, ни снизу, даже если строки стоят вплотную. → y (доля страницы)"""
@@ -1845,6 +1864,18 @@ def crop_tasks(pages, lines, tasks):
         if edge and cols:
             split = min(split, min(edge) - 0.008)
         heads = block_heads(ls)  # «Обсудите и сделайте выводы», «Вопросы…» — задача на них заканчивается
+        # упражнение-формула (алгебра 10: «3. (21/6)^(29x²−8x) = …»): номер посередине формулы, степени и дроби
+        # выше и ниже его строки — граница между упражнениями по пустой полосе между ними, а не по строке номера
+        ftop = {}
+        for it in items:
+            row = [l for l in ls if abs((l[1] + l[3]) / 2 - (it[2] + 0.009)) < 0.012 and it[1] - 0.01 <= l[0] < it[1] + 0.4]
+            if not row or any(BODY.search(l[4]) for l in row):
+                continue
+            above = [t[2] for t in items if t is not it and abs(t[1] - it[1]) < 0.05 and t[2] < it[2] - 0.005]
+            lo = max(above) + 0.02 if above else it[2] - 0.035
+            lo, hi = max(lo, it[2] - 0.06), it[2] + 0.002
+            if hi - lo > 0.004:
+                ftop[id(it)] = blank_gap(im, lo, hi)
         for it in items:
             n, x0, y0 = it[0], it[1], it[2]
             typ = it[3] if len(it) > 3 else None
@@ -1869,7 +1900,7 @@ def crop_tasks(pages, lines, tasks):
             wide = [t for t in items if not side(t[1]) and t[2] > y0 + 0.005 and any(
                 abs(l[1] - t[2]) < 0.01 and abs(l[0] - t[1]) < 0.03 and l[0] < split - 0.03 and l[2] > split + 0.03 for l in ls)]
             same = [t for t in items if side(t[1]) and t[2] > y0 + 0.005] + wide
-            stops = [t[2] for t in same] + [h[0] for h in heads if h[0] > y0 + 0.01 and side(h[3])] \
+            stops = [ftop.get(id(t), t[2]) for t in same] + [h[0] for h in heads if h[0] > y0 + 0.01 and side(h[3])] \
                 + [l[1] for l in col_ls if l[1] > y0 + 0.01 and SECTION.match(l[4].strip())] \
                 + [l[1] for l in col_ls if l[1] > y0 + 0.01 and re.match(r"[^.:]{4,50}[.:]", l[4].strip())  # «Обсудите и сделайте выводы. Обмен…» в одной строке
                    and block_kind(re.match(r"([^.:]{4,50})[.:]", l[4].strip()).group(1))[0]] \
@@ -1901,6 +1932,8 @@ def crop_tasks(pages, lines, tasks):
                 grid = False
             lo, hi = gap_span(col_ls, y0)
             lo = max(lo, y0 - 0.025)  # над заданием картинка без строк — верх не уходит в неё (узбекский 10, стр. 131)
+            if id(it) in ftop:
+                lo = hi = ftop[id(it)]  # упражнение-формула: верх — пустая полоса над ним (со степенями и дробями)
             # строки другой колонки, которые заходят в эту (таблица задания 13.5 на всю ширину над «13.6» справа) —
             # верх не выше их низа
             over = [l[3] for l in ls if not side(l[0]) and l[2] > col[0] + 0.02 and l[3] <= y0 + 0.002 and l[1] < y0 - 0.006]

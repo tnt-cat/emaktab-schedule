@@ -178,6 +178,7 @@ export const testMethods = {
     const junk = (await this.s.get('tstJunk')) || [];
     if (junk.length) { await this.tg.deleteMany(this.owner, junk); await this.s.put('tstJunk', []); }
     if (await this.s.get('sandboxOn')) await this.sandboxHook('clear').catch(() => {});
+    if (await this.s.get('partsDemo')) await this.bookPartsDemoClean(); // имитация частей учебника
   },
 
   async ensureDemo() {
@@ -205,6 +206,7 @@ export const testMethods = {
       else if (run.say) { this.msgId = 0; await this.onText(run.say); } // как будто ты написал это своему боту
       else if (run.main === 'bookdemo') await this.bookBatchDemo();
       else if (run.main === 'squeezedemo') await this.bookSqueezeDemo();
+      else if (run.main === 'partsdemo') await this.bookPartsDemo();
       else if (run.main === 'study') { const sc = await this.studyScreen(); await this.tg.send(this.owner, sc.text, { reply_markup: sc.markup }); }
       else if (run.main === 'digest') { // сводка прямо сейчас (со строкой про слова), не ждать вечера
         const d = await this.digestHtml(todayISO(), { forceWords: true });

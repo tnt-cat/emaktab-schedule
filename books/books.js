@@ -16,7 +16,7 @@ const CHANNEL_HELP = 'Как подключить канал:\n1. Создай �
 export const BOOKS_LIMIT = 2 * 1024 ** 3; // 2 ГБ на все книги
 // Версия обработки книг (book.py, rules.py, library.py). Поменял обработку — подними: после выкладки бот САМ
 // перечитает все книги (тихо, одно сообщение в конце), владельцу не нужно жать «🔄 Обновить все книги».
-export const BOOK_V = '29.11-s';
+export const BOOK_V = '29.11-t';
 // каналов для картинок (основной + дополнительные): Telegram ограничивает скорость в каждом канале отдельно
 export const MAX_CHANNELS = 10;
 const TG_LIMIT = 20 * 1024 * 1024;        // столько бот может скачать из Telegram
@@ -99,7 +99,11 @@ function kwOf(word, nextIsNum) {
 // за значком — номера заданий с этим значком («дом 1-2, 5-7»). Значок до страницы — к следующей странице.
 // → [{ from, to, icon, task?, taskTo? }] (пусто — значков в тексте нет)
 export function iconQueries(text, isIcon) {
-  const toks = [...norm(text).matchAll(/(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?|([a-zа-яё]+)/g)];
+  const t0 = norm(text);
+  // «п2 вопросы», «№5», «упр 3», «тема…» — не про значки; без «стр/страница» — тоже (30.11: «п2 вопросы узб» стало страницей 2)
+  if (/[§№]|(?:^|\s)(?:п|пар|параграф|тема|урок|упр|номер|задани[еяй]|задач[аи])\.?(?:\s|\d|$)/.test(t0)) return [];
+  if (!/(?:^|\s)(?:стр|страниц[аеуы]?|с|bet|page)\.?(?:\s|\d)/.test(t0)) return [];
+  const toks = [...t0.matchAll(/(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?|([a-zа-яё]+)/g)];
   const out = [];
   let page = null, pageKw = false, icon = null, waiting = [], iconTasks = false;
   const addIcon = (w) => {
@@ -343,6 +347,14 @@ export const bookMethods = {
 
   async books() {
     return (await this.listPrefix('book:')).filter((b) => b.pages?.length || b.kind === 'collection');
+  },
+
+  // книги для запросов: во время имитации частей (/test) настоящая литература спрятана, демо-части видны
+  async queryBooks() {
+    const d = await this.s.get('partsDemo');
+    const bs = await this.books();
+    if (d && Date.now() - d.at > 3600e3) { await this.bookPartsDemoClean(); return bs.filter((b) => !b.demo); }
+    return d ? bs.filter((b) => b.id !== d.hidden) : bs.filter((b) => !b.demo);
   },
 
   bookFor(books, type, id) {
@@ -924,6 +936,9 @@ export const bookMethods = {
   // «рус стр 51», «рус п18 №5», «англ курсы упр 12», «стр 51» (без предмета)
   // Какой предмет/доп назван: слова в любом порядке и по началу («всемир истор», «истор узб», «русский язык»).
   // → { hits, used: множество номеров слов, ушедших на название }
+  // Какой предмет имеется в виду. Совпадения весят по-разному (30.11, владелец: «геом» — не география, «узб» — узбекский,
+  // а не история Узбекистана): слово целиком — 3, начало слова названия — 2, слово длиннее названия («геом» ⊃ «гео») — 1;
+  // название, совпавшее целиком (все его слова), — ещё +1
   matchTargets(targets, words) {
     let best = { n: 0, hits: [], used: new Set() };
     for (const t of targets) {
@@ -932,11 +947,15 @@ export const bookMethods = {
         const aw = alias.split(' ');
         const free = new Set(aw.keys());
         const used = new Set();
+        let score = 0;
         words.forEach((w, i) => {
           const j = [...free].find((k) => aw[k] === w || (w.length >= 2 && aw[k].startsWith(w)) || (w.length >= 4 && w.startsWith(aw[k]) && aw[k].length >= 3));
-          if (j !== undefined) { free.delete(j); used.add(i); }
+          if (j === undefined) return;
+          free.delete(j); used.add(i);
+          score += aw[j] === w ? 3 : aw[j].startsWith(w) ? 2 : 1;
         });
-        if (used.size > tb.n) tb = { n: used.size, used };
+        if (used.size && !free.size && !(aw.length === 1 && /^(?:история|ист)$/.test(aw[0]))) score += 1; // «история» — спросить, какая
+        if (score > tb.n) tb = { n: score, used };
       }
       if (!tb.n) continue;
       if (tb.n > best.n) best = { n: tb.n, hits: [t], used: tb.used };
@@ -949,18 +968,21 @@ export const bookMethods = {
 
   async bookQueryNow(text) {
     if (this.lite) return false;
+    // длинное сообщение (жалоба, комментарий с примером «п12») — это не запрос к книгам
+    if (String(text).length > 160 || (String(text).match(/\S+/g) || []).length > 20) return false;
+    this.bntRaw = String(text).slice(0, 160);
     if (await this.topicByTitle(text)) return true;
     // «лит ч2 п30», «лит 2 часть стр 5» — учебник из нескольких частей (кнопка «📘 Часть книги»)
     let wantPart = null;
     const PART_RX = /(?:^|\s)(?:ч|часть|части|qism)\.?\s*([1-4])(?=\s|$)|(?:^|\s)([1-4])\s*-?\s*(?:я\s+)?(?:ч|часть|qism)\.?(?=\s|$)/;
     const pm = norm(text).match(PART_RX);
-    if (pm && (await this.books()).some((b) => b.part)) { wantPart = Number(pm[1] || pm[2]); text = norm(text).replace(PART_RX, ' '); }
+    if (pm && (await this.queryBooks()).some((b) => b.part)) { wantPart = Number(pm[1] || pm[2]); text = norm(text).replace(PART_RX, ' '); }
     const P = parseBookText(text);
     if (!P) return false;
     const busy = await this.bookBusy('query');
     if (busy) { await this.reply(busy); return true; }
     this.bntText = text;
-    const books = await this.books();
+    const books = await this.queryBooks();
     const words = P.words.map((x) => x.w);
     if (!books.length) {
       if (!words.length) return false;
@@ -968,8 +990,11 @@ export const bookMethods = {
       return true;
     }
     let list = books, used = new Set();
-    const iconNames = new Set(books.flatMap((b) => (b.icons || []).flatMap((ic) => ic.names || [])));
-    const isIcon = (w) => [...iconNames].some((n) => n === w || (w.length >= 3 && (n.startsWith(w) || w.startsWith(n)))); // «до» — не «дом»
+    // названия значков: «вопросы», «для размышления» — это не значки, а блоки темы
+    const notIcon = (w) => QWORD.test(w) || XWORD.some(([, rx]) => rx.test(w));
+    const namesOf = (bs) => new Set(bs.flatMap((b) => (b.icons || []).flatMap((ic) => ic.names || [])).filter((n) => !notIcon(n)));
+    let iconNames = namesOf(books);
+    const isIcon = (w) => !notIcon(w) && [...iconNames].some((n) => n === w || (w.length >= 3 && (n.startsWith(w) || w.startsWith(n)))); // «до» — не «дом»
     if (words.length) {
       const m = this.matchTargets(await this.bookTargets(), words);
       const rest = words.filter((w, i) => !m.used.has(i));
@@ -985,6 +1010,7 @@ export const bookMethods = {
     }
     // оставшиеся слова части — название значка. Значки разбираем отдельно, по порядку слов (русский 10, 30.11:
     // «страница 56, перо, страница 57, перо, страница 57, дом» и «стр 57 перо и дом» — каждый значок своим запросом)
+    iconNames = namesOf(list); // значки — только у книг этого запроса (у узбекского их нет, «п2 вопросы узб» — тема)
     const iq = iconNames.size ? iconQueries(text, isIcon) : [];
     const qs = iq.length ? iq : P.qs.map(({ iw, ...q }) => {
       const ic = (iw || []).filter((i) => !used.has(i)).map((i) => words[i]).join(' ');
@@ -1050,7 +1076,7 @@ export const bookMethods = {
     const ti = ws.findIndex((w) => /^(?:тем[аеуы]|mavzu)$/.test(w));
     if (ti < 0 || ws.length > 8 || ws.some((w) => /^\d/.test(w))) return false;
     const rest = ws.filter((_, i) => i !== ti);
-    const books = (await this.books()).filter((b) => Object.keys(b.paraTitles || {}).length);
+    const books = (await this.queryBooks()).filter((b) => Object.keys(b.paraTitles || {}).length);
     if (!books.length || !rest.length) return false;
     const m = this.matchTargets(await this.bookTargets(), rest);
     const list = m.hits.length ? m.hits.flatMap((t) => books.filter((b) => b.target?.type === t.type && String(b.target.id) === String(t.id))) : books;
@@ -1077,19 +1103,21 @@ export const bookMethods = {
     return true;
   },
 
-  // Ответ по книге. У одиночной картинки — кнопка «❌ не то» (у альбома кнопок не бывает — на него отвечают свайпом «не то»):
-  // бот присылает страницы целиком и записывает плохую вырезку в журнал для ИИ (ветка checks, checks/books/wrong.md)
+  // Ответ по книге. Под одиночной картинкой — «👍» (вырезка чёткая, понравилась) и «❌ не то» (у альбома кнопок не бывает —
+  // на него отвечают свайпом «не то» или «👍»). «Не то»: страницы целиком, можно дописать комментарий, отчёт для ИИ —
+  // ветка checks: checks/books/wrong.md (запрос, как бот его понял, что прислал, комментарий) и сами картинки рядом.
+  // Ошибка бывает и в обрезке, и в поиске (взял не ту вырезку) — поэтому в отчёте и запрос, и разбор.
   async sendBookQuery(book, q) {
     if (this.bntCtx || book.kind === 'collection') return this.sendBookQueryNow(book, q);
     const tok = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    this.bntCtx = { tok, msgs: [] };
+    this.bntCtx = { tok, msgs: [], sent: [] };
     try {
       return await this.sendBookQueryNow(book, q);
     } finally {
       const ctx = this.bntCtx;
       this.bntCtx = null;
       if (ctx.msgs.length) {
-        await this.s.put(`bnt:${tok}`, { book: book.id, q, text: String(this.bntText || '').slice(0, 100), at: Date.now() });
+        await this.s.put(`bnt:${tok}`, { book: book.id, q, text: String(this.bntRaw || this.bntText || '').slice(0, 160), sent: ctx.sent.slice(0, 10), at: Date.now() });
         const map = (await this.s.get('bntmap')) || {};
         for (const id of ctx.msgs) map[id] = tok;
         const ids = Object.keys(map);
@@ -1103,18 +1131,27 @@ export const bookMethods = {
 
   async bookCall(method, payload) {
     const ctx = this.bntCtx;
-    if (ctx && method === 'sendPhoto' && !payload.reply_markup) payload = { ...payload, reply_markup: kb([[btn('❌ не то', `bnt:${ctx.tok}`)]]) };
+    if (ctx && method === 'sendPhoto' && !payload.reply_markup) {
+      payload = { ...payload, reply_markup: kb([[btn('👍', `blk:${ctx.tok}`), btn('❌ не то', `bnt:${ctx.tok}`)]]) };
+    }
     const r = await this.tg.call(method, payload);
-    if (ctx && r?.ok) ctx.msgs.push(...(Array.isArray(r.result) ? r.result : [r.result]).map((m) => m?.message_id).filter(Boolean));
+    if (ctx && r?.ok) {
+      ctx.msgs.push(...(Array.isArray(r.result) ? r.result : [r.result]).map((m) => m?.message_id).filter(Boolean));
+      if (method === 'sendPhoto') ctx.sent.push({ fid: payload.photo, cap: payload.caption || '' });
+      else for (const m of payload.media || []) ctx.sent.push({ fid: m.media, cap: m.caption || '' });
+    }
     return r;
   },
 
-  // Свайп-ответ «не то» на картинку/альбом из книги
+  // Свайп-ответ на картинку/альбом из книги: «не то» или «👍»/«лайк»
   async bookWrongReply(text) {
-    if (!/^\s*(?:❌\s*)?не\s*то(?![а-яё])/i.test(text) || !this.replyTo) return false;
+    if (!this.replyTo) return false;
+    const like = /^\s*(?:👍|лайк|класс|четко|чётко)(?![а-яё])/i.test(text);
+    if (!like && !/^\s*(?:❌\s*)?не\s*то(?![а-яё])/i.test(text)) return false;
     const tok = ((await this.s.get('bntmap')) || {})[this.replyTo];
     if (!tok) return false;
-    await this.bookWrong(tok, null);
+    if (like) await this.bookLike(tok, null);
+    else await this.bookWrong(tok, null);
     return true;
   },
 
@@ -1128,17 +1165,105 @@ export const bookMethods = {
     const off = book.offset || 0;
     const pages = this.wrongPages(book, ctx.q);
     const ids = pages.map((p) => book.pages?.[p - 1]).filter(Boolean);
-    const cap = `📄 ${book.title || book.target?.name || prettyName(book.name)} · целиком: стр. ${pages.map((p) => p - off).join(', ')} · записал, что вырезка не та`;
+    const cap = `📄 ${book.title || book.target?.name || prettyName(book.name)} · целиком: стр. ${pages.map((p) => p - off).join(', ')}`;
     if (ids.length === 1) await this.tg.call('sendPhoto', { chat_id: this.owner, photo: ids[0], caption: cap });
     else if (ids.length) await this.tg.call('sendMediaGroup', { chat_id: this.owner, media: ids.map((f, i) => ({ type: 'photo', media: f, ...(i ? {} : { caption: cap }) })) });
-    else await this.reply('📄 Записал, что вырезка не та. Целую страницу не определил — напиши её номер: <code>стр 51</code>.');
     await this.s.put(`bnt:${tok}`, { ...ctx, done: true });
     const log = (await this.s.get('bntlog')) || [];
-    log.push({ at: Date.now(), book: book.id, title: book.title || book.target?.name || book.name, text: ctx.text, q: ctx.q, pages: pages.map((p) => p - off) });
+    const e = { tok, at: Date.now(), book: book.id, title: book.title || book.target?.name || book.name, text: ctx.text, q: ctx.q,
+      got: (ctx.sent || []).map((x) => x.cap).filter(Boolean).slice(0, 4), pages: pages.map((p) => p - off), pics: [] };
+    // сами картинки, которые бот прислал, — рядом с отчётом (ИИ их смотрит)
+    for (const [i, x] of (ctx.sent || []).slice(0, 4).entries()) {
+      const path = `checks/books/wrong/${tok}-${i + 1}.jpg`;
+      if ((await this.ghPutFile(path, await this.tg.fileBytes(x.fid).catch(() => null), 'Книги: «не то» — картинка')).ok) e.pics.push(path);
+    }
+    log.push(e);
     await this.s.put('bntlog', log.slice(-200));
     const g = await this.syncWrong(log.slice(-200));
     if (!g.ok) await this.logErr('«не то» → GitHub', new Error(g.error));
     await this.logEv(`книги: «не то» — ${ctx.text || qCode(ctx.q)}`);
+    // комментарий — по желанию: следующее сообщение (или «Пропустить»)
+    await this.s.put('state', { step: 'bk_wrong', tok, at: Date.now() });
+    await this.reply(`✍️ Записал. Что не так? Напиши коротко — например: «прислал не то задание», «обрезано снизу»${ids.length ? '' : ' (и номер страницы, если знаешь)'}.`,
+      kb([[btn('Пропустить', `bns:${tok}`)]]));
+  },
+
+  async onBookWrongComment(state, text) {
+    await this.s.delete('state');
+    // вместо комментария сразу новый запрос («лит ч1 п2») или прошло 10 минут — это не комментарий
+    if ((String(text).length <= 30 && parseBookText(text)?.qs.length) || Date.now() - (state.at || 0) > 600e3) return this.onBookQuery(text);
+    const log = (await this.s.get('bntlog')) || [];
+    const e = [...log].reverse().find((x) => x.tok === state.tok);
+    if (!e) return;
+    e.comment = String(text).slice(0, 1000);
+    await this.s.put('bntlog', log);
+    const g = await this.syncWrong(log.slice(-200));
+    await this.reply(g.ok ? '📝 Комментарий записал.' : `📝 Сохранил, но на GitHub не записал: ${esc(g.error)}`);
+  },
+
+  // /test: имитация учебника из двух частей (владелец, 30.11: «имитируйте, что я добавил, и как бот ответит») —
+  // литература делится на «часть 1 (демо)» и «часть 2 (демо)» (те же картинки, темы пополам), бот отвечает на три запроса.
+  // Демо-книги убираются после отметки пункта (clearTestJunk → bookPartsDemoClean). Файлы настоящей книги не трогаются.
+  async bookPartsDemo() {
+    const books = await this.books();
+    const lit = books.find((b) => /литер/i.test(b.target?.name || b.title || '') && !b.demo && b.kind !== 'collection');
+    if (!lit) { await this.reply('🧪 Для имитации нужна книга по литературе — её в боте нет.'); return; }
+    await this.bookPartsDemoClean();
+    const keys = Object.keys(lit.paras || {}).sort((x, y) => (lit.paras[x][0] - lit.paras[y][0]));
+    if (keys.length < 4) { await this.reply('🧪 В книге по литературе мало тем для имитации.'); return; }
+    const half = Math.ceil(keys.length / 2), k1 = keys.slice(0, half), k2 = keys.slice(half);
+    const pick = (ks, o) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => ks.includes(k)));
+    const base = { ...lit, asset: null, fids: null, sha: null, library: null, squeeze: null, demo: true };
+    const year = (lit.title || '').match(/\((\d{4})\)/)?.[1] || '';
+    for (const [n, ks] of [[1, k1], [2, k2]]) {
+      await this.s.put(`book:demo_p${n}`, { ...base, id: `demo_p${n}`, part: n, title: `Литература - 10 класс, часть ${n}${year ? ` (${year})` : ''} (демо)`,
+        paras: pick(ks, lit.paras), paraCrops: pick(ks, lit.paraCrops), paraTitles: pick(ks, lit.paraTitles), at: Date.now() });
+    }
+    // настоящую книгу на время имитации прячем от запросов (иначе три книги на одном предмете)
+    await this.s.put('partsDemo', { hidden: lit.id, at: Date.now() });
+    const pg = Math.min(10, (lit.pages || []).length) - (lit.offset || 0);
+    const tries = [[`лит п${k2[0]}`, `тема ${k2[0]} есть только во второй части — бот сам берёт её`],
+      [`лит ч1 п${k1[0]}`, 'явно первая часть'], [`лит стр ${pg}`, 'страница есть в обеих частях — бот спрашивает, в какой']];
+    for (const [t, why] of tries) {
+      await this.reply(`🧪 Ты пишешь: <code>${esc(t)}</code> — ${why}`);
+      this.msgId = 0;
+      await this.onText(t);
+    }
+  },
+
+  async bookPartsDemoClean() {
+    const d = await this.s.get('partsDemo');
+    for (const n of [1, 2]) await this.s.delete(`book:demo_p${n}`);
+    if (d) await this.s.delete('partsDemo');
+  },
+
+  // «👍»: вырезка понравилась — в список «👍 Понравившиеся» (меню книг) и на GitHub (checks/books/likes.md)
+  async bookLike(tok, msgId) {
+    const ctx = await this.s.get(`bnt:${tok}`);
+    if (msgId) await this.tg.call('editMessageReplyMarkup', { chat_id: this.owner, message_id: msgId, reply_markup: kb([[btn('❌ не то', `bnt:${tok}`)]]) }).catch(() => {});
+    if (!ctx || ctx.liked) return ctx ? '👍 Уже есть' : 'Старый ответ';
+    const book = await this.s.get(`book:${ctx.book}`);
+    const likes = (await this.s.get('bklikes')) || [];
+    for (const [i, x] of (ctx.sent || []).slice(0, 10).entries()) {
+      const path = `checks/books/likes/${tok}-${i + 1}.jpg`;
+      const up = await this.ghPutFile(path, await this.tg.fileBytes(x.fid).catch(() => null), 'Книги: 👍 — картинка');
+      likes.push({ tok, at: Date.now(), book: ctx.book, title: book?.title || book?.target?.name || book?.name || '', text: ctx.text, q: ctx.q, fid: x.fid, cap: x.cap, pic: up.ok ? path : null });
+    }
+    await this.s.put('bklikes', likes.slice(-300));
+    await this.s.put(`bnt:${tok}`, { ...ctx, liked: true });
+    await this.syncLikes(likes.slice(-300));
+    return '👍 Записал';
+  },
+
+  // «👍 Понравившиеся» в меню книг — сами картинки альбомами по 10, подпись — книга и запрос
+  async sendLikes() {
+    const likes = (await this.s.get('bklikes')) || [];
+    if (!likes.length) { await this.reply('👍 Пока пусто. Ставь 👍 под чётко обрезанными картинками из книг.'); return; }
+    for (let i = 0; i < Math.min(likes.length, 50); i += 10) {
+      const part = likes.slice(i, i + 10).map((l) => ({ type: 'photo', media: l.fid, caption: `👍 ${l.title}${l.text ? ` · «${l.text}»` : ''}`.slice(0, 200) }));
+      if (part.length === 1) await this.tg.call('sendPhoto', { chat_id: this.owner, photo: part[0].media, caption: part[0].caption });
+      else await this.tg.call('sendMediaGroup', { chat_id: this.owner, media: part });
+    }
   },
 
   // Какие страницы прислать целиком вместо неудачной вырезки (номера PDF-страниц, до 10)
@@ -1151,28 +1276,51 @@ export const bookMethods = {
     return [];
   },
 
-  async syncWrong(log) {
+  // как бот понял запрос — для отчёта (ошибка бывает в поиске, а не в обрезке)
+  qText(q) {
+    return [q.para && `тема ${q.para}${q.paraTo && q.paraTo !== q.para ? `–${q.paraTo}` : ''}`, q.from && `стр. ${q.from}${q.to && q.to !== q.from ? `–${q.to}` : ''}`,
+      q.task && `№${q.task}${q.taskTo && q.taskTo !== q.task ? `–${q.taskTo}` : ''}`, q.icon && `значок «${q.icon}»`, q.questions && 'вопросы', q.block && XBLOCKS[q.block]]
+      .filter(Boolean).join(', ') || JSON.stringify(q);
+  },
+
+  async ghPutFile(path, data, message) {
     const api = this.env.GH_API || 'https://api.github.com', repo = this.env.GH_REPO, token = this.env.GH_TOKEN;
-    if (!token || !repo) return { ok: false, error: 'нет GH_TOKEN' };
+    if (!token || !repo || !data) return { ok: false, error: 'нет данных' };
     const h = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'emaktab-bot', 'Content-Type': 'application/json' };
-    const when = (t) => new Date(t + 5 * 3600e3).toISOString().slice(0, 16).replace('T', ' ');
-    const cell = (x) => String(x || '').replace(/\|/g, '/').replace(/\n/g, ' ');
-    const md = '# Книги: «❌ не то»\n\nЧто бот прислал не то — владелец нажал «❌ не то» под ответом (или ответил «не то» на альбом).\n'
-      + 'ИИ (книжный чат): посмотри эти места в книге (`dev.py look <книга> <стр>`), почини обрезку, добавь учебный случай; '
-      + 'разобранные строки отсюда можно удалить.\n\n| Когда | Книга | Запрос | Страницы |\n|---|---|---|---|\n'
-      + log.map((e) => `| ${when(e.at)} | ${cell(e.title)} (\`${e.book}\`) | ${cell(e.text || JSON.stringify(e.q))} | ${e.pages.join(', ') || '—'} |`).join('\n') + '\n';
-    const b64 = (t) => { const u = new TextEncoder().encode(t); let s = ''; for (const c of u) s += String.fromCharCode(c); return btoa(s); };
+    const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     try {
-      const path = 'checks/books/wrong.md';
-      const cur = await this.http(`${api}/repos/${repo}/contents/${path}?ref=checks`, { headers: h });
+      const cur = await this.http(`${api}/repos/${repo}/contents/${encodeURI(path)}?ref=checks`, { headers: h });
       const sha = cur.ok ? (await cur.json()).sha : undefined;
-      const put = await this.http(`${api}/repos/${repo}/contents/${path}`, {
-        method: 'PUT', headers: h, body: JSON.stringify({ message: 'Книги: «не то»', content: b64(md), branch: 'checks', ...(sha ? { sha } : {}) }),
+      const put = await this.http(`${api}/repos/${repo}/contents/${encodeURI(path)}`, {
+        method: 'PUT', headers: h, body: JSON.stringify({ message, content: btoa(bin), branch: 'checks', ...(sha ? { sha } : {}) }),
       });
       return put.ok ? { ok: true } : { ok: false, error: `GitHub ${put.status}` };
     } catch (e) {
       return { ok: false, error: String(e.message || e) };
     }
+  },
+
+  async syncWrong(log) {
+    const when = (t) => new Date(t + 5 * 3600e3).toISOString().slice(0, 16).replace('T', ' ');
+    const cell = (x) => String(x || '').replace(/\|/g, '/').replace(/\n/g, ' ');
+    const md = '# Книги: «❌ не то»\n\nВладелец нажал «❌ не то» под ответом (или ответил «не то» на альбом). Ошибка может быть и в обрезке, '
+      + 'и в поиске (бот понял запрос не так или взял не ту вырезку) — сравни «запрос» и «как понял».\n'
+      + 'ИИ (книжный чат): посмотри картинки, место в книге (`dev.py look <книга> <стр>`), почини, добавь учебный случай; разобранные строки можно удалить.\n\n'
+      + '| Когда | Книга | Запрос | Как понял | Что прислал | Картинки | Комментарий |\n|---|---|---|---|---|---|---|\n'
+      + log.map((e) => `| ${when(e.at)} | ${cell(e.title)} (\`${e.book}\`) | ${cell(e.text)} | ${cell(this.qText(e.q || {}))} | ${cell((e.got || []).join(' / '))} | `
+        + `${(e.pics || []).map((p) => `[${p.split('/').pop()}](${p.replace('checks/books/', '')})`).join(' ') || `стр. ${(e.pages || []).join(', ')}`} | ${cell(e.comment)} |`).join('\n') + '\n';
+    return this.ghPutFile('checks/books/wrong.md', md, 'Книги: «не то»');
+  },
+
+  async syncLikes(likes) {
+    const when = (t) => new Date(t + 5 * 3600e3).toISOString().slice(0, 16).replace('T', ' ');
+    const cell = (x) => String(x || '').replace(/\|/g, '/').replace(/\n/g, ' ');
+    const md = '# Книги: 👍 понравившиеся вырезки\n\nВладелец поставил 👍: так обрезано чётко. ИИ: это пример хорошей обрезки — не ломай такие места.\n\n'
+      + '| Когда | Книга | Запрос | Подпись | Картинка |\n|---|---|---|---|---|\n'
+      + likes.map((l) => `| ${when(l.at)} | ${cell(l.title)} | ${cell(l.text)} | ${cell(l.cap)} | ${l.pic ? `[картинка](${l.pic.replace('checks/books/', '')})` : '—'} |`).join('\n') + '\n';
+    return this.ghPutFile('checks/books/likes.md', md, 'Книги: 👍');
   },
 
   // Задание: ищем по номеру среди страниц запроса (или по всей книге)
@@ -1228,7 +1376,7 @@ export const bookMethods = {
     if (q.para || q.from) {
       // на этих страницах нет — вдруг номер сквозной по всей книге
       const all = [];
-      for (const [pg, list] of Object.entries(book.tasks || {})) for (const [num, fid] of list) if (num === q.task) all.push({ pg: Number(pg), fid });
+      for (const [pg, list] of Object.entries(book.tasks || {})) for (const [num, fid] of list) if (num === q.task) all.push({ pg: Number(pg), fid, num: String(num) });
       if (all.length === 1 || (all.length > 1 && q.taskTo && q.taskTo !== q.task)) {
         await this.sendTaskPhotos(all, name, null, book.offset || 0);
         return true;
@@ -1651,6 +1799,8 @@ export const bookMethods = {
     rows.push([btn(`📖 Страницы при «Начать»: ${st.bookPages === false ? 'выкл' : 'вкл'}`, 'bt')]);
     const noSearch = books.filter((b) => b.kind !== 'collection' && (b.search?.v || 0) < 3).length;
     if (noSearch) rows.push([btn(`🔎 ${books.some((b) => b.search) ? 'Обновить' : 'Включить'} поиск по словам (${noSearch})`, 'bsi')]);
+    const likes = ((await this.s.get('bklikes')) || []).length;
+    if (likes) rows.push([btn(`👍 Понравившиеся (${likes})`, 'blkl')]);
     rows.push([btn('📸 Задачник из фото', 'bcn'), btn(ch ? '📦 Сменить канал' : '📦 Подключить канал', 'bch')]);
     rows.push([btn('◀ Настройки', 'sm:')]);
     return { text, markup: kb(rows) };
@@ -1903,6 +2053,9 @@ export const bookMethods = {
         return true;
       }
       case 'bnt': await this.bookWrong(a, msgId); return 'Записал'; // «❌ не то» под ответом по книге
+      case 'bns': await this.s.delete('state'); return 'Ок'; // «Пропустить» комментарий к «не то»
+      case 'blk': return this.bookLike(a, msgId); // «👍» под ответом по книге
+      case 'blkl': await this.sendLikes(); return true; // меню: «👍 Понравившиеся»
       case 'bq': { // выбрали книгу (или место задания) для запроса
         const book = await this.s.get(`book:${a}`);
         if (!book) return 'Книга не найдена';

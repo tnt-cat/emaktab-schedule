@@ -956,6 +956,7 @@ export class BotLogic {
     if (state?.step === 'bk_year' && !isMenu) return this.onBookYear(state, text);
     if (state?.step === 'bk_part' && !isMenu) return this.onBookPart(state, text);
     if (state?.step === 'bk_name' && !isMenu) return this.onBookName(state, text);
+    if (state?.step === 'bk_wrong' && !isMenu) return this.onBookWrongComment(state, text);
     if (state?.step === 'hw_edit' && !isMenu) {
       await this.s.delete('state');
       const it = await this.getHwItem(state.key);

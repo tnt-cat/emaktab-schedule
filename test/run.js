@@ -755,6 +755,21 @@ check('Нет книги по предмету — так и пишет', /кн�
   check('…«стр 57 перо и дом» — два запроса; «дом 1-2, 5-7» — номера заданий этого значка',
     iq('стр 57 перо и дом') === '57:перо 57:дом' && iq('стр 56 перо, стр 57 перо, дом 1-2, 5-7') === '56:перо 57:перо 57:дом:1-2 57:дом:5-7' && iq('рус стр 51') === '');
 }
+{ // какой предмет: «геом» — геометрия (не география), «узб» — узбекский; «история» — спросить
+  const { SUBJECT_ALIASES } = await import('../books/books.js');
+  const al = (re) => SUBJECT_ALIASES.find(([r]) => r.source === re)[1];
+  const T = [{ type: 's', id: 'g1', name: 'География', aliases: al('^геог') }, { type: 's', id: 'g2', name: 'Геометрия', aliases: al('^геом') },
+    { type: 's', id: 'u1', name: 'Узбекский язык', aliases: al('^узб\\.?\\s*яз') }, { type: 's', id: 'u2', name: 'История Узбекистана', aliases: al('^ист.*узб') },
+    { type: 's', id: 'w1', name: 'Всемирная история', aliases: al('^вс') }];
+  const hit = (ws) => bot.matchTargets(T, ws).hits.map((t) => t.id).join(',');
+  check('Предмет: «геом» — только геометрия, «гео» — география', hit(['геом']) === 'g2' && hit(['гео']) === 'g1');
+  check('…«узб» — узбекский, «ист узб» — история Узбекистана, «история» — спросит (обе истории)',
+    hit(['узб']) === 'u1' && hit(['ист', 'узб']) === 'u2' && hit(['история']).split(',').sort().join() === 'u2,w1');
+  const { iconQueries } = await import('../books/books.js');
+  const isIc = (w) => ['перо', 'дом', 'вопросы'].includes(w);
+  check('…«п2 вопросы узб», «п16 вопросы геом» — темы, а не страницы со значком', !iconQueries('п2 вопросы узб', isIc).length && !iconQueries('п16 вопросы геом', isIc).length);
+  check('…длинное сообщение с «п12» внутри — не запрос к книгам', (await bot.bookQueryNow(`Главный комментарий: ${'очень недоволен '.repeat(12)}например п12 рус`)) === false);
+}
 { // тема по названию, части учебника, «❌ не то»
   const T = await bot.bookTargets();
   const lit = T.find((t) => /Литер/.test(t.name)), vos = T.find((t) => /Воспит/.test(t.name));
@@ -786,13 +801,38 @@ check('Нет книги по предмету — так и пишет', /кн�
   check('…нажал — присылает страницу целиком и пишет в checks/books/wrong.md',
     c.some((x) => x.method === 'sendPhoto' && x.payload.photo === 'B2' && /целиком/.test(x.payload.caption))
     && server.gh.some((g) => g.method === 'PUT' && /checks\/books\/wrong\.md/.test(g.path) && /лит стр 2 №4/.test(Buffer.from(g.body.content, 'base64').toString('utf8')))
-    && (await storage.get('bntlog')).length === 1);
+    && (await storage.get('bntlog')).length === 1 && c.some((x) => /Что не так/.test(text(x))));
+  server.gh.length = 0;
+  await bot.handleUpdate(msg('прислал не то задание, нужно 4 с другой страницы')); c = take();
+  const wmd = server.gh.filter((g) => g.method === 'PUT' && /wrong\.md/.test(g.path)).map((g) => Buffer.from(g.body.content, 'base64').toString('utf8')).at(-1) || '';
+  check('…после «не то» — комментарий: в отчёте запрос, как понял, что прислал и комментарий',
+    /лит стр 2 №4/.test(wmd) && /стр\. 2, №4/.test(wmd) && /прислал не то задание/.test(wmd) && /Комментарий записал/.test(text(c[0])));
+  await bot.handleUpdate(msg('лит стр 2 №4')); c = take();
+  const ph2 = c.find((x) => x.method === 'sendPhoto' && x.payload.photo === 'T4');
+  const lk = ph2 && kbOf(ph2).find((b) => /^blk:/.test(b.callback_data));
+  server.gh.length = 0;
+  await bot.handleUpdate(cb(lk.callback_data)); c = take();
+  check('«👍» под вырезкой: в «Понравившиеся» и на GitHub (likes.md)', (await storage.get('bklikes'))?.length === 1
+    && server.gh.some((g) => g.method === 'PUT' && /likes\.md/.test(g.path)));
+  const menu = await bot.booksMenu();
+  check('…в меню книг — «👍 Понравившиеся (1)»', menu.markup.inline_keyboard.flat().some((b) => b.callback_data === 'blkl' && /\(1\)/.test(b.text)));
+  await storage.delete('bklikes');
   await bot.handleUpdate(msg('лит ч1 п2')); c = take();
   const alb = c.find((x) => x.method === 'sendMediaGroup');
   const albId = alb && Math.max(...Object.keys((await storage.get('bntmap')) || {}).map(Number)); // альбом — последний ответ
   await bot.handleUpdate({ message: { message_id: 9001, chat: { id: 42 }, from: { id: 42 }, text: 'не то', reply_to_message: { message_id: albId } } }); c = take();
   check('…на альбом — ответ свайпом «не то» делает то же', c.some((x) => x.method === 'sendMediaGroup' && /целиком/.test(x.payload.media[0].caption || '')) && (await storage.get('bntlog')).length === 2);
   for (const k of ['vos1', 'lit1', 'lit2']) await storage.delete(`book:${k}`);
+  // /test: имитация двух частей из настоящей литературы
+  await storage.put('book:litR', { id: 'litR', name: 'lit.pdf', title: 'Литература - 10 класс (2022)', asset: 55, pages: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12'], offset: 0, target: tg(lit),
+    paras: { 1: [1, 3], 2: [4, 6], 3: [7, 9], 4: [10, 12] }, tasks: {} });
+  await bot.bookPartsDemo(); c = take();
+  check('Имитация частей (/test): три запроса — тема только во 2-й части сама, «ч1» явно, страница в обеих — спрашивает',
+    c.filter((x) => /Ты пишешь/.test(text(x))).length === 3 && c.some((x) => x.method === 'sendMediaGroup' && x.payload.media.map((m) => m.media).join() === 'R7,R8,R9')
+    && c.some((x) => x.method === 'sendMediaGroup' && x.payload.media.map((m) => m.media).join() === 'R1,R2,R3') && c.some((x) => /в какой части/.test(text(x))));
+  await bot.clearTestJunk(); take();
+  check('…после отметки демо-части убраны, настоящая книга на месте', !(await storage.get('book:demo_p1')) && !(await storage.get('book:demo_p2')) && !!(await storage.get('book:litR')));
+  await storage.delete('book:litR');
   await storage.delete('bntlog');
 }
 // домашка: «Начать» присылает страницы из задания
@@ -1996,22 +2036,22 @@ check('Без сайта: можно записать своё задание', 
   check('/test: отдельная кнопка «📚 Книги»', ed(c).some((x) => kbOf(x).some((b) => b.callback_data === 'tst:list:books')) && !ed(c).some((x) => /п24/.test(text(x))));
   await bot.handleUpdate(tcb('tst:list:books')); c = take();
   check('Книги: свой список пунктов', ed(c).some((x) => /Книги/.test(text(x)) && /п2 вопросы узб/.test(text(x)) && kbOf(x).some((b) => b.callback_data === 'tst:gc:books')));
-  await bot.handleUpdate(tcb('tst:i:bkalg')); c = take();
-  check('Книги: пункт → «▶️ Проверить», «◀ Список» ведёт в книги', ed(c).some((x) => kbOf(x).some((b) => b.callback_data === 'tst:run:bkalg') && kbOf(x).some((b) => b.callback_data === 'tst:list:books')));
-  await bot.handleUpdate(tcb('tst:run:bkalg')); c = take();
+  await bot.handleUpdate(tcb('tst:i:bkq2')); c = take();
+  check('Книги: пункт → «▶️ Проверить», «◀ Список» ведёт в книги', ed(c).some((x) => kbOf(x).some((b) => b.callback_data === 'tst:run:bkq2') && kbOf(x).some((b) => b.callback_data === 'tst:list:books')));
+  await bot.handleUpdate(tcb('tst:run:bkq2')); c = take();
   check('Книги: «▶️ Проверить» пишет запрос твоему боту, ответ уберётся после отметки', c.some((x) => x.method === 'sendMessage' && String(x.payload.chat_id) === '42') && ((await storage.get('tstJunk')) || []).length > 0);
   server.gh.length = 0;
-  await bot.handleUpdate(tcb('tst:ok:bkalg')); c = take();
+  await bot.handleUpdate(tcb('tst:ok:bkq2')); c = take();
   check('Книги: отметка — в файл checks/books/…', server.gh.some((g) => g.method === 'PUT' && /checks\/books\//.test(g.path)) && !server.gh.some((g) => g.method === 'PUT' && /checks\/[^b]/.test(g.path)));
   await bot.handleUpdate(tcb('tst:gc:books')); c = take();
   await bot.handleUpdate(msg('книги грузятся долго')); c = take();
   check('Книги: общий комментарий — в файле книг', /Проверка книг[\s\S]*## Общие комментарии[\s\S]*книги грузятся долго/.test(md()));
   // длинный комментарий: Telegram режет на части — склеиваются в один; короткий — дальше обычные сообщения
-  await bot.handleUpdate(tcb('tst:cm:bkalg')); c = take();
+  await bot.handleUpdate(tcb('tst:cm:bkq2')); c = take();
   const long1 = 'а'.repeat(4000), long2 = 'хвост комментария';
   await bot.handleUpdate(msg(long1)); c = take();
   await bot.handleUpdate(msg(long2)); c = take();
-  const bc = (await bot.checkRes('books')).bkalg?.c || '';
+  const bc = (await bot.checkRes('books')).bkq2?.c || '';
   check('Комментарий: длинный (4000+) и его продолжение — одним комментарием, целиком', bc.length === 4000 + 1 + long2.length && bc.endsWith(long2)
     && !(await storage.get('tstwait')));  // после короткого хвоста ожидание закончилось
   await storage.delete('tstwait');
