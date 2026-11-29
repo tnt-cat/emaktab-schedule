@@ -90,3 +90,40 @@ dr.rectangle((20, 503, 380, 520), fill="black")   # строка ниже (ве�
 y = book.snap_row(im, 0.506)  # по координатам граница попала бы в нижнюю строку
 assert 0.497 < y < 0.503, y
 print("✅ Обрезка: граница сама уходит в пустую полоску между строками")
+
+# ---------- самопроверка вырезок ----------
+page = [(0.1, 0.10, 0.4, 0.125, "ТВОРЧЕСКОЕ"), (0.1, 0.13, 0.9, 0.15, "1. Чем закончилось восстание?"),
+        (0.1, 0.16, 0.9, 0.18, "2. Что послужило причиной")]
+flag, drop = book.crop_flag(im, (0, 0, 100, 40), book.crop_lines(page, 0.09, 0.127))
+assert drop and "нет ни одной строки" in flag, flag  # обрывок плашки «ТВОРЧЕСКОЕ» — выбросить
+assert book.crop_flag(im, (0, 0, 100, 90), book.crop_lines(page, 0.09, 0.19)) == (None, False)
+cut = book.cut_lines(page, 0.09, 0.14)  # край проходит через середину строки «1. Чем…»
+assert len(cut) == 1 and book.crop_flag(im, (0, 0, 100, 50), book.crop_lines(page, 0.09, 0.14), cut)[1] is False
+cut2 = book.cut_lines(page, 0.14, 0.17)
+assert len(cut2) == 2 and book.crop_flag(im, (0, 0, 100, 30), page, cut2)[1] is True  # кусок чужого текста
+g = book.gap_around(page, 0.155)
+assert 0.15 <= g["lo"] < g["hi"] <= 0.16, g
+# «ДЛЯ ИНФОРМАЦИИ» в правой колонке не обрывает блок вопросов в левой
+two = {1: [(0.10, 0.08, 0.40, 0.10, "ТВОРЧЕСКОЕ ЗАДАНИЕ"), (0.62, 0.09, 0.90, 0.11, "ДЛЯ ИНФОРМАЦИИ")]
+       + [(0.10, 0.12 + 0.02 * k, 0.42, 0.135 + 0.02 * k, f"{k + 1}. Вопрос про восстание номер {k + 1}?") for k in range(5)]
+       + [(0.62, 0.12 + 0.02 * k, 0.90, 0.135 + 0.02 * k, "текст справа про события того года") for k in range(8)]}
+pp = book.para_parts({"1": [1, 1]}, {"1": (1, 0.0)}, two, 1)
+assert pp["1"]["q"] and pp["1"]["q"][0][2] > 0.2, pp
+print("✅ Вырезки: обрывок заголовка выбрасывается, разрез строк замечается, чужая колонка не обрывает блок")
+
+# ---------- память загрузок: то, что уже в Telegram, второй раз не грузится ----------
+import tempfile  # noqa: E402
+tmp = tempfile.mkdtemp()
+files = []
+for k in range(3):
+    f = f"{tmp}/{k}.jpg"
+    Image.new("RGB", (20, 20), (k * 40, 0, 0)).save(f)
+    files.append(f)
+sent = []
+book.send_photos = lambda chunk: (sent.extend(chunk), ([f"fid-{os.path.basename(p)}" for p in chunk], []))[1]
+book.time.sleep = lambda s: None
+book.FIDS.clear(); book.USED.clear()
+assert book.upload(files) == ["fid-0.jpg", "fid-1.jpg", "fid-2.jpg"] and len(sent) == 3
+sent.clear()
+assert book.upload(files) == ["fid-0.jpg", "fid-1.jpg", "fid-2.jpg"] and not sent and len(book.USED) == 3
+print("✅ Память загрузок: повторная обработка не грузит те же картинки")

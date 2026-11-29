@@ -758,6 +758,23 @@ check('…«Обработал заново» — в том же сообщен�
   await bot.bookDone({ id: 'zz2', kind: 'progress', pct: 40, what: 'читаю текст' }); c = take();
   check('Ход в процентах: книга прислала 40% — общий 20%, у книги «40% читаю текст»', c.length === 1 && c[0].method === 'editMessageText'
     && /Обновляю книги<\/b> · 20%/.test(text(c[0])) && /40% <i>читаю текст/.test(text(c[0])));
+  { // долгая книга шлёт проценты — значит жива: через 45 минут после запуска второй раз не запускается
+    const j = await storage.get('bookjob:zz2');
+    await storage.put('bookjob:zz2', { ...j, at: Date.now() - 50 * 60 * 1000 });
+    await bot.bookDone({ id: 'zz2', kind: 'progress', pct: 41, what: 'читаю текст' }); take();
+    server.gh.length = 0;
+    await bot.recoverBookJobs(); take();
+    const r1 = await bot.bookDone({ id: 'zz2', ok: false, error: 'обработка на GitHub упала или не уложилась по времени — подробности в Actions' }); take();
+    check('«Упала» от двойника, пока книга шлёт проценты, — не верим', r1.ignored === true && !!(await storage.get('bookjob:zz2')));
+    { // книгу сочли упавшей, а живая обработка прислала проценты и результат — принимаем
+      const jj = await storage.get('bookjob:zz2');
+      await storage.delete('bookjob:zz2'); await storage.put('bookfail:zz2', jj);
+      const r2 = await bot.bookDone({ id: 'zz2', kind: 'progress', pct: 42, what: 'читаю' }); take();
+      check('Сочли упавшей — проценты живой обработки возвращают её', r2.ok === true && !!(await storage.get('bookjob:zz2')));
+    }
+    check('Долгая обработка с процентами не перезапускается через 45 минут', (await storage.get('bookjob:zz2')).seen > Date.now() - 5000
+      && !server.gh.some((g) => g.body?.inputs?.id === 'zz2'));
+  }
   await bot.bookDone({ id: 'zz2', kind: 'progress', pct: 45, what: 'читаю текст' }); c = take();
   check('Ход в процентах: чаще раза в 15 с сообщение не правится', c.length === 0 && (await storage.get('bookBatch')).items.zz2.pct === 45);
   await bot.bookDone({ id: bk.id, ok: true, name: bk.name, size: bk.size, asset: 13, pages: ['R1', 'R2'], offset: 0, paras: { 1: [1, 2] } }); c = take();
@@ -765,6 +782,14 @@ check('…«Обработал заново» — в том же сообщен�
   await bot.bookDone({ id: 'zz2', ok: false, error: 'упало' }); c = take();
   check('Обновить все: всё — «Книги обновлены», ошибка с кнопкой «Повторить»', c.length === 1 && /Книги обновлены<\/b> · 2 из 2/.test(text(c[0])) && /❌/.test(text(c[0]))
     && kbOf(c[0]).some((b) => b.callback_data === 'brp:zz2') && kbOf(c[0]).some((b) => b.callback_data === 'bkm'));
+  { // ⏳: долго думает — сначала «⏳», настоящее сообщение, потом «⏳» убирается; быстрый ответ — без «⏳»
+    await bot.hourglass(async () => { await new Promise((r) => setTimeout(r, 40)); await bot.tg.send(bot.owner, 'готово'); }, 5); c = take();
+    const hg = c.findIndex((x) => x.method === 'sendMessage' && x.payload.text === '⏳'), ok = c.findIndex((x) => x.payload.text === 'готово');
+    const del = c.findIndex((x) => x.method === 'deleteMessage' && x.payload.message_id === c[hg]?.result_id);
+    check('⏳ при долгом ответе: «⏳» → ответ → «⏳» удалён', hg >= 0 && hg < ok && ok < del);
+    await bot.hourglass(async () => { await bot.tg.send(bot.owner, 'быстро'); }, 200); c = take();
+    check('⏳ при быстром ответе не появляется', c.length === 1 && c[0].payload.text === 'быстро');
+  }
   await bot.handleUpdate(cb(`bo:${bk.id}`)); c = take();
   const card = c.find((x) => x.payload.rich_message);
   check('Карточка книги: как профиль — таблица, название предмета, файл без «_» и «.pdf»', !!card && /<b>[^<]*Рус/.test(text(card)) && /<table bordered>/.test(text(card))

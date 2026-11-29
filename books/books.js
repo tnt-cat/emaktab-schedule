@@ -317,7 +317,9 @@ export const bookMethods = {
     return `🛠 <b>Книги: идут работы</b>\nИИ сейчас переделывает ${esc(v.why || 'эту часть книг')}, поэтому ${{ upload: 'загрузка и обработка книг', query: 'запросы по книгам', find: 'поиск по словам' }[part]} временно недоступны. Это ненадолго — попробуй чуть позже.`;
   },
 
-  async startBook(job) {
+  startBook(job) { return this.hourglass(() => this.startBookNow(job)); },
+
+  async startBookNow(job) {
     const busy = await this.bookBusy('upload');
     if (busy) return void await this.reply(`${busy}\n\nКнигу пришли ещё раз, когда работы закончатся.`);
     if (!this.env.GH_TOKEN) {
@@ -363,7 +365,7 @@ export const bookMethods = {
     const channel = await this.s.get('bookChannel');
     if (!channel || !this.env.GH_TOKEN) return;
     for (const [key, job] of await this.s.list({ prefix: 'bookjob:' })) {
-      if (Date.now() - (job.at || 0) < 45 * 60 * 1000) continue;
+      if (Date.now() - Math.max(job.at || 0, job.seen || 0) < 45 * 60 * 1000) continue;
       if ((job.tries || 0) >= 2) {
         await this.s.delete(key);
         if (job.textOnly) {
@@ -446,7 +448,7 @@ export const bookMethods = {
     const gone = [], kept = [];
     let freed = 0;
     for (const a of assets) {
-      if (byAsset.has(String(a.id)) || busy.has(a.name)) continue;
+      if (byAsset.has(String(a.id)) || busy.has(a.name) || !/\.pdf$/.test(a.name)) continue; // <id>.fids.json — память загрузок
       await this.ghDeleteAsset(a.id);
       freed += a.size || 0;
       gone.push('файл без книги');
@@ -483,11 +485,22 @@ export const bookMethods = {
 
   // Ответ от GitHub: книга обработана
   async bookDone(data) {
-    const job = await this.s.get(`bookjob:${data.id}`);
+    let job = await this.s.get(`bookjob:${data.id}`);
+    // книгу уже сочли упавшей (её двойник отменили или GitHub сообщил об ошибке), а первая обработка жива и прислала результат — принимаем
+    if (!job && data.kind !== 'alive' && data.ok !== false) {
+      job = await this.s.get(`bookfail:${data.id}`);
+      if (job && !data.kind) await this.s.delete(`bookfail:${data.id}`);
+    }
     if (!job) return { ok: false, error: 'unknown job' };
+    // «упала» от двойника, пока эта же книга шлёт проценты (последний отклик < 10 мин назад) — не верим
+    if (data.ok === false && !data.kind && job.seen && Date.now() - job.seen < 10 * 60 * 1000 && /не уложилась по времени/.test(data.error || '')) {
+      return { ok: true, ignored: true };
+    }
     if (data.kind === 'alive') return { ok: true };
     if (data.kind === 'progress') { // book.py: «готово N%» — правим сообщение не чаще раза в 15 с
       const pct = Math.max(0, Math.min(99, Math.round(Number(data.pct) || 0))), what = String(data.what || '').slice(0, 40);
+      // жива: recoverBookJobs считает «зависшей» по последнему отклику, а не по времени запуска (долгая книга не запускается второй раз)
+      await this.s.put(`bookjob:${data.id}`, { ...((await this.s.get(`bookjob:${data.id}`)) || job), seen: Date.now() });
       if (job.batch) {
         const b = await this.s.get('bookBatch');
         if (b?.items?.[data.id]?.s === 'wait') {
@@ -499,7 +512,7 @@ export const bookMethods = {
         }
       } else if (job.msgId) {
         const due = !job.shown || Date.now() - job.shown > 15000;
-        await this.s.put(`bookjob:${data.id}`, { ...job, pct, what, ...(due ? { shown: Date.now() } : {}) });
+        await this.s.put(`bookjob:${data.id}`, { ...job, seen: Date.now(), pct, what, ...(due ? { shown: Date.now() } : {}) });
         if (due) {
           await this.tg.call('editMessageText', { chat_id: this.owner, message_id: job.msgId, parse_mode: 'HTML', text: acceptText(job, pct, what),
             reply_markup: kb([[btn('✖ Отменить', `bkx:${data.id}`)]]) }).catch(() => {});
@@ -520,6 +533,7 @@ export const bookMethods = {
       return { ok: true, dup: true };
     }
     await this.s.delete(`bookjob:${data.id}`);
+    if (data.ok) await this.s.delete(`bookfail:${data.id}`);
     if (job.textOnly) { // только текст для поиска по словам
       const book = await this.s.get(`book:${data.id}`);
       if (data.ok && data.search && book) {
@@ -550,7 +564,7 @@ export const bookMethods = {
           taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons, failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0,
           paraCrops: data.paraCrops || {}, paraAlias: data.paraAlias || {}, structNotes: data.structNotes || 0,
           ...(data.squeeze ? { squeeze: data.squeeze } : {}), ...(data.sha && !old.sha ? { sha: data.sha } : {}),
-          ...(data.squeeze?.st === 'done' && data.size ? { size: data.size } : {}),
+          ...(data.squeeze?.st === 'done' && data.size ? { size: data.size } : {}), ...(data.fids ? { fids: data.fids } : {}),
         };
         await this.s.put(`book:${data.id}`, upd);
         if (data.search) await this.saveBookSearch(data.id, data.search);
@@ -572,6 +586,7 @@ export const bookMethods = {
       taskKind: data.taskKind || 'numbers', paraKind: data.paraKind || 'para', icons: data.icons || [],
       failedPages: data.failedPages || [], failedTasks: data.failedTasks || 0, paraCrops: data.paraCrops || {}, paraAlias: data.paraAlias || {}, structNotes: data.structNotes || 0,
       ...(data.sha ? { sha: data.sha } : {}), ...(data.squeeze ? { squeeze: data.squeeze } : {}), ...(data.library ? { library: data.library } : {}),
+      ...(data.fids ? { fids: data.fids } : {}), // <id>.fids.json в релизе — какие картинки уже в Telegram (повторная обработка их не грузит)
     };
     await this.s.put(`book:${book.id}`, book);
     if (data.search) await this.saveBookSearch(book.id, data.search);
@@ -602,6 +617,21 @@ export const bookMethods = {
 
   // «Книга готова» — та же карточка с заголовком
   bookReadyHtml(b, head = '✅ Книга готова') { return this.bookCardHtml(b, head); },
+
+  // ⏳ — отклик, пока бот долго думает: если ответа нет через hgMs (0,8 с), шлём «⏳»,
+  // а когда настоящее сообщение ушло (fn закончилась) — убираем его. Быстрые ответы ⏳ не показывают.
+  async hourglass(fn, ms = this.hgMs ?? 800) {
+    let p = null;
+    const t = setTimeout(() => { p = this.tg.send(this.owner, '⏳').catch(() => null); }, ms);
+    try { return await fn(); } finally {
+      clearTimeout(t);
+      const id = p && (await p)?.result?.message_id;
+      if (id) {
+        if (this.tg.rec) this.tg.rec.ids = this.tg.rec.ids.filter((x) => x !== id);
+        await this.tg.call('deleteMessage', { chat_id: this.owner, message_id: id }).catch(() => {});
+      }
+    }
+  },
 
   // ---------- одно сообщение о ходе обработки (вместо отдельного про каждую книгу) ----------
   // kind: upd — «Обновить все книги», one — «Обработать заново», search — поиск по словам
@@ -743,7 +773,9 @@ export const bookMethods = {
     return best;
   },
 
-  async onBookQuery(text) {
+  onBookQuery(text) { return this.hourglass(() => this.bookQueryNow(text)); },
+
+  async bookQueryNow(text) {
     if (this.lite) return false;
     const P = parseBookText(text);
     if (!P) return false;
@@ -1251,7 +1283,7 @@ export const bookMethods = {
         const t = (await this.bookTargets()).find((x) => x.type === b && String(x.id) === c);
         if (!t) return 'Не нашёл, к чему привязать';
         const old = this.bookFor(await this.books(), t.type, t.id);
-        if (old && old.id !== book.id && book.kind !== 'collection' && old.kind !== 'collection') { await this.ghDeleteAsset(old.asset); await this.s.delete(`book:${old.id}`); await this.dropBookSearch(old.id); }
+        if (old && old.id !== book.id && book.kind !== 'collection' && old.kind !== 'collection') { await this.ghDeleteAsset(old.asset); await this.ghDeleteAsset(old.fids); await this.s.delete(`book:${old.id}`); await this.dropBookSearch(old.id); }
         book.target = { type: t.type, id: t.id, name: t.name };
         await this.s.put(`book:${a}`, book);
         if (book.kind === 'collection') {
@@ -1277,7 +1309,7 @@ export const bookMethods = {
       }
       case 'bd': case 'bx': { // удалить
         const book = await this.s.get(`book:${a}`);
-        if (book) { await this.ghDeleteAsset(book.asset); await this.s.delete(`book:${a}`); await this.dropBookSearch(a); }
+        if (book) { await this.ghDeleteAsset(book.asset); await this.ghDeleteAsset(book.fids); await this.s.delete(`book:${a}`); await this.dropBookSearch(a); }
         if (kind === 'bd') { await editText('🗑 Книгу удалил.'); return true; }
         const s = await this.booksMenu();
         await editText(s.text, s.markup);
@@ -1296,8 +1328,7 @@ export const bookMethods = {
       case 'brp': case 'brpa': { // обработать заново / обновить все — пока идут работы, нельзя
         const busy = await this.bookBusy('upload');
         if (busy) { await this.reply(busy); return true; }
-        if (kind === 'brpa') return this.onBookCallback('brpa!', a, b, c, msgId);
-        return this.onBookCallback('brp!', a, b, c, msgId);
+        return this.hourglass(() => this.onBookCallback(`${kind}!`, a, b, c, msgId));
       }
       case 'brp!': { // обработать заново (PDF уже в релизе)
         const book = await this.s.get(`book:${a}`);

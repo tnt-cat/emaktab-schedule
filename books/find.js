@@ -172,7 +172,9 @@ export const findMethods = {
     return safeText(`${from > 0 && !sb ? '…' : ''}${out.trim()}${to < text.length && !fwd ? '…' : ''}`);
   },
 
-  async bookSearchScreen(query, offset = 0, partOnly = false) {
+  bookSearchScreen(...a) { return this.hourglass(() => this.bookSearchScreenNow(...a)); },
+
+  async bookSearchScreenNow(query, offset = 0, partOnly = false) {
     const busy = await this.bookBusy('find');
     if (busy) return { text: busy, markup: null };
     const books = (await this.books()).filter((b) => b.kind !== 'collection');
@@ -264,7 +266,7 @@ export const findMethods = {
       return true;
     }
     if (kind === 'bsi') {
-      const t = await this.enableBookSearch();
+      const t = await this.hourglass(() => this.enableBookSearch());
       if (t) await this.reply(t);
       return true;
     }

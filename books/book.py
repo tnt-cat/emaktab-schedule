@@ -25,6 +25,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
+# tesseract сам занимает все ядра; мы запускаем его в нескольких потоках — пусть каждый берёт одно ядро, иначе мешают друг другу
+os.environ.setdefault("OMP_THREAD_LIMIT", "1")
+CPU = max(2, os.cpu_count() or 2)
+
 from rules import block_kind, cyr, fix_mixed, is_garbage, is_intro, junk_line, squash  # noqa: E402  правила (books/rules.py)
 
 TOKEN = os.environ["BOT_TOKEN"]
@@ -234,6 +238,17 @@ def ocr(img):
     return words
 
 
+def pmap(fn, items, pct=None, what=""):
+    """fn по всем items в CPU потоков, по порядку. pct = (от, до) — проценты двигаются по мере готовности страниц."""
+    items, out = list(items), []
+    with ThreadPoolExecutor(CPU) as ex:
+        for k, r in enumerate(ex.map(fn, items), 1):
+            out.append(r)
+            if pct and items:
+                progress(pct[0] + (pct[1] - pct[0]) * k / len(items), f"{what} {k}/{len(items)}")
+    return out
+
+
 def text_layer(pdf):
     """Строки текстового слоя PDF (если он есть): {страница: [(x0, y0, x1, y1, текст)]} в долях страницы."""
     out_html = os.path.join(WORK, "text.html")
@@ -304,9 +319,8 @@ def analyse(pdf, pages):
     layer = text_layer(pdf)
     need_ocr = [i for i in range(1, n + 1) if sum(len(l[4]) for l in layer.get(i, [])) < 40]
     log(f"текстовый слой: {n - len(need_ocr)} стр., распознаю: {len(need_ocr)} стр.")
-    with ThreadPoolExecutor(4) as ex:
-        ocred = dict(zip(need_ocr, ex.map(lambda i: ocr_lines(pages[i - 1]), need_ocr)))
-        edges = dict(zip(need_ocr, ex.map(lambda i: edge_numbers(pages[i - 1]), need_ocr)))
+    ocred = dict(zip(need_ocr, pmap(lambda i: ocr_lines(pages[i - 1]), need_ocr, (30, 42), "распознаю стр.")))
+    edges = dict(zip(need_ocr, pmap(lambda i: edge_numbers(pages[i - 1]), need_ocr, (42, 44), "номера стр.")))
     lines = {i: (ocred[i] if i in ocred else layer.get(i, [])) for i in range(1, n + 1)}
 
     # номера страниц: числа у верхнего/нижнего края → самый частый сдвиг
@@ -542,11 +556,14 @@ def block_extent(lines, pg, y, x0, stop, last_pg, np_=None, ny=None):
         last = max([l[3] for l in head] or [y + 0.02]) if first else 0.0
         got, ended, tail = False, False, ""
         for l in sorted(ls, key=lambda l: l[1]):
-            if l[1] <= top + (0.004 if first else 0) or l[3] >= 0.93 or (stop is not None and l[1] >= stop - 0.003) or l in head:
+            if l[1] <= top + (0.004 if first else 0) or l[3] >= 0.93 or (stop is not None and l[1] >= stop - 0.003) or l in head \
+                    or re.fullmatch(r"\d{1,3}", l[4].strip()):  # номер страницы — не текст блока (иначе «оборвано» на «11»)
                 continue
             if (got or first) and l[1] - last > 0.035:
                 ended = True  # разрыв — блок кончился
                 break
+            if not first and not got and l[1] > 0.2 and min(l[2], xb) - max(l[0], xa) > 0.02:
+                break  # на следующей странице сверху рисунок, а текст ниже — это уже не продолжение блока
             if min(l[2], xb) - max(l[0], xa) > 0.02:  # под блоком (пересекается по ширине)
                 # ширину задают заголовок и первые строки; дальше строка намного шире — это уже обычный текст под врезкой
                 if got and (l[2] > xb + 0.1 or l[0] < xa - 0.1):
@@ -566,6 +583,13 @@ def block_extent(lines, pg, y, x0, stop, last_pg, np_=None, ny=None):
         if ended or last < 0.85 or re.search(r"[.?!:»)]\s*$", tail) or pg >= last_pg or len(segs) >= 4:
             break
         pg, first, stop = pg + 1, False, (ny if pg + 1 == np_ else None)
+        # на следующей странице блок кончается на первом же заголовке над ним («ДЛЯ ИНФОРМАЦИИ»)
+        # (и любой заголовок ЗАГЛАВНЫМИ, даже незнакомый)
+        hs = [h[0] for h in block_heads(lines.get(pg, [])) if h[3] < xb and h[3] > xa - 0.3] \
+            + [l[1] for l in lines.get(pg, []) if len(l[4]) <= 40 and min(l[2], xb) - max(l[0], xa) > 0.02
+               and len(re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4])) >= 5 and re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4]).isupper()]
+        if hs:
+            stop = min(hs + ([stop] if stop is not None else []))
     return segs
 
 
@@ -599,7 +623,9 @@ def para_parts(paras, heads, lines, n):
         for i, (pg, y, kind, x0) in enumerate(found):
             if kind != "q":
                 continue
-            stop = next((f[1] for f in found[i + 1:] if f[0] == pg and f[1] > y + 0.01), None)
+            # следующий заголовок — только в той же колонке («ДЛЯ ИНФОРМАЦИИ» справа не обрывает «ТВОРЧЕСКОЕ ЗАДАНИЕ» слева)
+            col = column_of(lines.get(pg, []), x0)
+            stop = next((f[1] for f in found[i + 1:] if f[0] == pg and f[1] > y + 0.01 and column_of(lines.get(pg, []), f[3]) == col), None)
             if pg == np_ and ny is not None:
                 stop = min(stop, ny) if stop is not None else ny
             for seg in block_extent(lines, pg, y, x0, stop, b if pg < b else pg, np_, ny):
@@ -609,33 +635,151 @@ def para_parts(paras, heads, lines, n):
     return out
 
 
-def crop_parts(pages, parts):
+# ---------- самопроверка вырезок ----------
+# Каждую вырезку бот проверяет сам: без строки текста (обрывок плашки «ТВОРЧЕСКОЕ», кусок рисунка) — выбрасывает,
+# буквы разрезаны по краю — помечает. Всё складывается в REVIEW → листы-превью в релиз `review` (их смотрит ИИ)
+# и строка в журнал learn/structure.md.
+REVIEW = []  # (вид: t|q|head|tail, ключ, путь, пометка или None, выброшена?)
+BODY = re.compile(r"[a-zа-яёʻ'’]{3,}")
+
+
+def crop_lines(ls, y0, y1, x0=0.0, x1=1.0):
+    """Строки, которые целиком попали в вырезку (по середине строки)."""
+    return [l for l in ls if y0 - 0.003 <= (l[1] + l[3]) / 2 <= y1 + 0.003 and l[2] > x0 + 0.01 and l[0] < x1 - 0.01]
+
+
+def gap_around(ls, y, x0=0.0, x1=1.0):
+    """Промежуток между строками вокруг границы y: {lo: низ строки выше, hi: верх строки ниже} — для snap_row,
+    чтобы граница не ушла в буквы (заголовок «ПОДУМАЙТЕ И…» срезало сверху)."""
+    col = [l for l in ls if l[2] > x0 + 0.01 and l[0] < x1 - 0.01]
+    above = [l[3] for l in col if (l[1] + l[3]) / 2 < y]
+    below = [l[1] for l in col if (l[1] + l[3]) / 2 >= y]
+    lo, hi = max(above, default=y - 0.012), min(below, default=y + 0.012)
+    return {"lo": max(lo, y - 0.012), "hi": min(hi, y + 0.012)} if lo < hi else {}
+
+
+def cut_lines(ls, y0, y1, x0=0.0, x1=1.0):
+    """Строки, через которые проходит край вырезки (разрезаны пополам)."""
+    return [l for l in ls if l[2] > x0 + 0.01 and l[0] < x1 - 0.01 and BODY.search(l[4]) and l[3] - l[1] < 0.03  # высокие «строки» — надписи на рисунках
+            and any(l[1] + 0.3 * (l[3] - l[1]) < y < l[3] - 0.3 * (l[3] - l[1]) for y in (y0, y1))]
+
+
+def crop_flag(im, box, ls, cut=()):
+    """→ (пометка, выбросить?). ls — строки в вырезке, cut — строки, разрезанные краем."""
+    if not any(BODY.search(l[4]) for l in ls):
+        return "нет ни одной строки текста (обрывок заголовка или рисунка)", True
+    if box[3] - box[1] < 8:
+        return "слишком низкая", True
+    if len(cut) >= 2:  # край проходит сквозь несколько строк — вырезали кусок чужого текста или подписи к рисунку
+        return f"край режет {len(cut)} строки («{cut[0][4][:30]}»)", True
+    if cut:
+        return f"край режет строку «{cut[0][4][:30]}»", False
+    return None, False
+
+
+def keep_crop(kind, key, im, box, path, ls, cut=(), quality=86):
+    """Сохранить вырезку и записать в REVIEW. → путь или None (выброшена)."""
+    flag, drop = crop_flag(im, box, ls, cut)
+    im.crop(box).convert("RGB").save(path, quality=quality)
+    REVIEW.append((kind, key, path, flag, drop))
+    return None if drop else path
+
+
+def review_notes():
+    """Строки для журнала: сколько вырезок выброшено и помечено."""
+    dropped = [r for r in REVIEW if r[4]]
+    marked = [r for r in REVIEW if r[3] and not r[4]]
+    out = []
+    if dropped:
+        out.append(f"вырезки: выбросил {len(dropped)} (без текста или кусок чужого текста) — " + ", ".join(f"{r[0]} {r[1]}" for r in dropped[:8]))
+    if marked:
+        out.append(f"вырезки: край режет строку у {len(marked)} — " + ", ".join(f"{r[0]} {r[1]}" for r in marked[:8]))
+    return out
+
+
+def review_sheets(name):
+    """Листы-превью всех вырезок (сначала выброшенные и помеченные) + описание → релиз `review` (для ИИ)."""
+    from PIL import Image, ImageDraw
+    if not REVIEW:
+        return
+    items = sorted(REVIEW, key=lambda r: (not r[4], not r[3], r[0] != "q", r[1]))
+    W, CAP, COLS, MAXH = 380, 260, 3, 2400
+    tiles = []
+    for kind, key, path, flag, drop in items:
+        try:
+            im = Image.open(path).convert("RGB")
+        except OSError:
+            continue
+        im = im.resize((W, max(1, int(im.height * W / im.width))))
+        tiles.append((f"{'✗ ' if drop else '! ' if flag else ''}{kind} {key}", (200, 0, 0) if drop or flag else (40, 40, 40), im.crop((0, 0, W, min(im.height, CAP)))))
+    sheets, rows = [], [tiles[i:i + COLS] for i in range(0, len(tiles), COLS)]
+    while rows:
+        take, h = [], 0
+        while rows and (not take or h + max(t[2].height for t in rows[0]) + 18 <= MAXH):
+            r = rows.pop(0); take.append(r); h += max(t[2].height for t in r) + 18
+        sh = Image.new("RGB", (COLS * (W + 8), h), (180, 180, 180))
+        d, y = ImageDraw.Draw(sh), 0
+        for r in take:
+            for c, (label, color, im) in enumerate(r):
+                d.text((c * (W + 8) + 3, y + 3), label, fill=color)
+                sh.paste(im, (c * (W + 8), y + 16))
+            y += max(t[2].height for t in r) + 18
+        f = f"{WORK}/review-{len(sheets) + 1}.jpg"
+        sh.save(f, quality=70)
+        sheets.append(f)
+    md = f"{WORK}/{BOOK_ID}.md"
+    with open(md, "w", encoding="utf-8") as fh:
+        fh.write(f"# {name}\n\nвырезок: {len(REVIEW)}, выброшено: {sum(r[4] for r in REVIEW)}, помечено: {sum(bool(r[3]) and not r[4] for r in REVIEW)}\n\n")
+        fh.writelines(f"- {'выброшена' if r[4] else 'пометка'}: {r[0]} {r[1]} — {r[3]}\n" for r in items if r[3])
+    try:
+        if subprocess.run(["gh", "release", "view", "review", "-R", REPO], capture_output=True).returncode != 0:
+            subprocess.run(["gh", "release", "create", "review", "-R", REPO, "--title", "Проверка вырезок",
+                            "--notes", "Листы-превью вырезок каждой книги (для ИИ). Боту не нужны."], check=True, capture_output=True)
+        old = subprocess.run(["gh", "api", f"repos/{REPO}/releases/tags/review", "--jq", ".assets[] | [.id, .name] | @tsv"],
+                             capture_output=True, text=True).stdout.splitlines()
+        for row in old:  # прошлые листы этой книги
+            aid, an = row.split("\t")
+            if an.startswith(f"{BOOK_ID}-") or an == f"{BOOK_ID}.md":
+                subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{REPO}/releases/assets/{aid}"], capture_output=True)
+        named = []
+        for i, f in enumerate(sheets, 1):
+            nf = f"{WORK}/{BOOK_ID}-{i}.jpg"
+            os.replace(f, nf)
+            named.append(nf)
+        subprocess.run(["gh", "release", "upload", "review", md, *named, "-R", REPO, "--clobber"], check=True, capture_output=True)
+        log(f"проверка вырезок: {len(named)} листов в релизе review")
+    except (subprocess.CalledProcessError, OSError, ValueError) as e:
+        log("листы проверки не загрузились:", e)
+
+
+def crop_parts(pages, parts, lines=None):
     """Картинки: начало параграфа с середины страницы, конец до следующего заголовка, блок вопросов."""
     from PIL import Image
     os.makedirs(f"{WORK}/pp", exist_ok=True)
     files = []  # (ключ, вид, путь)
-    def cut(pg, y0, y1, path, x0=0.0, x1=1.0):
+    def cut(what, key, pg, y0, y1, path, x0=0.0, x1=1.0):
         im = Image.open(pages[pg - 1])
         W, H = im.size
+        ls_pg = lines.get(pg, []) if lines is not None else []
         if y0 > 0.005:
-            y0 = snap_row(im, y0, x0, x1)
+            y0 = snap_row(im, y0, x0, x1, **gap_around(ls_pg, y0, x0, x1))
         if y1 < 0.995:
-            y1 = snap_row(im, y1, x0, x1)
+            y1 = snap_row(im, y1, x0, x1, **gap_around(ls_pg, y1, x0, x1))
         box = (int(x0 * W), max(0, int(y0 * H)), int(x1 * W), min(H, int(y1 * H)))
         if box[3] - box[1] < 40:
             return None
-        im.crop(box).convert("RGB").save(path, quality=86)
-        return path
+        ls = crop_lines(ls_pg, y0, y1, x0, x1) if lines is not None else [(0, 0, 1, 0, "текст")]
+        return keep_crop(what, key, im, box, path, ls, cut_lines(ls_pg, y0, y1, x0, x1))
     for k, part in parts.items():
         safe = k.replace(".", "_")
         if part["head"]:
-            f = cut(part["head"][0], part["head"][1], 1.0, f"{WORK}/pp/{safe}-h.jpg")
+            f = cut("head", k, part["head"][0], part["head"][1], 1.0, f"{WORK}/pp/{safe}-h.jpg")
             if f: files.append((k, "head", f))
         if part["tail"]:
-            f = cut(part["tail"][0], 0.0, part["tail"][1], f"{WORK}/pp/{safe}-t.jpg")
+            f = cut("tail", k, part["tail"][0], 0.0, part["tail"][1], f"{WORK}/pp/{safe}-t.jpg")
             if f: files.append((k, "tail", f))
         for j, (pg, y0, y1, x0, x1) in enumerate(part["q"]):
-            f = cut(pg, y0, y1, f"{WORK}/pp/{safe}-q{j}.jpg", x0, x1)
+            f = cut("q", k, pg, y0, y1, f"{WORK}/pp/{safe}-q{j}.jpg", x0, x1)
             if f: files.append((k, "q", f))
     return files
 
@@ -928,7 +1072,7 @@ def detect_icons(img, ls):
 def icon_tasks(pages, lines):
     """Задания по значкам: {страница: [(порядковый номер на странице, x0, y0, тип)]}, типы: [(образец, страница)]."""
     found = {}
-    with ThreadPoolExecutor(4) as ex:
+    with ThreadPoolExecutor(CPU) as ex:
         res = list(ex.map(lambda i: detect_icons(pages[i - 1], lines.get(i, [])), range(1, len(pages) + 1)))
     types = []  # (цвет, форма, страница, рамка, сколько)
     for i, icons in enumerate(res, start=1):
@@ -1015,8 +1159,8 @@ def crop_tasks(pages, lines, tasks):
             if box[3] - box[1] < 20:
                 continue
             path = f"{WORK}/t/{i}-{str(n).replace('.', '_')}.jpg"
-            im.crop(box).convert("RGB").save(path, quality=88)
-            out.append((i, n, path, typ))
+            if keep_crop("t", f"стр{i}-{n}", im, box, path, crop_lines(ls, top, y_end, *col), cut_lines(ls, top, y_end, *col), quality=88):
+                out.append((i, n, path, typ))
     log("заданий вырезано:", len(out))
     return out
 
@@ -1092,21 +1236,76 @@ def send_photos(chunk):
         return ids, mids
 
 
-def upload(pages, pct=None):
-    """pct = (от, до) — двигать проценты хода обработки по мере загрузки."""
-    ids = []
-    for i in range(0, len(pages), 10):
-        got, mids = send_photos(pages[i:i + 10])
-        ids += got
+# Память загрузок: отпечаток картинки → file_id в Telegram. Лежит в релизе books (<id>.fids.json).
+# При повторной обработке те же страницы и вырезки (байт в байт) заново не грузятся — это самое долгое
+# (Telegram пускает в канал ~20 сообщений в минуту, а 7 книг разом делят этот лимит).
+FIDS, USED = {}, {}
+
+
+def img_key(path):
+    with open(path, "rb") as f:
+        return hashlib.sha1(f.read()).hexdigest()[:20]
+
+
+def load_fids():
+    f = os.path.join(WORK, "fids.json")
+    r = subprocess.run(["gh", "release", "download", "books", "-R", REPO, "-p", f"{BOOK_ID}.fids.json", "-O", f, "--clobber"],
+                       capture_output=True)
+    if r.returncode == 0:
+        try:
+            FIDS.update(json.load(open(f)))
+        except (OSError, ValueError):
+            pass
+    log("память загрузок:", len(FIDS))
+
+
+def save_fids():
+    """Сохранить только то, что нужно этой версии книги (старое выбрасывается). → id файла в релизе или None."""
+    if not USED:
+        return None
+    f = os.path.join(WORK, f"{BOOK_ID}.fids.json")
+    json.dump(USED, open(f, "w"))
+    r = subprocess.run(["gh", "release", "upload", "books", f, "-R", REPO, "--clobber"], capture_output=True, text=True)
+    if r.returncode != 0:
+        log("память загрузок не сохранилась:", r.stderr[-200:])
+        return None
+    try:
+        return asset_id(f"{BOOK_ID}.fids.json") or None
+    except subprocess.CalledProcessError:
+        return None
+
+
+def upload(pages, pct=None, done=None):
+    """pct = (от, до) — двигать проценты хода обработки по мере загрузки; done — счётчик для фоновой загрузки.
+    Картинки, которые уже есть в Telegram (FIDS), не грузятся."""
+    keys = [img_key(p) for p in pages]
+    ids = [FIDS.get(k) for k in keys]
+    todo = [i for i, fid in enumerate(ids) if not fid]
+    if len(todo) < len(pages):
+        log(f"уже в Telegram: {len(pages) - len(todo)} из {len(pages)}")
+    for j in range(0, len(todo), 10):
+        chunk = todo[j:j + 10]
+        got, mids = send_photos([pages[i] for i in chunk])
+        for i, fid in zip(chunk, got):
+            ids[i] = fid
+            if fid:
+                FIDS[keys[i]] = fid
         if pct:
-            progress(pct[0] + (pct[1] - pct[0]) * len(ids) / max(1, len(pages)), "загружаю страницы в канал")
+            progress(pct[0] + (pct[1] - pct[0]) * (j + len(chunk)) / max(1, len(todo)), "загружаю картинки в канал")
+        if done is not None:
+            done[0] = len(pages) - len(todo) + j + len(chunk)
         if CHAT == OWNER and mids:  # без канала — убираем из чата
             try:
                 tg_post("deleteMessages", data={"chat_id": CHAT, "message_ids": json.dumps(mids)})
             except RuntimeError as e:
                 log("не удалил:", e)
-        log(f"загружено {len(ids)}/{len(pages)}")
-        time.sleep(2)
+        log(f"загружено {j + len(chunk)}/{len(todo)}")
+        time.sleep(0.5)
+    for k, fid in zip(keys, ids):
+        if fid:
+            USED[k] = fid
+    if done is not None:
+        done[0] = len(pages)
     return ids
 
 
@@ -1116,6 +1315,9 @@ def upload(pages, pct=None):
 # (буквы вида «Æ», «Ð» — шрифт без нормальной кодировки) распознаём заново.
 SOFT = "-\u2010\u2011\u00ad"
 BAD_CHARS = re.compile(r"[\u00c0-\u024f\ufffd\ue000-\uf8ff]")
+# маркер списка в начале строки: шрифт со значками даёт «Æ», «Ð», «»-символы — это не порча текста
+BULLET = re.compile(r"^\s*[\u00c0-\u024f\ue000-\uf8ff\u2022\u25aa-\u25cf\u27a2\u2713](?:\s+|$)")
+LINE_END_HYPHEN = re.compile(r"[-\u2010\u2011\u00ad]\s*$")
 # перенос, оставшийся посреди слова: «счита л - ся», «кор и - дором»
 SPLIT_HYPHEN = re.compile(r"(?<![а-яё])[а-яё]{1,3}\s?[-\u2010\u2011\u00ad]\s[а-яё]")  # короткий кусок до дефиса — не тире
 # ники, ссылки, хэштеги — из книги в бота не переносим
@@ -1151,7 +1353,7 @@ def layer_blocks(pdf):
     for i, pm in enumerate(re.finditer(r"<page [^>]*>(.*?)</page>", html, re.S), start=1):
         blocks = []
         for bm in re.finditer(r"<block [^>]*>(.*?)</block>", pm.group(1), re.S):
-            lines = [" ".join(unesc(w) for w in re.findall(r"<word[^>]*>(.*?)</word>", lm, re.S))
+            lines = [BULLET.sub("", " ".join(unesc(w) for w in re.findall(r"<word[^>]*>(.*?)</word>", lm, re.S)))
                      for lm in re.findall(r"<line [^>]*>(.*?)</line>", bm.group(1), re.S)]
             if any(l.strip() for l in lines):
                 blocks.append(lines)
@@ -1176,11 +1378,14 @@ def layer_ok(blocks):
     if len(BAD_CHARS.findall(text)) > max(2, letters * 0.003):
         return False
     words = re.findall(r"\w+", text.lower())
-    if len(SPLIT_HYPHEN.findall(text.lower())) > max(3, len(words) * 0.01):
+    # перенос в конце строки («лич-» + «ность») — обычный, его склеит join_lines; считаем только разрывы внутри строки
+    inner = sum(len(SPLIT_HYPHEN.findall(LINE_END_HYPHEN.sub("", l).lower())) for bl in blocks for l in bl)
+    if inner > max(3, len(words) * 0.01):
         return False
     # одиночные буквы, которые не бывают отдельными словами («счита л ся»)
     # (только кириллица: в узбекском и английском одиночные «u», «a», «I» — обычные слова; «т. д.» — терпимо)
-    singles = sum(1 for w in words if len(w) == 1 and "а" <= w <= "я" and w not in "вксуоиаяб")
+    # строчные, не перед точкой: «С. Тиллабоев», «т. д.» — инициалы и сокращения, не порча
+    singles = sum(1 for w in re.findall(r"(?<![^\W\d_])([а-яё])(?![^\W\d_]|\.)", text) if w not in "вксуоиаяб")
     return singles <= max(6, len(words) * 0.04)
 
 
@@ -1200,8 +1405,7 @@ def build_search(pdf, pages):
     n = len(pages)
     need = [i for i in range(1, n + 1) if not layer_ok(layer.get(i, []))]
     log(f"поиск: текстовый слой годится на {n - len(need)} стр., распознаю {len(need)}")
-    with ThreadPoolExecutor(4) as ex:
-        ocred = dict(zip(need, ex.map(lambda i: ocr_blocks(pages[i - 1]), need)))
+    ocred = dict(zip(need, pmap(lambda i: ocr_blocks(pages[i - 1]), need, (45, 58), "поиск: распознаю стр.")))
     blocks = {i: (ocred.get(i) or layer.get(i, [])) for i in range(1, n + 1)}
     # колонтитулы и водяные знаки: одна и та же строка на многих страницах («Respublika ta'lim markazi»);
     # сравниваем «сжатые» строки — так ловятся и варианты с разными пробелами и знаками
@@ -1325,6 +1529,12 @@ def main():
     asset_path, asset = to_release(path, sha, replace=again and bool(squeeze) and squeeze.get("st") == "done")
     progress(20, "рисую страницы")
     pages = render(asset_path)
+    if again:
+        load_fids()
+    # страницы в канал — в фоне, пока идёт распознавание (раньше это были ещё ~10 минут в конце)
+    page_done = [0]
+    bg = ThreadPoolExecutor(1)
+    page_job = bg.submit(upload, pages, None, page_done)
     progress(30, "читаю текст и ищу темы")
     log("страниц:", len(pages))
     offset, paras, lines, para_kind, heads = analyse(asset_path, pages)
@@ -1335,35 +1545,33 @@ def main():
     progress(60, "ищу задания")
     search_n = journal_search(search, len(pages), name)
     notes = structure_notes(paras, heads, parts, lines, para_kind, len(pages))
-    if notes:  # журнал непонятного — для ИИ (ветка learn, learn/structure.md)
-        log("непонятное в разборе:", *notes, sep="\n  ")
-        from compress import learn
-        t = time.strftime('%d.%m.%Y %H:%M', time.gmtime(time.time() + 5 * 3600))
-        learn.append("learn/structure.md", f"## {t} · разбор · «{name}» (id `{BOOK_ID}`)\n- Статус: **новое**\n"
-                     f"- {len(pages)} стр., темы: {len(paras)} ({'по оглавлению' if para_kind == 'toc' else 'по заголовкам'})\n"
-                     + "\n".join(f"- {x}" for x in notes), name, STRUCT_HEAD)
     numbered = find_tasks(lines)
     icons, samples = icon_tasks(pages, lines)
     kind = "numbers"
     if sum(len(v) for v in icons.values()) > max(20, sum(len(v) for v in numbered.values())):
         numbered, kind = icons, "icons"  # задания отмечены значками, а не номерами
     crops = crop_tasks(pages, lines, numbered)
-    ids = upload(pages, (65, 95))
+    while not page_job.done():  # страницы ещё грузятся — показываем, сколько
+        progress(62 + 13 * page_done[0] / max(1, len(pages)), f"загружаю страницы {page_done[0]}/{len(pages)}")
+        time.sleep(5)
+    ids = page_job.result()
+    bg.shutdown()
+    progress(75, "загружаю вырезки")
     failed_pages = [i + 1 - offset for i, fid in enumerate(ids) if fid is None]
     failed_tasks = 0
     tasks = {}
     if crops:
-        tids = upload([c[2] for c in crops])
+        tids = upload([c[2] for c in crops], (75, 85))
         failed_tasks = sum(1 for fid in tids if fid is None)
         for (i, num, _, typ), fid in zip(crops, tids):
             if fid is None:
                 continue
             tasks.setdefault(str(i), []).append([str(num), fid] + ([typ] if typ is not None else []))
     # части параграфов: начало/конец посреди страницы, блок «Вопросы и задания»
-    pfiles = crop_parts(pages, parts) if parts else []
+    pfiles = crop_parts(pages, parts, lines) if parts else []
     para_crops = {}
     if pfiles:
-        for (k, what, _), fid in zip(pfiles, upload([f[2] for f in pfiles])):
+        for (k, what, _), fid in zip(pfiles, upload([f[2] for f in pfiles], (85, 95))):
             if fid is None:
                 continue
             c = para_crops.setdefault(k, {})
@@ -1372,6 +1580,18 @@ def main():
             else:
                 c[what] = fid
     log("частей параграфов:", len(pfiles), "с вопросами:", sum(1 for c in para_crops.values() if c.get("q")))
+    for kind_, key, _, _, drop in REVIEW:
+        if kind_ == "tail" and drop and key in paras and paras[key][1] > paras[key][0]:
+            paras[key] = [paras[key][0], paras[key][1] - 1]
+    notes += review_notes()  # самопроверка вырезок: выброшенные и помеченные
+    if notes:  # журнал непонятного — для ИИ (ветка learn, learn/structure.md)
+        log("непонятное в разборе:", *notes, sep="\n  ")
+        from compress import learn
+        t = time.strftime('%d.%m.%Y %H:%M', time.gmtime(time.time() + 5 * 3600))
+        learn.append("learn/structure.md", f"## {t} · разбор · «{name}» (id `{BOOK_ID}`)\n- Статус: **новое**\n"
+                     f"- {len(pages)} стр., темы: {len(paras)} ({'по оглавлению' if para_kind == 'toc' else 'по заголовкам'})\n"
+                     + "\n".join(f"- {x}" for x in notes) + "\n- Листы-превью вырезок: релиз `review`, файлы `" + BOOK_ID + "-*.jpg`",
+                     name, STRUCT_HEAD)
     icon_list = []
     if kind == "icons" and samples:
         from PIL import Image
@@ -1386,9 +1606,11 @@ def main():
             if fid is None:
                 continue
             icon_list.append({"fid": fid, "count": cnt, "names": []})
-    report({"id": BOOK_ID, "ok": True, "name": name, "size": size, "asset": asset, "pages": ids, "sha": sha, "squeeze": squeeze,
+    fids = save_fids()
+    report({"id": BOOK_ID, "ok": True, "fids": fids, "name": name, "size": size, "asset": asset, "pages": ids, "sha": sha, "squeeze": squeeze,
             "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind, "paraCrops": para_crops, "paraAlias": alias, "structNotes": len(notes) + search_n, "library": shelf,
             "failedPages": failed_pages, "failedTasks": failed_tasks, "search": send_search(search)})
+    review_sheets(name)  # после отчёта: бот уже ответил, листы — только для ИИ
 
 
 if __name__ == "__main__":
