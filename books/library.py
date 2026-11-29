@@ -10,7 +10,7 @@ import subprocess
 import time
 from collections import Counter
 
-from rules import cyr
+from rules import cyr, junk_line
 
 BRANCH = "library"
 ROOT = "Учебники"  # папка с классами внутри ветки; README.md (список) — рядом, не внутри
@@ -55,6 +55,8 @@ YEAR_CITY = re.compile(r"(?i)(?:ташкент|toshkent|tashkent)\W{0,6}((?:19|2
 def first_text(pdf, pages=4):
     """Текст первых страниц; нет текстового слоя — распознаём первые 2 страницы."""
     t = subprocess.run(["pdftotext", "-f", "1", "-l", str(pages), pdf, "-"], capture_output=True, text=True).stdout
+    # водяной знак («скачано с сайта www.idum.uz») — не текст: у книги с буквами-рисунками другого текста нет
+    t = "\n".join(l for l in t.splitlines() if not junk_line(l))
     if len(t.strip()) > 80:
         return t
     out = []

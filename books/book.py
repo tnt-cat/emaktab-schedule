@@ -342,9 +342,9 @@ def analyse(pdf, pages):
 
     paras, heads = find_paras(lines, n)
     kind = "para"
-    if len(paras) < 3:
+    if len(paras) < 10:  # «§» почти не нашлось (бывает 2–3 ложных от распознавания) — оглавление, если в нём заметно больше тем
         toc, titles = toc_paras(lines, n, offset)
-        if len(toc) >= 3:
+        if len(toc) >= 3 and len(toc) > 2 * len(paras):
             paras, kind = toc, "toc"
     if kind == "toc":
         heads = toc_heads(paras, titles, lines)  # заголовки тем — по названиям из оглавления
