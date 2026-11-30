@@ -10,3 +10,4 @@
 | 2026-11-30 00:52 | Алгебра - 10 класс (2022) (`mx233f63hh3`) | Алг стр 101 номер 3 | стр. 101, №3 |  | стр. 101 |  |
 | 2026-11-30 00:52 | Алгебра - 10 класс (2022) (`mx233f63hh3`) | Алг стр 101 номер 2 | стр. 101, №2 |  | стр. 101 |  |
 | 2026-11-30 10:57 | Биология - 10 класс (2022) (`mwko475ax3p`) | П2.6 био | тема 2.6 | 📚 Биолог · урок 2.6 | [mx2uvv111wab-1.jpg](wrong/mx2uvv111wab-1.jpg) [mx2uvv111wab-2.jpg](wrong/mx2uvv111wab-2.jpg) [mx2uvv111wab-3.jpg](wrong/mx2uvv111wab-3.jpg) [mx2uvv111wab-4.jpg](wrong/mx2uvv111wab-4.jpg) | Попал кусочек 2.7 хотя просил 2.6 |
+| 2026-11-30 11:01 | Биология - 10 класс (2022) (`mwko475ax3p`) | П2.6-2.8 био | тема 2.6–2.8 | 📚 Биолог · урок 2.6–2.8 | [mx2uzqaixi0r-1.jpg](wrong/mx2uzqaixi0r-1.jpg) [mx2uzqaixi0r-2.jpg](wrong/mx2uzqaixi0r-2.jpg) [mx2uzqaixi0r-3.jpg](wrong/mx2uzqaixi0r-3.jpg) [mx2uzqaixi0r-4.jpg](wrong/mx2uzqaixi0r-4.jpg) |  |
