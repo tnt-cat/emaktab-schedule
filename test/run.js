@@ -1345,11 +1345,19 @@ check('Статистика: таблица — сегодня, месяц, кт
 await bot.handleUpdate(cb('ap:mem')); c = take();
 const memH = text(scr(c));
 check('Память: разбивка (домашка, книги…), без «<» в тексте', /Память бота/.test(memH) && /Домашка/.test(memH) && !/<1%/.test(memH));
-check('Память: каждая часть раскрывается (подробности — что внутри)', (memH.match(/<details><summary>/g) || []).length >= 3 && /<th>Что<\/th>/.test(memH) && /своя домашка|настройки|пользователи/.test(memH));
+check('Память: одна открывашка на бота — внутри все части таблицей (без своих открывашек)', /<details><summary>Твой бот — <b>/.test(memH) && /<th>Что<\/th><th>Размер<\/th><th>Доля<\/th>/.test(memH)
+  && /Домашка/.test(memH) && (memH.match(/<details>/g) || []).length === 1 + (memH.match(/👤/g) || []).length);
+await storage.put('log:ev', [{ at: Date.parse('2026-11-16T11:11:00Z'), text: 'позднее' }, { at: Date.parse('2026-11-16T00:37:00Z'), text: 'раннее' }, { at: Date.parse('2026-11-14T10:00:00Z'), text: 'старое' }]);
 await bot.handleUpdate(cb('ap:lev')); c = take();
-check('Журнал: по дням, старые дни свёрнуты', /📜 События/.test(text(scr(c))) && /📅/.test(text(scr(c))));
+const evH = text(scr(c));
+check('Журнал: старые дни свёрнуты сверху, сегодня внизу открыт, внутри — новое ниже, без 📅', /<details><summary>14\.11 · 1<\/summary>[\s\S]*<p><b>16\.11<\/b> · 2<\/p><ul><li><b>05:37<\/b> — раннее<\/li><li><b>16:11<\/b> — позднее/.test(evH) && !/📅/.test(evH));
+await storage.put('log:audit', [{ at: Date.now(), by: '42', action: 'действие: check' }]);
+await bot.handleUpdate(cb('ap:laud')); c = take();
+check('Действия админов: «Owner» вместо «ты», понятное название действия', /Owner: действие: проверить сейчас/.test(text(scr(c))) && !/ты:/.test(text(scr(c))));
 await bot.handleUpdate(cb('ap:users')); c = take();
-check('Пользователи: таблица (кто, доступ, срок) и кнопки по два', /<table bordered><tr><th>Кто<\/th><th>Доступ<\/th><th>Срок<\/th>/.test(text(scr(c))));
+check('Пользователи: карточка — имя, ниже ник, ID, доступ, срок', /<tr><td>ID<\/td><td><code>\d+<\/code><\/td><\/tr><tr><td>Доступ<\/td>/.test(text(scr(c))) && /<td>Срок<\/td>/.test(text(scr(c))));
+await bot.handleUpdate(cb('ap:str')); c = take();
+check('Чужие: карточка — ник, ID, сколько раз, когда', /Писали боту без доступа/.test(text(scr(c))) && (/<td>Писал\(а\)<\/td><td>\d+ раз/.test(text(scr(c))) || /Никто/.test(text(scr(c)))));
 await bot.handleUpdate(cb('ap:export')); c = take();
 check('Экспорт: файл', c.some((x) => x.method === 'sendDocument'));
 await bot.handleUpdate(cb('ap:vacset:me:7')); take();
@@ -1854,9 +1862,35 @@ check('Без сайта: можно записать своё задание', 
   check('ИИ: в памяти чата — вопрос без текста учебника', !/Конституция/.test(JSON.stringify((await storage.get('state')).hist)));
   bot.bookTargets = tg0;
   await storage.delete('book:ogp');
+
   check('ИИ: в чате «Закончить» только у последнего ответа', c.some((x) => x.method === 'editMessageReplyMarkup') && kbOf(ans(c)).some((b) => b.callback_data === 'ai:end'));
   await bot.handleUpdate(cb('ai:end')); c = take();
   check('ИИ: «Закончить чат» — режим выключен', !(await storage.get('state')));
+  await storage.put('book:ogp', { id: 'ogp', name: 'основы_государства_и_права_10_класс.pdf', pages: ['O1', 'O2', 'O3', 'O4'], offset: 0, paras: { 11: [2, 3] },
+    target: { type: 's', id: 'ogp1', name: 'ОГП' } });
+  bot.bookTargets = async () => [{ type: 's', id: 'ogp1', name: 'ОГП', aliases: ['огп', 'основы государства и права'] }];
+  await bot.handleUpdate(msg('кратко стр 2 огп')); c = take();
+  check('ИИ: «кратко стр 2 огп» — пересказ именно этой страницы учебника', /Конституция — основной закон/.test(turns.at(-1).at(-1).content) && c.some((x) => /кратко/.test(text(x))));
+  bot.bookTargets = tg0;
+  await storage.delete('book:ogp');
+  // «ии сделай домашку по …»: последняя домашка предмета, несколько — спросит какую
+  {
+    const nT = turns.length;
+    await bot.handleUpdate(msg('ии сделай домашку по физике')); c = take();
+    let pickB = c.flatMap((x) => kbOf(x)).find((b) => /^aiw:h:/.test(b.callback_data));
+    if (pickB) { await bot.handleUpdate(cb(pickB.callback_data)); c = take(); }
+    const hwT = turns.at(-1)?.at(-1)?.content || '';
+    check('ИИ домашка: «ии сделай домашку по физике» — берёт домашку физики и делает', turns.length === nT + 1 && /домашнее задание по предмету «Физика»/.test(hwT) && c.some((x) => /📝 <b>Домашка · Физика<\/b>/.test(text(x))));
+    await storage.put('myhw:hwai1', { id: 'hwai1', subj: 'Физика', subjId: (await bot.hwSubjects()).list.find((x) => /Физика/.test(x.name)).id, date: '2026-12-01', n: 1, text: 'выучить формулы', done: false, created: 1 });
+    await bot.handleUpdate(msg('сделай домашку по физике')); c = take();
+    check('ИИ домашка: несколько домашек — спрашивает, какую (кнопки)', c.flatMap((x) => kbOf(x)).filter((b) => /^aiw:h:/.test(b.callback_data)).length >= 2);
+    const last = c.flatMap((x) => kbOf(x)).filter((b) => /^aiw:h:/.test(b.callback_data)).at(-1);
+    await bot.handleUpdate(cb(last.callback_data)); c = take();
+    check('ИИ домашка: выбрал — делает именно её', /«выучить формулы»/.test(turns.at(-1).at(-1).content));
+    await storage.delete('myhw:hwai1');
+    await bot.handleUpdate(msg('ии сделай домашку по пению')); c = take();
+    check('ИИ домашка: непонятный предмет — подсказка, ИИ не зовём', c.some((x) => /Не понял предмет/.test(text(x))));
+  }
   await bot.handleUpdate(cb('ai:chat')); take();
   await storage.put('state', { ...(await storage.get('state')), at: Date.now() - 31 * 60 * 1000 });
   const nt = turns.length;

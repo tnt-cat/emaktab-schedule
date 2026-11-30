@@ -33,6 +33,26 @@ const MEM_LABELS = [
 ];
 const memLabel = (k) => MEM_LABELS.find(([re]) => re.test(k))?.[1] || k.split(':')[0];
 
+// Карточка человека в пульте: имя жирным, ниже аккуратная таблица (ник, ID и что ещё нужно)
+const personCard = (r, rows) => `<p><b>${nameOf(r)}</b></p><table bordered>`
+  + [['Ник', r?.username ? `@${esc(r.username)}` : '—'], ['ID', `<code>${esc(String(r?.id ?? '—'))}</code>`], ...rows]
+    .map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('') + '</table>';
+// Журналы и версия: по дням как в чате — старые дни свёрнуты сверху, сегодня открыт внизу, внутри дня по времени (новое ниже)
+const byDays = (items) => { // items: [{ at, html }] в любом порядке
+  const days = new Map();
+  for (const x of [...items].sort((a, b) => a.at - b.at)) {
+    const day = fmtT(x.at).split(' ')[0];
+    if (!days.has(day)) days.set(day, []);
+    days.get(day).push(`<li>${x.html}</li>`);
+  }
+  const list = [...days];
+  return list.map(([day, ls], i) => (i === list.length - 1
+    ? `<p><b>${day}</b> · ${ls.length}</p><ul>${ls.join('')}</ul>`
+    : `<details><summary>${day} · ${ls.length}</summary><ul>${ls.join('')}</ul></details>`)).join('');
+};
+// понятные названия действий пульта (в журнале раньше писалось «действие: check»)
+const ACT_NAMES = { check: 'проверить сейчас', relogin: 'войти заново', cache: 'очистить кэш', digest: 'сводка сейчас', logout: 'выйти из eMaktab' };
+
 const nameOf = (r) => esc(r?.name || r?.username || r?.id || '—');
 const kbSize = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1).replace('.', ',')} МБ` : `${Math.max(1, Math.round(n / 1024))} КБ`);
 
@@ -571,8 +591,7 @@ export const adminMethods = {
       case 'users': {
         const list = Object.values(users);
         const html = `<p><b>👥 Пользователи с доступом · ${list.length}</b></p>`
-          + (list.length ? `<table bordered><tr><th>Кто</th><th>Доступ</th><th>Срок</th></tr>${list.map((r) => `<tr><td><b>${nameOf(r)}</b>${r.username ? `<br>@${esc(r.username)}` : ''}</td>`
-            + `<td>${r.mode === 'nosite' ? '📝 без сайта' : '📒 дневник'}</td><td>${r.until ? `⏳ ${leftText(r.until)}` : 'бессрочно'}</td></tr>`).join('')}</table>`
+          + (list.length ? list.map((r) => personCard(r, [['Доступ', r.mode === 'nosite' ? '📝 без сайта' : '📒 дневник'], ['Срок', r.until ? `⏳ ${leftText(r.until)}` : 'бессрочно']])).join('')
             : '<p>Пока никого.</p>')
           + '<p><i>Нажми на человека — срок, частота, каникулы, данные.</i></p>';
         const rows = pairs(list.map((r) => btn(`${r.mode === 'nosite' ? '📝' : '📒'} ${r.name || r.id}`.slice(0, 40), `ap:u:${r.id}`)));
@@ -747,8 +766,7 @@ export const adminMethods = {
         const blocked = (await this.s.get('blocked')) || {};
         const list = Object.values(st).filter((s) => !users[s.id]).sort((x, y) => y.last - x.last).slice(0, 20);
         const html = `<p><b>🚪 Писали боту без доступа · ${list.length}</b></p>`
-          + (list.length ? `<table bordered><tr><th>Кто</th><th>Раз</th><th>Последний</th></tr>${list.map((s) => `<tr><td>${blocked[s.id] ? '⛔ ' : ''}<b>${nameOf(s)}</b>`
-            + `${s.username ? `<br>@${esc(s.username)}` : ''}<br><code>${s.id}</code></td><td>${s.count}</td><td>${fmtT(s.last)}</td></tr>`).join('')}</table>`
+          + (list.length ? list.map((x) => personCard(x, [['Писал(а)', `${x.count} раз`], ['Последний раз', fmtT(x.last)], ...(blocked[x.id] ? [['', '⛔ заблокирован(а)']] : [])])).join('')
             : '<p>Никто.</p>')
           + '<p><i>Нажми на человека — дать доступ или заблокировать.</i></p>';
         const rows = pairs(list.map((s) => btn(`${blocked[s.id] ? '⛔ ' : ''}${s.name || s.username || s.id}`.slice(0, 40), `ap:card:${s.id}`)));
@@ -839,9 +857,12 @@ export const adminMethods = {
         let monthTotal = 0;
         for (const d of Object.values(st)) { monthTotal += d.total; for (const [k, v] of Object.entries(d.src)) sum[k] = (sum[k] || 0) + v; }
         const label = (k) => (k === 'owner' ? 'Ты' : k === 'cron' ? 'Проверки по расписанию' : k === 'books' ? 'Книги' : k === 'deploy' ? 'Обновления бота'
-          : k.startsWith('u:') ? (users[k.slice(2)] ? nameOf(users[k.slice(2)]) : 'Чужие') : esc(k));
-        const merged = {};
-        for (const [k, v] of Object.entries(sum)) merged[label(k)] = (merged[label(k)] || 0) + v;
+          : k.startsWith('u:') ? (users[k.slice(2)] ? 'Пользователи' : 'Чужие') : esc(k));
+        const merged = {}, perUser = {};
+        for (const [k, v] of Object.entries(sum)) {
+          merged[label(k)] = (merged[label(k)] || 0) + v;
+          if (k.startsWith('u:') && users[k.slice(2)]) perUser[nameOf(users[k.slice(2)])] = (perUser[nameOf(users[k.slice(2)])] || 0) + v;
+        }
         const share = (v) => { const q = (v / (monthTotal || 1)) * 100; return q < 1 ? '&lt;1%' : `${Math.round(q)}%`; };
         const trs = Object.entries(merged).sort((x, y) => y[1] - x[1]).map(([k, v]) => `<tr><td>${k}</td><td>${v.toLocaleString('ru')}</td><td>${share(v)}</td></tr>`).join('');
         const pct = ((today.total / LIMIT_DAY) * 100).toFixed(1).replace('.', ',');
@@ -849,31 +870,27 @@ export const adminMethods = {
           + `<table bordered><tr><td>Сегодня</td><td><b>${today.total.toLocaleString('ru')}</b> из ${LIMIT_DAY.toLocaleString('ru')} · ${pct}%</td></tr>`
           + `<tr><td>За месяц</td><td><b>${monthTotal.toLocaleString('ru')}</b></td></tr></table>`
           + (trs ? `<p><b>Кто потратил за месяц</b></p><table bordered><tr><th>Кто</th><th>Запросов</th><th>Доля</th></tr>${trs}</table>` : '')
+          + (Object.keys(perUser).length ? `<details><summary>Пользователи — по каждому</summary><table bordered>${Object.entries(perUser).sort((x, y) => y[1] - x[1])
+            .map(([k, v]) => `<tr><td>${k}</td><td>${v.toLocaleString('ru')}</td></tr>`).join('')}</table></details>` : '')
           + '<blockquote>Бесплатный лимит Cloudflare — 100 000 запросов в день, сбрасывается каждый день.</blockquote>', [back]);
       }
       case 'mem': {
         const GB = 1024 ** 3;
         const pct = (part, whole) => { const p = (part / whole) * 100; return p < 1 ? '&lt;1%' : `${Math.round(p)}%`; };
-        // одна группа: «▸ 🔎 Поиск по книгам — 7,7 МБ · 86%», внутри — из чего она (по книгам, неделям, словам…)
-        const group = (name, bytes, sum, parts) => {
-          const list = Object.entries(parts || {}).sort((x, y) => y[1].bytes - x[1].bytes);
-          const top = list.slice(0, 12).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.n > 1 ? v.n : ''}</td><td>${kbSize(v.bytes)}</td></tr>`).join('');
-          const more = list.length > 12 ? `<p><i>и ещё ${list.length - 12}</i></p>` : '';
-          return `<details><summary>${name} — <b>${kbSize(bytes)}</b> · ${pct(bytes, sum)}</summary>`
-            + (top ? `<table bordered><tr><th>Что</th><th>Шт.</th><th>Размер</th></tr>${top}</table>${more}` : '<p>—</p>') + '</details>';
-        };
-        const groupsHtml = (m) => {
+        // что внутри бота: все части одной таблицей (без своих открывашек у каждой)
+        const inside = (m) => {
           const sum = Object.values(m.groups).reduce((a, b) => a + b, 0) || 1;
-          return Object.entries(m.groups).filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1]).map(([k, v]) => group(k, v, sum, m.parts?.[k])).join('');
+          const rows = Object.entries(m.groups).filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1])
+            .map(([k, v]) => `<tr><td>${k}</td><td>${kbSize(v)}</td><td>${pct(v, sum)}</td></tr>`).join('');
+          return rows ? `<table bordered><tr><th>Что</th><th>Размер</th><th>Доля</th></tr>${rows}</table>` : '<p>—</p>';
         };
         const mine = await this.memoryData(this.dbSize?.());
         let html = '<p><b>💾 Память бота</b></p>'
-          + `<table bordered><tr><td>Твой бот</td><td><b>${kbSize(mine.total)}</b> из 1 ГБ · ${pct(mine.total, GB)}</td></tr></table>`
-          + '<p><b>Из чего состоит</b> — нажми, чтобы раскрыть</p>' + groupsHtml(mine);
+          + `<details><summary>Твой бот — <b>${kbSize(mine.total)}</b> из 1 ГБ · ${pct(mine.total, GB)}</summary>${inside(mine)}</details>`;
         const others = [];
         for (const [id, r] of Object.entries(users)) {
           const m = await this.users(id, r).userMemory().catch(() => null);
-          if (m) others.push(`<details><summary>👤 ${nameOf(r)} — <b>${kbSize(m.total)}</b> · ${pct(m.total, GB)}</summary>${groupsHtml(m) || '<p>—</p>'}</details>`);
+          if (m) others.push(`<details><summary>👤 ${nameOf(r)} — <b>${kbSize(m.total)}</b> · ${pct(m.total, GB)}</summary>${inside(m)}</details>`);
         }
         if (others.length) html += '<p><b>Пользователи</b> — у каждого свой 1 ГБ</p>' + others.join('');
         return showRich(html, [back]);
@@ -885,18 +902,9 @@ export const adminMethods = {
         const key = { lerr: 'log:err', lev: 'log:ev', laud: 'log:audit' }[act];
         const list = ((await this.s.get(key)) || []).slice(0, 40);
         const admins = await this.getAdmins();
-        const who = (id) => (id === this.owner ? 'ты' : id === 'github' ? 'GitHub' : nameOf(admins[id] || { id }));
-        // по дням: сегодняшний (последний) день раскрыт, остальные свёрнуты
-        const byDay = new Map();
-        for (const x of list) {
-          const day = fmtT(x.at).split(' ')[0];
-          const line = `<li><b>${localHM(x.at)}</b> — ${act === 'lerr' ? `<b>${esc(x.where)}</b>: ${esc(x.msg)}` : act === 'laud' ? `${who(x.by)}: ${esc(x.action)}` : esc(x.text)}</li>`;
-          if (!byDay.has(day)) byDay.set(day, []);
-          byDay.get(day).push(line);
-        }
-        const days = [...byDay].map(([day, ls], i) => (i === 0
-          ? `<p><b>📅 ${day}</b> · ${ls.length}</p><ul>${ls.join('')}</ul>`
-          : `<details><summary>📅 ${day} · ${ls.length}</summary><ul>${ls.join('')}</ul></details>`)).join('');
+        const who = (id) => (id === this.owner ? 'Owner' : id === 'github' ? 'GitHub' : `admin ${admins[id]?.username ? `@${esc(admins[id].username)}` : nameOf(admins[id] || { id })}`);
+        const human = (t) => esc(String(t || '')).replace(/действие: (\w+)/, (m0, k) => `действие: ${ACT_NAMES[k] || k}`);
+        const days = byDays(list.map((x) => ({ at: x.at, html: `<b>${localHM(x.at)}</b> — ${act === 'lerr' ? `<b>${esc(x.where)}</b>: ${esc(x.msg)}` : act === 'laud' ? `${who(x.by)}: ${human(x.action)}` : esc(x.text)}` })));
         return showRich(`<p><b>📜 ${{ lerr: 'Ошибки', lev: 'События', laud: 'Действия админов' }[act]}</b></p>${days || '<p>Пусто.</p>'}`, [[btn('◀ Журналы', 'ap:logs')]]);
       }
 
@@ -924,7 +932,7 @@ export const adminMethods = {
         } else if (a === 'logout') {
           await this.s.delete('jar'); await this.s.delete('auth'); msg = '🚪 Сессию eMaktab стёр — бот войдёт заново при следующей проверке.';
         }
-        await this.audit(chatId, `действие: ${a}`);
+        await this.audit(chatId, `действие: ${ACT_NAMES[a] || a}`);
         await this.tg.send(chatId, msg);
         return true;
       }
@@ -986,20 +994,20 @@ export const adminMethods = {
         let log = '';
         if (this.env.GH_TOKEN) {
           try {
-            const r = await this.http(`${this.env.GH_API || 'https://api.github.com'}/repos/${this.env.GH_REPO}/commits?per_page=10`, {
+            const r = await this.http(`${this.env.GH_API || 'https://api.github.com'}/repos/${this.env.GH_REPO}/commits?per_page=40`, {
               headers: { Authorization: `Bearer ${this.env.GH_TOKEN}`, Accept: 'application/vnd.github+json', 'User-Agent': 'emaktab-bot' },
             });
             const list = await r.json();
             // «Книги: что-то» → часть жирным; когда — по Ташкенту
-            log = list.map((c) => {
+            log = byDays(list.map((c) => {
               const t = esc(c.commit.message.split('\n')[0].slice(0, 120));
               const m = t.match(/^([А-ЯЁA-Z][^:]{1,20}):\s*(.+)$/);
-              return `<tr><td>${fmtT(c.commit.author?.date || c.commit.committer?.date)}</td><td>${m ? `<b>${m[1]}</b>: ${m[2]}` : t}</td></tr>`;
-            }).join('');
+              return { at: Date.parse(c.commit.author?.date || c.commit.committer?.date) || 0, html: m ? `<b>${m[1]}</b>: ${m[2]}` : t };
+            }));
           } catch { log = ''; }
         }
         return showRich(`<p><b>🏷 Версия</b> <code>${esc((this.env.GIT_SHA || '—').slice(0, 7))}</code>${this.env.DEPLOYED_AT ? ` · выложена ${esc(this.env.DEPLOYED_AT.replace('_', ' '))}` : ''}</p>`
-          + `<p><b>Последние изменения</b></p>${log ? `<table bordered><tr><th>Когда</th><th>Что</th></tr>${log}</table>` : '<p>—</p>'}`, [back]);
+          + `<p><b>Что нового — по дням</b></p>${log || '<p>—</p>'}`, [back]);
       }
       default:
         return this.adminAction(chatId, role, 'ap:home', msgId);

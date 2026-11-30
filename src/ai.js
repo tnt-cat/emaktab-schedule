@@ -2,7 +2,8 @@
 // на любой вопрос»): «💬 Чат с ИИ» (кнопка), «вопрос: …» / «ии …», «кратко п24 рус», ответ свайпом на сообщение ИИ.
 // Чат помнит последние 6 вопросов и ответов. Если в вопросе есть тема учебника («11 тему по огп») — ИИ получает её текст.
 // Лимит общий на всех пользователей бота и сбрасывается в 00:00 UTC (как и бесплатные «нейроны» Cloudflare).
-import { esc } from './render.js';
+import { esc, subjName } from './render.js';
+import { todayISO, addDays, shortHuman } from './time.js';
 import { parseBookText, qCode, qDecode, prettyName } from '../books/books.js';
 
 const kb = (rows) => ({ inline_keyboard: rows });
@@ -14,6 +15,21 @@ export const AI_MODELS = {
   fast: { id: '@cf/qwen/qwen3.8-27b', name: 'Быстрая', limit: 40, extra: { chat_template_kwargs: { enable_thinking: false } } },
   smart: { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', name: 'Умная', limit: 20 },
 };
+// «сделай домашку по русскому» → «русский»: предмет из дательного падежа в обычную форму
+export function nomSubj(t) {
+  return String(t).trim().toLowerCase().split(/\s+/).map((w) => w
+    .replace(/ому$/, 'ий').replace(/ей$/, 'ая')
+    .replace(/([кртнлм])е$/, '$1а').replace(/ии$/, 'ия')).join(' ');
+}
+// «ии сделай домашку по русскому», «реши дз по алгебре», «домашку по физике сделай» → предмет
+export function parseHwAi(text) {
+  const t = String(text || '').trim().replace(/^(?:ии|и-и|ai)\s*[:,.!?—-]?\s*/i, '');
+  const HW = '(?:домашк(?:ой|[ауие])|дз|д\\/з|домашнее\\s+задание)';
+  const m = t.match(new RegExp(`^(?:сделай|реши|выполни|помоги\\s+(?:с|сделать))\\s+(?:мне\\s+)?${HW}\\s+(?:по\\s+)?(.{2,40}?)[.!?]*$`, 'i'))
+    || t.match(new RegExp(`^${HW}\\s+по\\s+(.{2,40}?)\\s+(?:сделай|реши|выполни)[.!?]*$`, 'i'));
+  return m ? nomSubj(m[1]) : null;
+}
+
 const utcDay = () => new Date().toISOString().slice(0, 10);
 const CHAT_KEEP = 12; // чат помнит последние 6 вопросов и 6 ответов (ответы в памяти — укороченные, чтобы беречь лимит)
 const KEEP_ANSWER = 600;
@@ -222,6 +238,13 @@ export const aiMethods = {
   },
 
   async onAiText(text) {
+    const hwSubj = parseHwAi(text);
+    if (hwSubj) {
+      if (!this.env.AI) return void await this.reply('🤖 ИИ пока не подключён.') || true;
+      this.keepMsg = true;
+      await this.aiHomeworkStart(hwSubj);
+      return true;
+    }
     const p = this.parseAi(text);
     if (!p) return false;
     if (!this.env.AI) return void await this.reply('🤖 ИИ пока не подключён.') || true;
@@ -255,6 +278,83 @@ export const aiMethods = {
     if (r.error) return void await this.reply(`⚠️ ИИ не ответил: ${esc(String(r.error.message || r.error).slice(0, 150))}`);
     if (r.limit) return void await this.reply(await this.aiLimitText(r));
     await this.reply(`🤖 <b>${esc(name)} · ${esc(bt.title)}</b>\n\n${aiHtml(r.text)}${this.aiFoot(r)}`);
+  },
+
+  // ---------- «ИИ, сделай домашку по русскому» ----------
+  // Берём последнюю домашку предмета (с сайта и свою записанную); несколько — спрашиваем, какую.
+  async aiHomeworkStart(subjQ) {
+    if (this.nosite) return void await this.reply('📖 Домашку с сайта бот не видит — в режиме без сайта ИИ её не сделает.');
+    let list;
+    try { list = (await this.hwSubjects()).list; } catch (e) { return void await this.reply('⚠️ Не получилось открыть расписание — попробуй позже.'); }
+    const pick = this.pickHwSubject(subjQ, list);
+    if (!pick) return void await this.reply(`🤔 Не понял предмет «${esc(subjQ)}». Пиши так: <b>ии сделай домашку по русскому</b>`);
+    if (pick.hit.length > 1) {
+      return void await this.reply('📖 По какому предмету?', kb(pick.hit.slice(0, 6).map((x) => [btn(subjName(x.name), `aiw:s:${x.id}`)])));
+    }
+    return this.aiHomeworkPick(pick.hit[0].id);
+  },
+
+  // Домашки предмета: впереди (на ближайшие уроки) — все; если впереди нет — последняя из прошлых
+  async aiHomeworkList(subjId) {
+    const t = todayISO();
+    const { days } = await this.getDays(addDays(t, -14), addDays(t, 13));
+    const all = [];
+    for (const iso of Object.keys(days).sort()) {
+      for (const l of days[iso].lessons || []) {
+        if (String(l.subjId) === String(subjId) && (l.hw || '').trim()) all.push({ date: iso, subj: l.subj, text: l.hw.trim() });
+      }
+    }
+    for (const h of (await this.s.list({ prefix: 'myhw:' })).values()) {
+      if (String(h.subjId) === String(subjId) && !h.done && h.text) all.push({ date: h.date, subj: h.subj, text: h.text, own: true });
+    }
+    const seen = new Set();
+    const uniq = all.filter((x) => !seen.has(`${x.date}|${x.text}`) && seen.add(`${x.date}|${x.text}`)).sort((a, b) => (a.date < b.date ? -1 : 1));
+    const ahead = uniq.filter((x) => x.date >= t);
+    return ahead.length ? ahead : uniq.slice(-1);
+  },
+
+  async aiHomeworkPick(subjId) {
+    const list = await this.aiHomeworkList(subjId);
+    if (!list.length) return void await this.reply('📖 По этому предмету домашки не нашёл (ни на сайте, ни записанной).');
+    if (list.length === 1) return this.aiHomework(list[0]);
+    await this.s.put('aihw', list.slice(0, 5));
+    await this.reply(`📖 <b>${esc(subjName(list[0].subj))}</b> — какую домашку сделать?`,
+      kb(list.slice(0, 5).map((x, i) => [btn(`${shortHuman(x.date)} · ${x.text}`.slice(0, 60), `aiw:h:${i}`)])));
+  },
+
+  // Сделать: текст задания + (если нашлась книга и страница/параграф/упражнение) текст учебника
+  async aiHomework(item) {
+    await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
+    const subj = subjName(item.subj);
+    let book = null; let bt = null;
+    if (!this.lite && this.books) {
+      try {
+        const P = parseBookText(item.text);
+        const q = P?.qs?.find((x) => x.para || x.from || x.chapter);
+        const words = String(item.subj).toLowerCase().replace(/[.\-]/g, ' ').split(/\s+/).filter((w) => w.length >= 2);
+        if (q && words.length) {
+          const books = (await this.books()).filter((b) => b.kind !== 'collection');
+          const m = this.matchTargets(await this.bookTargets(), words);
+          const found = m.hits.flatMap((h) => books.filter((b) => b.target?.type === h.type && String(b.target.id) === String(h.id)));
+          if (found.length === 1) {
+            const r = await this.bookText(found[0], q, 7000).catch(() => ({ error: true }));
+            if (!r.error) { book = found[0]; bt = r; }
+          }
+        }
+      } catch (e) { /* без учебника */ }
+    }
+    const name = book ? book.target?.name || book.name : '';
+    const content = `Ученик просит сделать домашнее задание по предмету «${subj}» (к ${shortHuman(item.date)}): «${item.text}».\n`
+      + (bt ? `Ниже — текст учебника «${name}» (${bt.title}): упражнения и вопросы бери оттуда.\n` : 'Текста учебника нет. Если без него задание не сделать — коротко скажи, какая страница или упражнение нужны.\n')
+      + 'Сделай задание полностью и дай готовый ответ: каждое упражнение или вопрос отдельно, по номерам. '
+      + 'Если надо вставить буквы или слова — перепиши предложения уже исправленными. Если задача — решение по шагам и ответ. Без вступлений.'
+      + (bt ? `\n\nТЕКСТ:\n${bt.text}` : '');
+    const r = await this.aiAsk(content, { max: 1200 }).catch((e) => ({ error: e }));
+    if (r.error) return void await this.reply(this.aiErr(r.error));
+    if (r.limit) return void await this.reply(await this.aiLimitText(r));
+    const head = `📝 <b>Домашка · ${esc(subj)}</b> · к ${shortHuman(item.date)}\n<i>${esc(item.text)}</i>\n`
+      + (bt ? `📚 <i>по учебнику: ${esc(name)} · ${esc(bt.title)}</i>\n` : '') + '\n';
+    await this.aiSend(head + aiHtml(r.text) + this.aiFoot(r), r, `Домашка по предмету ${subj}: ${item.text}`);
   },
 
   // Книга и место по тексту «п24 рус» (как обычный запрос к книге). Несколько книг — спросит кнопками.
@@ -312,7 +412,8 @@ export const aiMethods = {
       + '<b>Как позвать</b>\n<blockquote expandable>💬 <b>Чат с ИИ</b> — разговор, помнит 6 вопросов и ответов\n'
       + '<b>вопрос: почему небо голубое</b> — один ответ\n'
       + 'ответь свайпом на сообщение ИИ — уточнить тот же ответ'
-      + `${this.lite ? '' : '\n<b>расскажи 11 тему по огп</b> — ИИ читает тему из учебника\n<b>кратко п24 рус</b> — пересказ темы'}</blockquote>`;
+      + '\n<b>ии сделай домашку по русскому</b> — берёт последнюю домашку предмета и делает её'
+      + `${this.lite ? '' : '\n<b>расскажи 11 тему по огп</b> — ИИ читает тему из учебника\n<b>кратко п24 рус</b>, <b>кратко стр 51 рус</b> — пересказ темы или страницы'}</blockquote>`;
     return { text, markup: kb([[btn(mark('fast'), 'ai:m:fast'), btn(mark('smart'), 'ai:m:smart')], [btn('💬 Чат с ИИ', 'ai:chat')], [btn('◀ Учёба', 'lv:study')]]) };
   },
 
@@ -336,6 +437,15 @@ export const aiMethods = {
         if (r?.ok !== false) return a === 'm' ? `Модель: ${AI_MODELS[b]?.name}` : true;
       }
       await this.reply(sc.text, sc.markup);
+      return true;
+    }
+    if (kind === 'aiw') { // домашка: выбрали предмет (s) или какую домашку (h)
+      if (msgId) await this.tg.call('deleteMessage', { chat_id: this.owner, message_id: msgId }).catch(() => {});
+      if (a === 's') { await this.aiHomeworkPick(b); return true; }
+      const list = (await this.s.get('aihw')) || [];
+      if (!list[Number(b)]) return 'Запрос устарел — напиши ещё раз';
+      await this.s.delete('aihw');
+      await this.aiHomework(list[Number(b)]);
       return true;
     }
     if (kind === 'aib') { // выбрали книгу для задания
