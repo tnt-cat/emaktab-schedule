@@ -2029,6 +2029,8 @@ check('Без сайта: можно записать своё задание', 
   check('Итог из /test: оценки значками', c.some((x) => /Итог/.test(text(x)) && /emoji-id="E/.test(text(x))));
   await storage.put('word:wd1', { id: 'wd1', w: 'apple', tr: 'яблоко', lang: 'en', box: 3, due: '2099-01-01', ok: 1, bad: 0 });
   await storage.put('origin', 'https://bot.example');
+  { const { CHECKS } = await import('../src/checks.js');
+    if (!CHECKS.items.some((x) => x[0] === 'wdigest')) CHECKS.items.push(['wdigest', 'Сводка сейчас', { main: 'digest' }]); }
   await bot.handleUpdate(tcb('tst:i:wdigest')); take();
   await bot.handleUpdate(tcb('tst:run:wdigest')); c = take();
   const wdb = c.flatMap((x) => kbOf(x)).find((b) => b.web_app && /pack=1/.test(b.web_app.url));
