@@ -16,11 +16,12 @@ const CHANNEL_HELP = 'Как подключить канал:\n1. Создай �
 export const BOOKS_LIMIT = 2 * 1024 ** 3; // 2 ГБ на все книги
 // Версия обработки книг (book.py, rules.py, library.py). Поменял обработку — подними: после выкладки бот САМ
 // перечитает все книги (тихо, одно сообщение в конце), владельцу не нужно жать «🔄 Обновить все книги».
-export const BOOK_V = '29.11-t';
+export const BOOK_V = '30.11';
 // Какие книги перечитать при этой версии (владелец, 30.11: «не запускай проверку всех книг, а только тех, с которыми
 // следует поработать; все — только когда накопились задачи, и предупреждать меня»). Пусто — все книги.
-// 29.11-t: упражнения-формулы — алгебра и геометрия.
-export const BOOK_V_ONLY = ['mx233f63hh3', 'mx233hhybt1'];
+// 29.11-t: упражнения-формулы — алгебра и геометрия. 30.11: конец темы без колонтитула — биология (жалоба «не то»);
+// остальные книги получат это при следующем общем перечитывании.
+export const BOOK_V_ONLY = ['mwko475ax3p'];
 // каналов для картинок (основной + дополнительные): Telegram ограничивает скорость в каждом канале отдельно
 export const MAX_CHANNELS = 10;
 const TG_LIMIT = 20 * 1024 * 1024;        // столько бот может скачать из Telegram
@@ -105,10 +106,11 @@ function kwOf(word, nextIsNum) {
 // Кнопки под картинкой ответа: «👍» (нажата — «👍 ✓», ещё раз — снимается) и «❌ не то» (с подтверждением)
 export const answerKb = (tok, liked) => kb([[btn(liked ? '👍 ✓' : '👍', `blk:${tok}`), btn('❌ не то', `bnt:${tok}`)]]);
 
-export function iconQueries(text, isIcon) {
+export function iconQueries(text, isIcon, { hw = false } = {}) {
   const t0 = norm(text);
-  // «п2 вопросы», «№5», «упр 3», «тема…» — не про значки; без «стр/страница» — тоже (30.11: «п2 вопросы узб» стало страницей 2)
-  if (/[§№]|(?:^|\s)(?:п|пар|параграф|тема|урок|упр|номер|задани[еяй]|задач[аи])\.?(?:\s|\d|$)/.test(t0)) return [];
+  // «п2 вопросы», «№5», «упр 3», «тема…» — не про значки; без «стр/страница» — тоже (30.11: «п2 вопросы узб» стало страницей 2).
+  // В тексте домашки из дневника («стр 62 упр. ручка, дом») такие слова бывают — там их пропускаем (hw)
+  if (!hw && /[§№]|(?:^|\s)(?:п|пар|параграф|тема|урок|упр|номер|задани[еяй]|задач[аи])\.?(?:\s|\d|$)/.test(t0)) return [];
   if (!/(?:^|\s)(?:стр|страниц[аеуы]?|с|bet|page)\.?(?:\s|\d)/.test(t0)) return [];
   const toks = [...t0.matchAll(/(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?|([a-zа-яё]+)/g)];
   const out = [];
@@ -1770,12 +1772,14 @@ export const bookMethods = {
     if (!book) return 'nobook';
     const qs = parseRefs(text);
     if (!qs.length) return 'norefs';
-    // «стр 51 домик» в тексте задания
-    const words = norm(text).split(' ');
-    const iconWord = (book.icons || []).flatMap((ic) => ic.names || []).find((n) => words.includes(n));
-    if (iconWord) for (const q of qs) if (!q.task && (q.para || q.from)) q.icon = iconWord;
+    // «стр 62 ручка, дом» в тексте домашки — каждый значок своим запросом к своей странице (30.11, владелец: в обычном
+    // запросе «дом» находился, а в домашке — нет: брался только первый значок для всех страниц)
+    const names = (book.icons || []).flatMap((ic) => ic.names || []).filter((n) => !QWORD.test(n));
+    const isIcon = (w) => names.some((n) => n === w || (w.length >= 3 && (n.startsWith(w) || w.startsWith(n))));
+    const iq = names.length ? iconQueries(text, isIcon, { hw: true }) : [];
+    this.bntRaw = `домашка: ${String(text).slice(0, 140)}`;
     let sent = false;
-    for (const q of qs) sent = (await this.sendBookQuery(book, q)) || sent;
+    for (const q of (iq.length ? iq : qs)) sent = (await this.sendBookQuery(book, q)) || sent;
     return sent ? 'sent' : 'none';
   },
 

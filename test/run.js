@@ -1050,6 +1050,11 @@ await bot.handleUpdate(msg('стр 3 дом 2')); c = take();
 check('«стр 3 дом 2» → второе задание с домиком (без предмета, по значку)', photosOf(c).join() === 'I3');
 await bot.handleUpdate(msg('стр 3 перо, дом 1-2')); c = take();
 check('«стр 3 перо, дом 1-2» — части через запятую наследуют страницу', photosOf(c).join() === 'I1,I2,I3');
+{ // домашка из дневника «стр 3 ручка, дом» — материалы: и перо, и дом (30.11: в домашке «дом» не находился)
+  const nbk = await storage.get(`book:${nb.id}`);
+  await bot.sendPagesForText(nbk.target.type, nbk.target.id, 'Стр. 3 упр. ручка, дом'); c = take();
+  check('Домашка «Стр. 3 упр. ручка, дом» → и перо, и оба дома', photosOf(c).join() === 'I1,I2,I3');
+}
 await bot.handleUpdate(msg('рус стр 3 №1')); c = take();
 check('«рус стр 3 №1» в книге со значками → первое на странице', c[0]?.payload.photo === 'I1');
 await bot.handleUpdate(msg('рус №1')); c = take();
@@ -2056,27 +2061,29 @@ check('Без сайта: можно записать своё задание', 
   await bot.handleUpdate(tcb('tst:gc')); c = take();
   await bot.handleUpdate(msg('в целом удобно')); c = take();
   check('Общий комментарий — на GitHub в своём разделе', /## Общие комментарии[\s\S]*в целом удобно/.test(md()));
-  // книги — отдельный раздел /test со своим файлом на GitHub
+  // книги — отдельный раздел /test со своим файлом на GitHub (пункт — первый с запросом «say», какой бы ни был в этой версии)
+  const { BOOK_CHECKS } = await import('../books/checks.js');
+  const [BK, BKT] = BOOK_CHECKS.items.find(([, , r]) => r?.say);
   await bot.handleUpdate(tcb('tst:menu')); c = take();
   check('/test: отдельная кнопка «📚 Книги»', ed(c).some((x) => kbOf(x).some((b) => b.callback_data === 'tst:list:books')) && !ed(c).some((x) => /п24/.test(text(x))));
   await bot.handleUpdate(tcb('tst:list:books')); c = take();
-  check('Книги: свой список пунктов', ed(c).some((x) => /Книги/.test(text(x)) && /п2 вопросы узб/.test(text(x)) && kbOf(x).some((b) => b.callback_data === 'tst:gc:books')));
-  await bot.handleUpdate(tcb('tst:i:bkq2')); c = take();
-  check('Книги: пункт → «▶️ Проверить», «◀ Список» ведёт в книги', ed(c).some((x) => kbOf(x).some((b) => b.callback_data === 'tst:run:bkq2') && kbOf(x).some((b) => b.callback_data === 'tst:list:books')));
-  await bot.handleUpdate(tcb('tst:run:bkq2')); c = take();
+  check('Книги: свой список пунктов', ed(c).some((x) => /Книги/.test(text(x)) && text(x).includes(BKT.slice(0, 20).replace(/</g, '&lt;')) && kbOf(x).some((b) => b.callback_data === 'tst:gc:books')));
+  await bot.handleUpdate(tcb(`tst:i:${BK}`)); c = take();
+  check('Книги: пункт → «▶️ Проверить», «◀ Список» ведёт в книги', ed(c).some((x) => kbOf(x).some((b) => b.callback_data === `tst:run:${BK}`) && kbOf(x).some((b) => b.callback_data === 'tst:list:books')));
+  await bot.handleUpdate(tcb(`tst:run:${BK}`)); c = take();
   check('Книги: «▶️ Проверить» пишет запрос твоему боту, ответ уберётся после отметки', c.some((x) => x.method === 'sendMessage' && String(x.payload.chat_id) === '42') && ((await storage.get('tstJunk')) || []).length > 0);
   server.gh.length = 0;
-  await bot.handleUpdate(tcb('tst:ok:bkq2')); c = take();
+  await bot.handleUpdate(tcb(`tst:ok:${BK}`)); c = take();
   check('Книги: отметка — в файл checks/books/…', server.gh.some((g) => g.method === 'PUT' && /checks\/books\//.test(g.path)) && !server.gh.some((g) => g.method === 'PUT' && /checks\/[^b]/.test(g.path)));
   await bot.handleUpdate(tcb('tst:gc:books')); c = take();
   await bot.handleUpdate(msg('книги грузятся долго')); c = take();
   check('Книги: общий комментарий — в файле книг', /Проверка книг[\s\S]*## Общие комментарии[\s\S]*книги грузятся долго/.test(md()));
   // длинный комментарий: Telegram режет на части — склеиваются в один; короткий — дальше обычные сообщения
-  await bot.handleUpdate(tcb('tst:cm:bkq2')); c = take();
+  await bot.handleUpdate(tcb(`tst:cm:${BK}`)); c = take();
   const long1 = 'а'.repeat(4000), long2 = 'хвост комментария';
   await bot.handleUpdate(msg(long1)); c = take();
   await bot.handleUpdate(msg(long2)); c = take();
-  const bc = (await bot.checkRes('books')).bkq2?.c || '';
+  const bc = (await bot.checkRes('books'))[BK]?.c || '';
   check('Комментарий: длинный (4000+) и его продолжение — одним комментарием, целиком', bc.length === 4000 + 1 + long2.length && bc.endsWith(long2)
     && !(await storage.get('tstwait')));  // после короткого хвоста ожидание закончилось
   await storage.delete('tstwait');

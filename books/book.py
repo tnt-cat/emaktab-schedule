@@ -1235,7 +1235,12 @@ def crop_parts(pages, parts, lines=None):
             f = cut("head", k, part["head"][0], part["head"][1], 1.0, f"{WORK}/pp/{safe}-h.jpg")
             if f: files.append((k, "head", f))
         if part["tail"]:
-            f = cut("tail", k, part["tail"][0], 0.0, part["tail"][1], f"{WORK}/pp/{safe}-t.jpg")
+            # конец темы сверху следующей страницы — без колонтитула: в нём название СЛЕДУЮЩЕЙ темы (биология 10, стр. 59:
+            # «2.7. Практическое занятие…» над вопросами «Синтез», «Оценка» темы 2.6 — владелец решил, что прислан кусок 2.7)
+            tp = part["tail"][0]
+            body = [l for l in (lines or {}).get(tp, []) if 0.06 < l[1] < part["tail"][1] and l[0] < 0.35 and len(l[4].strip()) >= 15]
+            top = max(0.0, min(l[1] for l in body) - 0.008) if body else 0.0
+            f = cut("tail", k, tp, top, part["tail"][1], f"{WORK}/pp/{safe}-t.jpg")
             if f: files.append((k, "tail", f))
         for j, (pg, y0, y1, x0, x1) in enumerate(part["q"]):
             f = cut("q", k, pg, y0, y1, f"{WORK}/pp/{safe}-q{j}.jpg", x0, x1)
