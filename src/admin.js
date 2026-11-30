@@ -15,6 +15,24 @@ const fmtT = (ts) => {
   if (!Number.isFinite(t)) return '—';
   return `${ddmm(new Date(t + 5 * 3600e3).toISOString().slice(0, 10))} ${localHM(t)}`;
 };
+// Что за запись в памяти — по началу ключа (для подробностей в «💾 Память»)
+const MEM_LABELS = [
+  [/^week:/, 'недели расписания'], [/^(q\d*|qx\d*):|^quarter/, 'оценки за четверти'], [/^ctx/, 'данные дневника'],
+  [/^(seenMarks|lastScores)/, 'просмотренные оценки'], [/^(snap|old):/, 'старые снимки расписания'], [/^(lastCheck|lastGradesCheck)/, 'время проверок'],
+  [/^myhw:/, 'своя домашка'], [/^(hw:|hwstate|hwindex)/, 'отметки домашки'], [/^dop:/, 'допы'], [/^hobby:/, 'хобби'], [/^proj:/, 'проекты'], [/^rem:/, 'напоминания'],
+  [/^stats:/, 'статистика запросов'], [/^log:err/, 'журнал ошибок'], [/^log:ev/, 'журнал событий'], [/^log:audit/, 'журнал действий'],
+  [/^emojiMap/, 'карта значков'], [/^(kbSig|kbMsg|uiRefreshAt)/, 'нижние кнопки'],
+  [/^word:/, 'слова'], [/^wstat/, 'серия и статистика слов'], [/^wtr2?:/, 'подсказки перевода (кэш)'], [/^wllm/, 'лимит словаря'],
+  [/^aimsgs/, 'последние ответы ИИ'], [/^aiq/, 'лимит ИИ'], [/^vq$/, 'лимит голосовых'], [/^ai/, 'ИИ'],
+  [/^(jar|auth)$/, 'вход: сессия'], [/^creds/, 'пароль (зашифрован)'], [/^captcha/, 'капча'], [/^keyHist/, 'история ключей'], [/^appNonce/, 'вход через окно'],
+  [/^users$/, 'пользователи'], [/^admins$/, 'админы'], [/^strangers$/, 'чужие'], [/^blocked$/, 'заблокированные'], [/^(pin|pinOk)/, 'PIN и сессии'], [/^(ap|apwait|apMsgs|apOpen|apnonce|appRate)/, 'сообщения пульта'],
+  [/^settings$/, 'настройки'], [/^state$/, 'текущий шаг'], [/^(digest|dg)/, 'сводка'], [/^exam/, 'контрольные'], [/^(tst|chk|checks)/, 'проверки /test'],
+  [/^bnt/, 'книги: отметки «не то»'], [/^bookBatch/, 'ход обработки книг'], [/^bookChannel/, 'канал с книгами'], [/^bookV/, 'версия книг'],
+  [/^marksParser/, 'разбор оценок'], [/^origin$/, 'адрес бота'], [/^botName$/, 'имя бота'],
+  [/^demo/, 'демо'], [/^mig:/, 'отметки обновлений'], [/^(screens|tmsg|kb)/, 'чистый чат'], [/^book(job|fail)/, 'обработка книг'], [/^bsize:|^bookSearchQ/, 'поиск по книгам'],
+];
+const memLabel = (k) => MEM_LABELS.find(([re]) => re.test(k))?.[1] || k.split(':')[0];
+
 const nameOf = (r) => esc(r?.name || r?.username || r?.id || '—');
 const kbSize = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1).replace('.', ',')} МБ` : `${Math.max(1, Math.round(n / 1024))} КБ`);
 
@@ -396,8 +414,10 @@ export const adminMethods = {
 
   async memoryData(dbSize) {
     const groups = [
+      ['🔤 Слова', /^(word:|wstat|wtr2?:|wllm|mig:wtr)/],
+      ['🤖 ИИ', /^(ai|aimsgs|aiq|vq$)/],
       ['🔎 Поиск по книгам', /^(btx:|bix:|bookSearchQ|bsize:)/],
-      ['📚 Книги и задачники', /^(book|bookjob|bookfail)/],
+      ['📚 Книги и задачники', /^(book|bookjob|bookfail|bnt)/],
       ['📅 Расписание и оценки с сайта', /^(week:|q\d*:|qx\d*:|ctx|quarter|seenMarks|lastScores|snap:|old:|marksParser|lastCheck|lastGradesCheck)/],
       ['📖 Домашка', /^(myhw:|hwindex|hwstate|hw:)/],
       ['🎓 Допы, хобби, проекты, напоминания', /^(dop:|hobby:|proj:|rem:)/],
@@ -407,18 +427,27 @@ export const adminMethods = {
       ['👥 Пользователи и пульт', /^(users|admins|strangers|blocked|pin|apwait|pinOk|apMsgs|apOpen|apnonce|appRate)/],
     ];
     const out = Object.fromEntries([...groups.map(([n]) => [n, 0]), ['⚙️ Настройки и прочее', 0]]);
+    const parts = Object.fromEntries(Object.keys(out).map((n) => [n, {}])); // группа → {что: {n, bytes}}
+    const put = (g, label, bytes) => { const x = (parts[g][label] ||= { n: 0, bytes: 0 }); x.n++; x.bytes += bytes; };
     // поиск по книгам — тысячи записей: не читаем их (бот не успевал), берём размер, записанный при сохранении
     const add = (k, v) => {
       const g = groups.find(([, re]) => re.test(k));
-      out[g ? g[0] : '⚙️ Настройки и прочее'] += k.length + JSON.stringify(v ?? null).length;
+      const name = g ? g[0] : '⚙️ Настройки и прочее';
+      const bytes = k.length + JSON.stringify(v ?? null).length;
+      out[name] += bytes;
+      put(name, /^book:/.test(k) && v?.name ? `«${String(v.name).slice(0, 40)}»` : memLabel(k), bytes);
     };
     for (const [start, end] of [[undefined, 'bix:'], ['bix;', 'btx:'], ['btx;', undefined]]) {
       for (const [k, v] of await this.s.list({ ...(start ? { start } : {}), ...(end ? { end } : {}) })) add(k, v);
     }
     for (const b of Object.values(Object.fromEntries(await this.s.list({ prefix: 'book:' })))) {
-      if (b?.search) out['🔎 Поиск по книгам'] += b.search.bytes || (b.search.words || 0) * 60;
+      if (b?.search) {
+        const bytes = b.search.bytes || (b.search.words || 0) * 60;
+        out['🔎 Поиск по книгам'] += bytes;
+        put('🔎 Поиск по книгам', `«${String(b.name || b.id || 'книга').slice(0, 40)}»`, bytes);
+      }
     }
-    return { groups: out, total: dbSize ?? Object.values(out).reduce((a, b) => a + b, 0) };
+    return { groups: out, parts, total: dbSize ?? Object.values(out).reduce((a, b) => a + b, 0) };
   },
 
   async fanOut(method, arg) {
@@ -450,10 +479,21 @@ export const adminMethods = {
       const markup = kb(rows);
       if (msgId) {
         const r = await this.tg.call('editMessageText', { chat_id: chatId, message_id: msgId, text, parse_mode: 'HTML', reply_markup: markup });
-        if (r?.ok !== false) return;
+        if (r?.ok !== false || /not modified/i.test(r?.description || '')) return;
+        await this.tg.deleteMany(chatId, [msgId]).catch(() => {});
       }
       await this.tg.send(chatId, text, { reply_markup: markup });
     };
+    const showRich = async (html, rows) => {
+      const markup = kb(rows);
+      if (msgId) {
+        const r = await this.tg.call('editMessageText', { chat_id: chatId, message_id: msgId, rich_message: { html }, reply_markup: markup });
+        if (r?.ok !== false || /not modified/i.test(r?.description || '')) return;
+        await this.tg.deleteMany(chatId, [msgId]).catch(() => {});
+      }
+      await this.tg.sendRich(chatId, html, { reply_markup: markup });
+    };
+    const pairs = (list) => { const out = []; for (let i = 0; i < list.length; i += 2) out.push(list.slice(i, i + 2)); return out; };
     const back = [btn('◀ Пульт', 'ap:home')];
     const deny = () => show('⛔ Это может только владелец.', [back]);
     const protect = (id) => String(id) === this.owner;
@@ -530,11 +570,14 @@ export const adminMethods = {
       // --- пользователи ---
       case 'users': {
         const list = Object.values(users);
-        const text = `👥 <b>Пользователи с доступом</b>: ${list.length}\n\n`
-          + (list.map((r) => `• ${nameOf(r)}${r.username ? ` @${esc(r.username)}` : ''} — ${r.mode === 'nosite' ? '📝 без сайта' : '📒 с дневником'}${r.until ? ` · ⏳ ${leftText(r.until)}` : ''}`).join('\n') || 'Пока никого.');
-        const rows = list.map((r) => [btn(`${r.mode === 'nosite' ? '📝' : '📒'} ${r.name || r.id}`.slice(0, 40), `ap:u:${r.id}`)]);
-        rows.push([btn('➕ Добавить по ID', 'ap:addid')], back);
-        return show(text, rows);
+        const html = `<p><b>👥 Пользователи с доступом · ${list.length}</b></p>`
+          + (list.length ? `<table bordered><tr><th>Кто</th><th>Доступ</th><th>Срок</th></tr>${list.map((r) => `<tr><td><b>${nameOf(r)}</b>${r.username ? `<br>@${esc(r.username)}` : ''}</td>`
+            + `<td>${r.mode === 'nosite' ? '📝 без сайта' : '📒 дневник'}</td><td>${r.until ? `⏳ ${leftText(r.until)}` : 'бессрочно'}</td></tr>`).join('')}</table>`
+            : '<p>Пока никого.</p>')
+          + '<p><i>Нажми на человека — срок, частота, каникулы, данные.</i></p>';
+        const rows = pairs(list.map((r) => btn(`${r.mode === 'nosite' ? '📝' : '📒'} ${r.name || r.id}`.slice(0, 40), `ap:u:${r.id}`)));
+        rows.push([btn('➕ Добавить по ID', 'ap:addid'), ...back]);
+        return showRich(html, rows);
       }
       case 'addid':
         await this.s.put(`apwait:${chatId}`, { kind: 'addid' });
@@ -703,11 +746,14 @@ export const adminMethods = {
         const st = (await this.s.get('strangers')) || {};
         const blocked = (await this.s.get('blocked')) || {};
         const list = Object.values(st).filter((s) => !users[s.id]).sort((x, y) => y.last - x.last).slice(0, 20);
-        const text = `🚪 <b>Писали боту без доступа</b>: ${list.length}\n\n`
-          + (list.map((s) => `• ${nameOf(s)}${s.username ? ` @${esc(s.username)}` : ''} <code>${s.id}</code> — ${s.count} раз, ${fmtT(s.last)}${blocked[s.id] ? ' ⛔' : ''}`).join('\n') || 'Никто.');
-        const rows = list.map((s) => [btn(`${blocked[s.id] ? '⛔ ' : ''}${s.name || s.username || s.id}`.slice(0, 40), `ap:card:${s.id}`)]);
-        rows.push([btn('➕ По ID', 'ap:addid')], back);
-        return show(text, rows);
+        const html = `<p><b>🚪 Писали боту без доступа · ${list.length}</b></p>`
+          + (list.length ? `<table bordered><tr><th>Кто</th><th>Раз</th><th>Последний</th></tr>${list.map((s) => `<tr><td>${blocked[s.id] ? '⛔ ' : ''}<b>${nameOf(s)}</b>`
+            + `${s.username ? `<br>@${esc(s.username)}` : ''}<br><code>${s.id}</code></td><td>${s.count}</td><td>${fmtT(s.last)}</td></tr>`).join('')}</table>`
+            : '<p>Никто.</p>')
+          + '<p><i>Нажми на человека — дать доступ или заблокировать.</i></p>';
+        const rows = pairs(list.map((s) => btn(`${blocked[s.id] ? '⛔ ' : ''}${s.name || s.username || s.id}`.slice(0, 40), `ap:card:${s.id}`)));
+        rows.push([btn('➕ По ID', 'ap:addid'), ...back]);
+        return showRich(html, rows);
       }
       case 'block': case 'unblock': {
         if (protect(a)) return show('Владельца заблокировать нельзя.', [back]);
@@ -796,39 +842,62 @@ export const adminMethods = {
           : k.startsWith('u:') ? (users[k.slice(2)] ? nameOf(users[k.slice(2)]) : 'Чужие') : esc(k));
         const merged = {};
         for (const [k, v] of Object.entries(sum)) merged[label(k)] = (merged[label(k)] || 0) + v;
-        const lines = Object.entries(merged).sort((x, y) => y[1] - x[1]).map(([k, v]) => `• ${k}: ${v.toLocaleString('ru')}`);
+        const share = (v) => { const q = (v / (monthTotal || 1)) * 100; return q < 1 ? '&lt;1%' : `${Math.round(q)}%`; };
+        const trs = Object.entries(merged).sort((x, y) => y[1] - x[1]).map(([k, v]) => `<tr><td>${k}</td><td>${v.toLocaleString('ru')}</td><td>${share(v)}</td></tr>`).join('');
         const pct = ((today.total / LIMIT_DAY) * 100).toFixed(1).replace('.', ',');
-        return show(`📊 <b>Запросы к боту</b>\n\nСегодня: ${today.total.toLocaleString('ru')} из ${LIMIT_DAY.toLocaleString('ru')} (${pct}%)\n`
-          + `За месяц: ${monthTotal.toLocaleString('ru')}\n\n<b>Кто потратил за месяц:</b>\n${lines.join('\n') || '—'}\n\n`
-          + '<i>Лимит Cloudflare бесплатный — 100 000 запросов в день, сбрасывается каждый день.</i>', [back]);
+        return showRich('<p><b>📊 Запросы к боту</b></p>'
+          + `<table bordered><tr><td>Сегодня</td><td><b>${today.total.toLocaleString('ru')}</b> из ${LIMIT_DAY.toLocaleString('ru')} · ${pct}%</td></tr>`
+          + `<tr><td>За месяц</td><td><b>${monthTotal.toLocaleString('ru')}</b></td></tr></table>`
+          + (trs ? `<p><b>Кто потратил за месяц</b></p><table bordered><tr><th>Кто</th><th>Запросов</th><th>Доля</th></tr>${trs}</table>` : '')
+          + '<blockquote>Бесплатный лимит Cloudflare — 100 000 запросов в день, сбрасывается каждый день.</blockquote>', [back]);
       }
       case 'mem': {
         const GB = 1024 ** 3;
-        const bar = (part, whole, n = 10) => { const f = Math.min(n, Math.round((part / whole) * n)); return '▰'.repeat(f) + '▱'.repeat(n - f); };
         const pct = (part, whole) => { const p = (part / whole) * 100; return p < 1 ? '&lt;1%' : `${Math.round(p)}%`; };
+        // одна группа: «▸ 🔎 Поиск по книгам — 7,7 МБ · 86%», внутри — из чего она (по книгам, неделям, словам…)
+        const group = (name, bytes, sum, parts) => {
+          const list = Object.entries(parts || {}).sort((x, y) => y[1].bytes - x[1].bytes);
+          const top = list.slice(0, 12).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.n > 1 ? v.n : ''}</td><td>${kbSize(v.bytes)}</td></tr>`).join('');
+          const more = list.length > 12 ? `<p><i>и ещё ${list.length - 12}</i></p>` : '';
+          return `<details><summary>${name} — <b>${kbSize(bytes)}</b> · ${pct(bytes, sum)}</summary>`
+            + (top ? `<table bordered><tr><th>Что</th><th>Шт.</th><th>Размер</th></tr>${top}</table>${more}` : '<p>—</p>') + '</details>';
+        };
+        const groupsHtml = (m) => {
+          const sum = Object.values(m.groups).reduce((a, b) => a + b, 0) || 1;
+          return Object.entries(m.groups).filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1]).map(([k, v]) => group(k, v, sum, m.parts?.[k])).join('');
+        };
         const mine = await this.memoryData(this.dbSize?.());
-        const sum = Object.values(mine.groups).reduce((a, b) => a + b, 0) || 1;
-        const lines = Object.entries(mine.groups).filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1])
-          .map(([k, v]) => `${k}\n<code>${bar(v, sum)}</code> <b>${kbSize(v)}</b> · ${pct(v, sum)}`);
+        let html = '<p><b>💾 Память бота</b></p>'
+          + `<table bordered><tr><td>Твой бот</td><td><b>${kbSize(mine.total)}</b> из 1 ГБ · ${pct(mine.total, GB)}</td></tr></table>`
+          + '<p><b>Из чего состоит</b> — нажми, чтобы раскрыть</p>' + groupsHtml(mine);
         const others = [];
         for (const [id, r] of Object.entries(users)) {
           const m = await this.users(id, r).userMemory().catch(() => null);
-          if (m) others.push(`👤 ${nameOf(r)} — <b>${kbSize(m.total)}</b>`);
+          if (m) others.push(`<details><summary>👤 ${nameOf(r)} — <b>${kbSize(m.total)}</b> · ${pct(m.total, GB)}</summary>${groupsHtml(m) || '<p>—</p>'}</details>`);
         }
-        return show(`💾 <b>Память бота</b>\n\n<b>Твой бот</b> — ${kbSize(mine.total)} из 1 ГБ\n<code>${bar(mine.total, GB)}</code> ${pct(mine.total, GB)}\n\n`
-          + `<b>Из чего состоит</b>\n${lines.join('\n\n')}`
-          + `${others.length ? `\n\n<b>Пользователи</b> (у каждого свой 1 ГБ)\n${others.join('\n')}` : ''}`, [back]);
+        if (others.length) html += '<p><b>Пользователи</b> — у каждого свой 1 ГБ</p>' + others.join('');
+        return showRich(html, [back]);
       }
       case 'logs':
         return show('📜 <b>Журналы</b>', [[btn('⚠️ Ошибки', 'ap:lerr'), btn('📝 События', 'ap:lev')], ...(owner ? [[btn('🛡 Действия админов', 'ap:laud')]] : []), back]);
       case 'lerr': case 'lev': case 'laud': {
         if (act === 'laud' && !owner) return deny();
         const key = { lerr: 'log:err', lev: 'log:ev', laud: 'log:audit' }[act];
-        const list = ((await this.s.get(key)) || []).slice(0, 20);
+        const list = ((await this.s.get(key)) || []).slice(0, 40);
         const admins = await this.getAdmins();
         const who = (id) => (id === this.owner ? 'ты' : id === 'github' ? 'GitHub' : nameOf(admins[id] || { id }));
-        const lines = list.map((x) => `• ${fmtT(x.at)} — ${act === 'lerr' ? `<b>${esc(x.where)}</b>: ${esc(x.msg)}` : act === 'laud' ? `${who(x.by)}: ${esc(x.action)}` : esc(x.text)}`);
-        return show(`📜 <b>${{ lerr: 'Ошибки', lev: 'События', laud: 'Действия админов' }[act]}</b>\n\n${lines.join('\n') || 'Пусто.'}`, [[btn('◀ Журналы', 'ap:logs')]]);
+        // по дням: сегодняшний (последний) день раскрыт, остальные свёрнуты
+        const byDay = new Map();
+        for (const x of list) {
+          const day = fmtT(x.at).split(' ')[0];
+          const line = `<li><b>${localHM(x.at)}</b> — ${act === 'lerr' ? `<b>${esc(x.where)}</b>: ${esc(x.msg)}` : act === 'laud' ? `${who(x.by)}: ${esc(x.action)}` : esc(x.text)}</li>`;
+          if (!byDay.has(day)) byDay.set(day, []);
+          byDay.get(day).push(line);
+        }
+        const days = [...byDay].map(([day, ls], i) => (i === 0
+          ? `<p><b>📅 ${day}</b> · ${ls.length}</p><ul>${ls.join('')}</ul>`
+          : `<details><summary>📅 ${day} · ${ls.length}</summary><ul>${ls.join('')}</ul></details>`)).join('');
+        return showRich(`<p><b>📜 ${{ lerr: 'Ошибки', lev: 'События', laud: 'Действия админов' }[act]}</b></p>${days || '<p>Пусто.</p>'}`, [[btn('◀ Журналы', 'ap:logs')]]);
       }
 
       // --- действия ---
@@ -917,15 +986,20 @@ export const adminMethods = {
         let log = '';
         if (this.env.GH_TOKEN) {
           try {
-            const r = await this.http(`${this.env.GH_API || 'https://api.github.com'}/repos/${this.env.GH_REPO}/commits?per_page=6`, {
+            const r = await this.http(`${this.env.GH_API || 'https://api.github.com'}/repos/${this.env.GH_REPO}/commits?per_page=10`, {
               headers: { Authorization: `Bearer ${this.env.GH_TOKEN}`, Accept: 'application/vnd.github+json', 'User-Agent': 'emaktab-bot' },
             });
             const list = await r.json();
-            log = list.map((c) => `• ${esc(c.commit.message.split('\n')[0].slice(0, 110))}`).join('\n');
+            // «Книги: что-то» → часть жирным; когда — по Ташкенту
+            log = list.map((c) => {
+              const t = esc(c.commit.message.split('\n')[0].slice(0, 120));
+              const m = t.match(/^([А-ЯЁA-Z][^:]{1,20}):\s*(.+)$/);
+              return `<tr><td>${fmtT(c.commit.author?.date || c.commit.committer?.date)}</td><td>${m ? `<b>${m[1]}</b>: ${m[2]}` : t}</td></tr>`;
+            }).join('');
           } catch { log = ''; }
         }
-        return show(`🏷 <b>Версия</b>: ${esc((this.env.GIT_SHA || '—').slice(0, 7))}${this.env.DEPLOYED_AT ? ` от ${esc(this.env.DEPLOYED_AT.replace('_', ' '))}` : ''}\n\n`
-          + `<b>Последние изменения:</b>\n${log || '—'}`, [back]);
+        return showRich(`<p><b>🏷 Версия</b> <code>${esc((this.env.GIT_SHA || '—').slice(0, 7))}</code>${this.env.DEPLOYED_AT ? ` · выложена ${esc(this.env.DEPLOYED_AT.replace('_', ' '))}` : ''}</p>`
+          + `<p><b>Последние изменения</b></p>${log ? `<table bordered><tr><th>Когда</th><th>Что</th></tr>${log}</table>` : '<p>—</p>'}`, [back]);
       }
       default:
         return this.adminAction(chatId, role, 'ap:home', msgId);

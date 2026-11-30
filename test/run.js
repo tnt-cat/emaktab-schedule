@@ -1336,9 +1336,15 @@ await bot.handleUpdate(cb('ap:unlock:88')); take();
 check('Владелец разблокировал', !(await bot.getAdmins())['88'].locked);
 // статистика, память, экспорт, каникулы
 await bot.handleUpdate(cb('ap:stats')); c = take();
-check('Статистика: запросы и кто потратил', /Запросы к боту/.test(text(scr(c))) && /Ты:/.test(text(scr(c))) && /100 000/.test(text(scr(c))));
+check('Статистика: таблица — сегодня, месяц, кто потратил', /Запросы к боту/.test(text(scr(c))) && /<td>Ты<\/td>/.test(text(scr(c))) && /100 000/.test(text(scr(c))) && /<table/.test(text(scr(c))));
 await bot.handleUpdate(cb('ap:mem')); c = take();
-check('Память: разбивка (домашка, книги…), без «<» в тексте', /Память бота/.test(text(scr(c))) && /Домашка/.test(text(scr(c))) && !/<1%/.test(text(scr(c))));
+const memH = text(scr(c));
+check('Память: разбивка (домашка, книги…), без «<» в тексте', /Память бота/.test(memH) && /Домашка/.test(memH) && !/<1%/.test(memH));
+check('Память: каждая часть раскрывается (подробности — что внутри)', (memH.match(/<details><summary>/g) || []).length >= 3 && /<th>Что<\/th>/.test(memH) && /своя домашка|настройки|пользователи/.test(memH));
+await bot.handleUpdate(cb('ap:lev')); c = take();
+check('Журнал: по дням, старые дни свёрнуты', /📜 События/.test(text(scr(c))) && /📅/.test(text(scr(c))));
+await bot.handleUpdate(cb('ap:users')); c = take();
+check('Пользователи: таблица (кто, доступ, срок) и кнопки по два', /<table bordered><tr><th>Кто<\/th><th>Доступ<\/th><th>Срок<\/th>/.test(text(scr(c))));
 await bot.handleUpdate(cb('ap:export')); c = take();
 check('Экспорт: файл', c.some((x) => x.method === 'sendDocument'));
 await bot.handleUpdate(cb('ap:vacset:me:7')); take();
