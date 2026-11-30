@@ -423,7 +423,7 @@ export const bookMethods = {
     const busy = await this.bookBusy('upload');
     if (busy) return void await this.reply(`${busy}\n\nКнигу пришли ещё раз, когда работы закончатся.`);
     if (!this.env.GH_TOKEN) {
-      return void await this.reply('📚 Для книг нужен ключ GitHub (секрет GH_TOKEN) — его ещё нет. Попроси Claude, он подскажет.');
+      return void await this.reply('📚 Для книг нужен ключ GitHub (секрет GH_TOKEN) — его ещё нет.');
     }
     const channel = await this.s.get('bookChannel');
     if (!channel) {
