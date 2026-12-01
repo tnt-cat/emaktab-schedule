@@ -189,7 +189,8 @@ export function parseBookText(text, { loose = false } = {}) {
       }
       if (!kind && st.kind) {
         // «дом 1-2» после «стр 57 …» — номера заданий со значком; «стр 51, 53» — ещё страница
-        if (['page', 'para'].includes(st.kind) && (ownCtx ? since : words.length)) kind = loose ? null : 'task';
+        // 01.12, владелец: «стр 86 26» — это стр. 86, задание 26 (а не стр. 26): второе число в той же части — задание
+        if (['page', 'para'].includes(st.kind) && (ownCtx ? since || !loose : words.length)) kind = loose ? null : 'task';
         else kind = st.kind === 'ch' ? 'para' : st.kind;
       }
       if (!kind) continue; // просто число в тексте
@@ -315,6 +316,24 @@ export const bookMethods = {
     }
     return out;
   },
+
+  // Книги не из школьной программы (папка «Другое») и книги без предмета ищутся по своему названию (01.12, владелец:
+  // «назвал Усманова „Математика“, пишу „математика п25“ — пишет „книги нет“»). Цель type 'b' — сама книга.
+  titleTargets(books) {
+    return books.filter((b) => b.kind !== 'collection' && (!b.target || /\/Другое\//.test(b.library?.path || ''))).map((b) => {
+      const name = b.title || prettyName(b.name);
+      const ws = (norm(name).match(/[a-zа-яёўқғҳ']+/g) || []).filter((w) => w.length >= 3 && !STOP.has(w) && !/^(?:класс|sinf|часть|части|qism|издание)$/.test(w));
+      return ws.length ? { type: 'b', id: b.id, name, aliases: [ws.join(' ')] } : null;
+    }).filter(Boolean);
+  },
+
+  // книги, которые подходят под цели (предмет, доп или сама книга)
+  booksOf(books, hits) {
+    return books.filter((b) => hits.some((t) => (t.type === 'b' ? b.id === t.id : b.target?.type === t.type && String(b.target.id) === String(t.id))));
+  },
+
+  // как книга называется в кнопках «Из какой книги?»
+  bookLabel(b) { return b.target && !/\/Другое\//.test(b.library?.path || '') ? b.target.name : (b.title || prettyName(b.name)); },
 
   // Предметы из расписания, к которым ещё не привязана книга (без физкультуры, факультатива и «урока будущего» —
   // для них книг нет; владелец, 29.11)
@@ -1007,12 +1026,12 @@ export const bookMethods = {
     let iconNames = namesOf(books);
     const isIcon = (w) => !notIcon(w) && [...iconNames].some((n) => n === w || (w.length >= 3 && (n.startsWith(w) || w.startsWith(n)))); // «до» — не «дом»
     if (words.length) {
-      const m = this.matchTargets(await this.bookTargets(), words);
+      const m = this.matchTargets([...await this.bookTargets(), ...this.titleTargets(books)], words);
       const rest = words.filter((w, i) => !m.used.has(i));
       if (!m.hits.length && !rest.every(isIcon)) return false; // это не про книги
       if (m.hits.length) {
         used = m.used;
-        list = m.hits.flatMap((t) => books.filter((b) => b.target?.type === t.type && String(b.target.id) === String(t.id)));
+        list = this.booksOf(books, m.hits);
         if (!list.length) {
           await this.reply(`📚 По «${esc(m.hits[0].name)}» книги нет. Пришли PDF прямо сюда.`);
           return true;
@@ -1042,14 +1061,19 @@ export const bookMethods = {
       }
       return true;
     }
+    if (list.length > 1 && qs.length === 1) { // «п25» без предмета — предлагаем только книги, где такое есть (01.12)
+      const has = list.filter((b) => this.bookHas(b, qs[0]));
+      if (has.length === 1) { await this.sendBookQueries(has[0], qs); return true; }
+      if (has.length) list = has;
+    }
     if (list.length > 1) {
       if (qs.length === 1) {
-        const rows = list.slice(0, 10).map((b) => [btn(`📚 ${b.target?.name || b.name}`.slice(0, 40), `bq:${b.id}:${qCode(qs[0])}`)]);
+        const rows = list.slice(0, 16).map((b) => [btn(`📚 ${this.bookLabel(b)}`.slice(0, 40), `bq:${b.id}:${qCode(qs[0])}`)]);
         await this.reply('📚 Из какой книги?', kb(rows));
         return true;
       }
       await this.s.put('bqpend', { qs, at: Date.now() });
-      const rows = list.slice(0, 10).map((b) => [btn(`📚 ${b.target?.name || b.name}`.slice(0, 40), `bqm:${b.id}`)]);
+      const rows = list.slice(0, 16).map((b) => [btn(`📚 ${this.bookLabel(b)}`.slice(0, 40), `bqm:${b.id}`)]);
       await this.reply('📚 Из какой книги?', kb(rows));
       return true;
     }
@@ -1089,8 +1113,8 @@ export const bookMethods = {
     const rest = ws.filter((_, i) => i !== ti);
     const books = (await this.queryBooks()).filter((b) => Object.keys(b.paraTitles || {}).length);
     if (!books.length || !rest.length) return false;
-    const m = this.matchTargets(await this.bookTargets(), rest);
-    const list = m.hits.length ? m.hits.flatMap((t) => books.filter((b) => b.target?.type === t.type && String(b.target.id) === String(t.id))) : books;
+    const m = this.matchTargets([...await this.bookTargets(), ...this.titleTargets(books)], rest);
+    const list = m.hits.length ? this.booksOf(books, m.hits) : books;
     const want = rest.filter((w, i) => !m.used.has(i) && !STOP.has(w) && w.length >= 3).map(stem);
     if (!want.length || !list.length) return false;
     const busy = await this.bookBusy('query');

@@ -770,6 +770,25 @@ check('Нет книги по предмету — так и пишет', /кн�
   check('…«п2 вопросы узб», «п16 вопросы геом» — темы, а не страницы со значком', !iconQueries('п2 вопросы узб', isIc).length && !iconQueries('п16 вопросы геом', isIc).length);
   check('…длинное сообщение с «п12» внутри — не запрос к книгам', (await bot.bookQueryNow(`Главный комментарий: ${'очень недоволен '.repeat(12)}например п12 рус`)) === false);
 }
+{ // книга из «Другое» — по своему названию; «п25» без предмета — только книги, где есть тема 25 (01.12)
+  const geo = (await bot.bookTargets()).find((t) => t.type === 's');
+  await storage.put('book:usm', { id: 'usm', name: 'Математика.pdf', title: 'Математика', pages: ['M1', 'M2', 'M3'], offset: 0, target: null, paras: { 25: [2, 3] }, tasks: {},
+    library: { path: 'Учебники/Другое/Математика.pdf', st: 'added', meta: {} } });
+  await bot.handleUpdate(msg('математика п25')); c = take();
+  check('Книга из «Другое» по своему названию: «математика п25» — тема 25 из неё', c.some((x) => x.method === 'sendMediaGroup' && x.payload.media.map((m) => m.media).join() === 'M2,M3'));
+  await bot.handleUpdate(msg('п25')); c = take();
+  check('…«п25» без предмета — тема 25 есть только в ней: сразу оттуда', c.some((x) => x.method === 'sendMediaGroup' && x.payload.media.map((m) => m.media).join() === 'M2,M3'));
+  await storage.put('book:g25', { id: 'g25', name: 'g.pdf', pages: ['G1'], offset: 0, target: { type: geo.type, id: geo.id, name: geo.name }, paras: { 25: [1, 1] }, tasks: {} });
+  await bot.handleUpdate(msg('п25')); c = take();
+  const ask = c.find((x) => /Из какой книги/.test(text(x)));
+  check('…тема 25 в двух книгах — «Из какой книги?»: только эти две, книга из «Другое» — под своим названием',
+    !!ask && kbOf(ask).length === 2 && kbOf(ask).some((b) => b.text === '📚 Математика' && b.callback_data.startsWith('bq:usm:')));
+  await storage.delete('book:usm'); await storage.delete('book:g25');
+  const { parseBookText } = await import('../books/books.js');
+  const q86 = parseBookText('алг стр 86 26').qs;
+  check('«алг стр 86 26» — стр. 86, задание 26 (а «стр 51, 53» — две страницы)', q86.length === 1 && q86[0].from === 86 && q86[0].task === '26'
+    && parseBookText('стр 51, 53').qs.map((q) => q.from).join() === '51,53');
+}
 { // тема по названию, части учебника, «❌ не то»
   const T = await bot.bookTargets();
   const lit = T.find((t) => /Литер/.test(t.name)), vos = T.find((t) => /Воспит/.test(t.name));
