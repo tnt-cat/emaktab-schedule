@@ -33,10 +33,10 @@ const MEM_LABELS = [
 ];
 const memLabel = (k) => MEM_LABELS.find(([re]) => re.test(k))?.[1] || k.split(':')[0];
 
-// Карточка человека в пульте: имя жирным, ниже аккуратная таблица (ник, ID и что ещё нужно)
-const personCard = (r, rows) => `<p><b>${nameOf(r)}</b></p><table bordered>`
-  + [['Ник', r?.username ? `@${esc(r.username)}` : '—'], ['ID', `<code>${esc(String(r?.id ?? '—'))}</code>`], ...rows]
-    .map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('') + '</table>';
+// Люди в пульте: одна таблица, каждый человек — тонкая полоска (имя · ник · ID · что ещё нужно)
+const peopleTable = (list, head, cell) => `<table bordered><tr><th>Кто</th><th>Ник</th><th>ID</th><th>${head}</th></tr>`
+  + list.map((r) => `<tr><td><b>${nameOf(r)}</b></td><td>${r?.username ? `@${esc(r.username)}` : '—'}</td><td><code>${esc(String(r?.id ?? '—'))}</code></td><td>${cell(r)}</td></tr>`).join('')
+  + '</table>';
 // Журналы и версия: по дням как в чате — старые дни свёрнуты сверху, сегодня открыт внизу, внутри дня по времени (новое ниже)
 const byDays = (items) => { // items: [{ at, html }] в любом порядке
   const days = new Map();
@@ -591,9 +591,9 @@ export const adminMethods = {
       case 'users': {
         const list = Object.values(users);
         const html = `<p><b>👥 Пользователи с доступом · ${list.length}</b></p>`
-          + (list.length ? list.map((r) => personCard(r, [['Доступ', r.mode === 'nosite' ? '📝 без сайта' : '📒 дневник'], ['Срок', r.until ? `⏳ ${leftText(r.until)}` : 'бессрочно']])).join('')
+          + (list.length ? peopleTable(list, 'Доступ', (r) => `${r.mode === 'nosite' ? '📝' : '📒'} ${r.until ? `⏳ ${leftText(r.until)}` : '∞'}`)
             : '<p>Пока никого.</p>')
-          + '<p><i>Нажми на человека — срок, частота, каникулы, данные.</i></p>';
+          + '<p><i>📒 с дневником · 📝 без сайта · ⏳ сколько осталось · ∞ бессрочно. Нажми на человека — срок, частота, каникулы, данные.</i></p>';
         const rows = pairs(list.map((r) => btn(`${r.mode === 'nosite' ? '📝' : '📒'} ${r.name || r.id}`.slice(0, 40), `ap:u:${r.id}`)));
         rows.push([btn('➕ Добавить по ID', 'ap:addid'), ...back]);
         return showRich(html, rows);
@@ -766,7 +766,7 @@ export const adminMethods = {
         const blocked = (await this.s.get('blocked')) || {};
         const list = Object.values(st).filter((s) => !users[s.id]).sort((x, y) => y.last - x.last).slice(0, 20);
         const html = `<p><b>🚪 Писали боту без доступа · ${list.length}</b></p>`
-          + (list.length ? list.map((x) => personCard(x, [['Писал(а)', `${x.count} раз`], ['Последний раз', fmtT(x.last)], ...(blocked[x.id] ? [['', '⛔ заблокирован(а)']] : [])])).join('')
+          + (list.length ? peopleTable(list, 'Писал(а)', (x) => `${blocked[x.id] ? '⛔ ' : ''}${x.count}× · ${fmtT(x.last).split(' ')[0]}`)
             : '<p>Никто.</p>')
           + '<p><i>Нажми на человека — дать доступ или заблокировать.</i></p>';
         const rows = pairs(list.map((s) => btn(`${blocked[s.id] ? '⛔ ' : ''}${s.name || s.username || s.id}`.slice(0, 40), `ap:card:${s.id}`)));
@@ -877,12 +877,13 @@ export const adminMethods = {
       case 'mem': {
         const GB = 1024 ** 3;
         const pct = (part, whole) => { const p = (part / whole) * 100; return p < 1 ? '&lt;1%' : `${Math.round(p)}%`; };
-        // что внутри бота: все части одной таблицей (без своих открывашек у каждой)
+        const bar = (part, whole, n = 10) => { const f = Math.min(n, Math.round((part / whole) * n)); return '▰'.repeat(f) + '▱'.repeat(n - f); };
+        // что внутри бота — как раньше: значок и название, ниже шкала, размер и доля (всё в одной открывашке)
         const inside = (m) => {
           const sum = Object.values(m.groups).reduce((a, b) => a + b, 0) || 1;
-          const rows = Object.entries(m.groups).filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1])
-            .map(([k, v]) => `<tr><td>${k}</td><td>${kbSize(v)}</td><td>${pct(v, sum)}</td></tr>`).join('');
-          return rows ? `<table bordered><tr><th>Что</th><th>Размер</th><th>Доля</th></tr>${rows}</table>` : '<p>—</p>';
+          const parts = Object.entries(m.groups).filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1])
+            .map(([k, v]) => `<p>${k}</p><p><code>${bar(v, sum)}</code> <b>${kbSize(v)}</b> · ${pct(v, sum)}</p>`).join('');
+          return `<p><code>${bar(m.total, GB)}</code> ${pct(m.total, GB)} от 1 ГБ</p>${parts ? `<p><b>Из чего состоит</b></p>${parts}` : ''}`;
         };
         const mine = await this.memoryData(this.dbSize?.());
         let html = '<p><b>💾 Память бота</b></p>'

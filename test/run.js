@@ -1364,7 +1364,7 @@ check('Статистика: таблица — сегодня, месяц, кт
 await bot.handleUpdate(cb('ap:mem')); c = take();
 const memH = text(scr(c));
 check('Память: разбивка (домашка, книги…), без «<» в тексте', /Память бота/.test(memH) && /Домашка/.test(memH) && !/<1%/.test(memH));
-check('Память: одна открывашка на бота — внутри все части таблицей (без своих открывашек)', /<details><summary>Твой бот — <b>/.test(memH) && /<th>Что<\/th><th>Размер<\/th><th>Доля<\/th>/.test(memH)
+check('Память: одна открывашка на бота — внутри прежние шкалы ▰▱ с размером и долей (без таблицы)', /<details><summary>Твой бот — <b>/.test(memH) && /<code>[▰▱]{10}<\/code> <b>[\d,]+ [КМ]Б<\/b> · /.test(memH) && !/<th>Что/.test(memH)
   && /Домашка/.test(memH) && (memH.match(/<details>/g) || []).length === 1 + (memH.match(/👤/g) || []).length);
 await storage.put('log:ev', [{ at: Date.parse('2026-11-16T11:11:00Z'), text: 'позднее' }, { at: Date.parse('2026-11-16T00:37:00Z'), text: 'раннее' }, { at: Date.parse('2026-11-14T10:00:00Z'), text: 'старое' }]);
 await bot.handleUpdate(cb('ap:lev')); c = take();
@@ -1374,9 +1374,9 @@ await storage.put('log:audit', [{ at: Date.now(), by: '42', action: 'дейст�
 await bot.handleUpdate(cb('ap:laud')); c = take();
 check('Действия админов: «Owner» вместо «ты», понятное название действия', /Owner: действие: проверить сейчас/.test(text(scr(c))) && !/ты:/.test(text(scr(c))));
 await bot.handleUpdate(cb('ap:users')); c = take();
-check('Пользователи: карточка — имя, ниже ник, ID, доступ, срок', /<tr><td>ID<\/td><td><code>\d+<\/code><\/td><\/tr><tr><td>Доступ<\/td>/.test(text(scr(c))) && /<td>Срок<\/td>/.test(text(scr(c))));
+check('Пользователи: каждый — одна полоска таблицы (имя, ник, ID, доступ и срок)', /<th>Кто<\/th><th>Ник<\/th><th>ID<\/th><th>Доступ<\/th>/.test(text(scr(c))) && /<tr><td><b>[^<]+<\/b><\/td><td>[^<]*<\/td><td><code>\d+<\/code><\/td><td>📒/.test(text(scr(c))));
 await bot.handleUpdate(cb('ap:str')); c = take();
-check('Чужие: карточка — ник, ID, сколько раз, когда', /Писали боту без доступа/.test(text(scr(c))) && (/<td>Писал\(а\)<\/td><td>\d+ раз/.test(text(scr(c))) || /Никто/.test(text(scr(c)))));
+check('Чужие: каждый — одна полоска (ник, ID, сколько раз, когда)', /Писали боту без доступа/.test(text(scr(c))) && (/<th>Писал\(а\)<\/th>[\s\S]*<td>⛔? ?\d+× · \d\d\.\d\d<\/td>/.test(text(scr(c))) || /Никто/.test(text(scr(c)))));
 await bot.handleUpdate(cb('ap:export')); c = take();
 check('Экспорт: файл', c.some((x) => x.method === 'sendDocument'));
 await bot.handleUpdate(cb('ap:vacset:me:7')); take();
