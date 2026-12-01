@@ -1,3 +1,9 @@
 {
- "on": false
+ "on": true,
+ "parts": [
+  "upload",
+  "query"
+ ],
+ "why": "вырезки и темы Математики",
+ "until": 1796139291486
 }
