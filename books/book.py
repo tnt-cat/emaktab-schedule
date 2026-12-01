@@ -516,6 +516,7 @@ PARA = [
     re.compile(r"(?:§|\$)\s*(\d{1,3})(?!\d)"),
     re.compile(r"^(?:S|8)\s+(\d{1,3})\.\s*\S"),  # распознавание часто путает § с 8 или S
     re.compile(r"(?<!\d)(\d{1,3})\s*[-–]?\s*§"),
+    re.compile(r"^\W{0,2}(\d{1,3})\s*[-–]\s*[$8S53]\.?\s+[А-ЯЁA-Z][а-яё]"),  # «26-5. Проценты»: «§» распознан как 5, 8, 3, $ (Усманов)
     re.compile(r"(?i)\bпараграф\s*(\d{1,3})(?!\d)"),
     re.compile(r"(?i)(?<!\d)(\d{1,3})\s*-\s*mavzu"),
     re.compile(r"(?i)^(?:тем[аы]|mavzu|урок[и]?|dars)\s*№?\s*(\d{1,3})(?!\d)"),  # «Темы 2-3. Семья…» (воспитание 10)
@@ -697,6 +698,10 @@ def find_paras(lines, n):
                     found.setdefault(int(near[0][4].strip()), (y0, True))
         if chap:
             chap_pages[i] = chap
+        # «$ 4» в формулах — не «§»: если в начале строки только один номер, это заголовок, а не оглавление (Усманов, 10-§)
+        heads_here = {k: v for k, v in found.items() if v[1]}
+        if len(found) >= 3 and len(heads_here) == 1 and not chap:
+            found = heads_here
         # оглавление (много «§» на странице) и страница главы со списком её тем — не начала параграфов
         if len(found) >= 3 or (chap and len(found) >= 2):
             continue
@@ -725,6 +730,14 @@ def find_paras(lines, n):
             reset = True
             acc.append([chapter, k, i, y, above])
             last, last_page = k, i
+    # единственная «вторая глава» из 1–3 номеров в последней четверти книги — это тесты/ответы, а не новая глава
+    # (у химии глав 4, последняя из 3 тем — настоящая)
+    # (Усманов: §1–91, а на стр. 412+ в тестах «1-§», «3-§» — все темы стали «1.25» и «п25» не находилось)
+    if reset and acc:
+        lastc = [a for a in acc if a[0] == acc[-1][0]]
+        if len({a[0] for a in acc}) == 2 and len(lastc) <= 3 and lastc[0][2] > 0.75 * n and len(acc) - len(lastc) >= 10:
+            acc = acc[:-len(lastc)]
+            reset = len({a[0] for a in acc}) > 1
     # если номера не повторяются — главы не нужны
     if reset and len({a[1] for a in acc}) == len(acc):
         reset = False
@@ -1090,9 +1103,125 @@ def crop_flag(im, box, ls, cut=(), kind="t"):
     return None, False
 
 
+def ink_mask(im):
+    """Где на странице «чернила» (текст, линии таблиц, рисунки): темнее 190. Бледный фон (жёлтая полоса и соты биологии,
+    заливка ячеек) — не чернила."""
+    import numpy as np
+    return np.asarray(im.convert("L")) < 190
+
+
+def fit_box(im, box, pad=None, mask=None):
+    """Поля вырезки одинаковые со всех сторон (01.12, владелец: «таблицу в притык обрезает, хотя место есть, а слева —
+    дохуя»; «задание слева, а справа столько пространства»): рамка поджимается к содержимому и расширяется на pad
+    (1,5% ширины страницы) — но только по пустому месту, в чужой текст и картинки не заходит.
+    Рамка режет строку или таблицу по краю — сначала дотягиваем до конца (до 3% страницы). Тонкая черта у самого
+    края, отделённая пустым местом (край таблицы соседней колонки), — не содержимое. → новая рамка"""
+    import numpy as np
+    W, H = im.size
+    pad = pad or max(8, round(0.015 * W))
+    g = np.asarray(im.convert("L"))
+    m = g < 190 if mask is None else mask   # чернила
+    busy = g < 235                          # что угодно, кроме белого фона (бледная заливка, фон-картинка)
+    x0, y0, x1, y1 = box
+
+    def runs(idx):  # [(от, до)] подряд идущих номеров
+        out = []
+        for i in idx:
+            if out and i <= out[-1][1] + 1:
+                out[-1][1] = i
+            else:
+                out.append([i, i])
+        return out
+
+    def span(prof, gap, thin, wide, cut_lo, cut_hi):
+        """Содержимое без чужого у края: тонкой черты (край таблицы соседней колонки) или куска, который рамка
+        отрезала от соседнего (ковёр с картинки над заданием), — если оно отделено зазором ≥ gap."""
+        r = runs(np.nonzero(prof >= 2)[0])
+        if not r:
+            return None
+        n = len(prof)
+        if len(r) > 1 and r[1][0] - r[0][1] > gap and r[0][1] - r[0][0] < thin:
+            r = r[1:]
+        if len(r) > 1 and r[-1][0] - r[-2][1] > gap and r[-1][1] - r[-1][0] < thin:
+            r = r[:-1]
+        # отрезанный кусок соседа: группы, разделённые зазором шире пробела между словами (2,5% страницы, а у строк — wide)
+        cl = []
+        for a, b in r:
+            if cl and a - cl[-1][1] <= wide:
+                cl[-1][1] = b
+            else:
+                cl.append([a, b])
+        if len(cl) > 1 and cl[0][0] == 0 and cut_lo:
+            cl = cl[1:]
+        if len(cl) > 1 and cl[-1][1] == n - 1 and cut_hi:
+            cl = cl[:-1]
+        return cl[0][0], cl[-1][1] + 1
+    reg = m[y0:y1, x0:x1]
+    # за рамкой (4 пикселя) тоже чернила — рамка что-то разрезала; у края страницы — полосы-украшения (биология), не текст
+    out = lambda a: a.size == 0 or a.sum() >= 2
+    cs = span(reg.sum(axis=0), 0.01 * W, 0.008 * W, 0.025 * W, out(m[y0:y1, max(0, x0 - 4):x0]), out(m[y0:y1, x1:x1 + 4]))
+    rs = span(reg.sum(axis=1), 0.01 * H, 0.004 * H, 0.007 * H, out(m[max(0, y0 - 4):y0, x0:x1]), False)  # снизу рамка бывает уже своего текста — не трогаем
+    if not cs or not rs:
+        return box
+    bx0, bx1, by0, by1 = x0 + cs[0], x0 + cs[1], y0 + rs[0], y0 + rs[1]
+
+    def grow(line, lim):  # край режет содержимое: идём наружу, пока не станет пусто (не дальше lim)
+        for d in range(lim + 1):
+            v = line(d)
+            if v is None or v.sum() < 2:
+                return d
+        return 0  # дальше тоже занято — это соседнее, а не наше
+    lim = int(0.03 * W)
+    if by0 == y0: by0 -= grow(lambda d: m[by0 - 1 - d, bx0:bx1] if by0 - 1 - d >= 0 else None, lim)
+    if by1 == y1: by1 += grow(lambda d: m[by1 + d, bx0:bx1] if by1 + d < H else None, lim)
+    if bx0 == x0: bx0 -= grow(lambda d: m[by0:by1, bx0 - 1 - d] if bx0 - 1 - d >= 0 else None, lim)
+    if bx1 == x1: bx1 += grow(lambda d: m[by0:by1, bx1 + d] if bx1 + d < W else None, lim)
+
+    def reach(line):  # сколько можно отойти наружу по пустому месту (до pad; у чужого — середина зазора)
+        fr = 0  # бледная кромка самого содержимого (сглаживание букв, край значка) — не помеха
+        while fr < 6:
+            v = line(fr + 1)
+            if v is None or v.sum() < max(3, 0.01 * len(v)):
+                break
+            fr += 1
+        for d in range(1, pad + 1):
+            v = line(fr + d)
+            if v is None:
+                return fr + d - 1
+            if v.sum() >= max(3, 0.01 * len(v)):  # одиночные пиксели — шум сжатия
+                return fr + max(0, d // 2)
+        return fr + pad
+    top = reach(lambda d: busy[by0 - d, bx0:bx1] if by0 - d >= 0 else None)
+    bot = reach(lambda d: busy[by1 - 1 + d, bx0:bx1] if by1 - 1 + d < H else None)
+    ny0, ny1 = by0 - top, by1 + bot
+    left = reach(lambda d: busy[ny0:ny1, bx0 - d] if bx0 - d >= 0 else None)
+    right = reach(lambda d: busy[ny0:ny1, bx1 - 1 + d] if bx1 - 1 + d < W else None)
+    return (int(bx0 - left), int(ny0), int(bx1 + right), int(ny1))
+
+
+def skip_rule(im, y, x0=0.0, x1=1.0, reach=0.02):
+    """Линейка под колонтитулом: если сразу под y тонкая (≤ 0,4% страницы) черта, а под ней пусто — y под неё."""
+    import numpy as np
+    W, H = im.size
+    m = ink_mask(im)[:, int(x0 * W):int(x1 * W)]
+    a, b = int(y * H), min(H, int((y + reach) * H))
+    ink = m[a:b].sum(axis=1) > 0.2 * m.shape[1]  # строка пикселей почти во всю ширину — черта
+    rows = np.nonzero(ink)[0]
+    if not len(rows):
+        return y
+    end = rows[0]
+    while end + 1 < len(ink) and ink[end + 1]:
+        end += 1
+    if end - rows[0] + 1 <= max(2, int(0.004 * H)):
+        return (a + end + 2) / H
+    return y
+
+
 def keep_crop(kind, key, im, box, path, ls, cut=(), quality=86):
     """Сохранить вырезку и записать в REVIEW. → путь или None (выброшена)."""
     flag, drop = crop_flag(im, box, ls, cut, kind)
+    if not drop:
+        box = fit_box(im, box)
     im.crop(box).convert("RGB").save(path, quality=quality)
     W, H = im.size
     REVIEW.append((kind, key, path, flag, drop, (box[0] / W, box[1] / H, box[2] / W, box[3] / H)))
@@ -1239,7 +1368,11 @@ def crop_parts(pages, parts, lines=None):
             # «2.7. Практическое занятие…» над вопросами «Синтез», «Оценка» темы 2.6 — владелец решил, что прислан кусок 2.7)
             tp = part["tail"][0]
             body = [l for l in (lines or {}).get(tp, []) if 0.06 < l[1] < part["tail"][1] and l[0] < 0.35 and len(l[4].strip()) >= 15]
-            top = max(0.0, min(l[1] for l in body) - 0.008) if body else 0.0
+            top = 0.0
+            if body:  # сразу под колонтитулом (и его линейкой), а не по первой строке: над ней бывает таблица (01.12)
+                y_body = min(l[1] for l in body)
+                hd = [l[3] for l in lines.get(tp, []) if l[3] <= y_body - 0.004 and l[1] < 0.08]
+                top = skip_rule(Image.open(pages[tp - 1]), max(hd) + 0.002) if hd else max(0.0, y_body - 0.008)
             f = cut("tail", k, tp, top, part["tail"][1], f"{WORK}/pp/{safe}-t.jpg")
             if f: files.append((k, "tail", f))
         for j, (pg, y0, y1, x0, x1) in enumerate(part["q"]):
