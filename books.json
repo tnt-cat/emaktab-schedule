@@ -1,3 +1,8 @@
 {
- "on": false
+ "on": true,
+ "parts": [
+  "query"
+ ],
+ "why": "поиск по книгам",
+ "until": 1796136206124
 }
