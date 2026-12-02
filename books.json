@@ -1,3 +1,8 @@
 {
- "on": false
+ "on": true,
+ "parts": [
+  "upload"
+ ],
+ "why": "картинки из книг",
+ "until": 1796214607568
 }
