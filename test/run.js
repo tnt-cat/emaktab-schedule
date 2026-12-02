@@ -777,6 +777,36 @@ check('Нет книги по предмету — так и пишет', /кн�
   check('…«п2 вопросы узб», «п16 вопросы геом» — темы, а не страницы со значком', !iconQueries('п2 вопросы узб', isIc).length && !iconQueries('п16 вопросы геом', isIc).length);
   check('…длинное сообщение с «п12» внутри — не запрос к книгам', (await bot.bookQueryNow(`Главный комментарий: ${'очень недоволен '.repeat(12)}например п12 рус`)) === false);
 }
+{ // картинки из книги (02.12): кнопка в карточке → группа для картинок → GitHub (режим pics) → итог
+  await storage.put('book:pk1', { id: 'pk1', name: 'bio.pdf', title: 'Биология - 10 класс (2022)', pages: ['P1', 'P2', 'P3'], offset: 2, paras: { 24: [50, 53] }, tasks: {},
+    target: { type: 's', id: 'x', name: 'Биология' }, asset: 9 });
+  check('Картинки: в карточке кнопка «🖼 Картинки»', kbOf({ payload: { reply_markup: bot.bookCard(await storage.get('book:pk1')).markup } }).some((b) => b.callback_data === 'bpx:pk1'));
+  server.gh.length = 0;
+  await bot.handleUpdate(cb('bpx:pk1')); c = take();
+  check('…группы ещё нет — просит создать и добавить бота, ничего не запускает', /Куда складывать картинки/.test(text(c[0])) && (await storage.get('state'))?.step === 'bk_pics'
+    && !server.gh.some((g) => /dispatches/.test(g.path)));
+  await bot.handleUpdate({ message: { message_id: 5, chat: { id: -500, type: 'group', title: 'Картинки' }, from: { id: 42 }, new_chat_members: [{ id: 1 }] } }); c = take();
+  check('…сообщения в группе бот не трогает', !c.length);
+  await bot.handleUpdate({ my_chat_member: { chat: { id: -500, type: 'group', title: 'Картинки' }, from: { id: 42 }, new_chat_member: { status: 'member' } } }); c = take();
+  const dp = server.gh.find((g) => /books\.yml\/dispatches/.test(g.path));
+  check('…добавили в группу — запомнил её и сразу запустил выгрузку (только в неё, режим pics)', (await storage.get('bookPicsChannel'))?.id === -500
+    && dp?.body.inputs.text_only === 'pics' && dp?.body.inputs.chat === '-500' && dp?.body.inputs.release === '1' && (await storage.get('bookjob:pk1'))?.pics
+    && c.some((x) => /Выгружаю картинки/.test(text(x))) && !(await storage.get('bookChannel:x')), JSON.stringify(dp?.body.inputs));
+  const info = await bot.bookDone({ id: 'pk1', kind: 'picsinfo' });
+  check('…GitHub спрашивает темы и сдвиг — для подписей «п24 · стр. 48»', info.paras?.['24']?.[0] === 50 && info.offset === 2 && info.label === 'Биология');
+  await bot.bookDone({ id: 'pk1', ok: true, kind: 'pics', pics: [['24', 50, 'F1'], ['24', 51, 'F2'], [null, 70, 'F3']], found: 3 }); c = take();
+  check('…итог: сколько картинок и тем, куда; запомнил file_id; в карточке «🖼 Картинки (3) — ещё раз»',
+    c.some((x) => /Картинки «Биология».*3 шт\. из 1 темы.*«Картинки»/s.test(text(x))) && (await storage.get('bpic:pk1')).length === 3 && !(await storage.get('bookjob:pk1'))
+    && kbOf({ payload: { reply_markup: bot.bookCard(await storage.get('book:pk1')).markup } }).some((b) => b.text === '🖼 Картинки (3) — ещё раз'), c.map(text).join(' | '));
+  server.gh.length = 0;
+  await bot.handleUpdate(cb('bpx:pk1')); c = take();
+  check('…второй раз — сразу в ту же группу', server.gh.some((g) => /books\.yml\/dispatches/.test(g.path) && g.body.inputs.chat === '-500'));
+  await bot.bookDone({ id: 'pk1', ok: true, kind: 'pics', pics: [], found: 0 }); c = take();
+  check('…не нашлось (скан) — так и пишет', c.some((x) => /отдельных картинок не нашлось/.test(text(x))));
+  await bot.handleUpdate({ my_chat_member: { chat: { id: -500, type: 'group', title: 'Картинки' }, from: { id: 42 }, new_chat_member: { status: 'left' } } }); c = take();
+  check('…убрали из группы — забыл её', !(await storage.get('bookPicsChannel')) && /убрали/.test(text(c[0])));
+  for (const k of ['book:pk1', 'bpic:pk1', 'state']) await storage.delete(k);
+}
 { // книга из «Другое» — по своему названию; «п25» без предмета — только книги, где есть тема 25 (01.12)
   const geo = (await bot.bookTargets()).find((t) => t.type === 's');
   await storage.put('book:usm', { id: 'usm', name: 'Математика.pdf', title: 'Математика', pages: ['M1', 'M2', 'M3'], offset: 0, target: null, paras: { 25: [2, 3] }, tasks: {},

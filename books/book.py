@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -2220,15 +2221,16 @@ def fit_for_telegram(path):
     return out
 
 
-def send_photos(chunk, chat=None):
-    """Отправляет до 10 фото; если группа не прошла — по одному. → список file_id (None, если фото не принято)."""
+def send_photos(chunk, chat=None, caption=None):
+    """Отправляет до 10 фото; если группа не прошла — по одному. → список file_id (None, если фото не принято).
+    caption — подпись (у альбома — под первым фото)."""
     paths = [fit_for_telegram(p) for p in chunk]
     base = {"chat_id": chat or CHAT, "disable_notification": "true"}
     try:
         if len(paths) == 1:
-            msgs = [tg_post("sendPhoto", data=base, files={"photo": paths[0]})]
+            msgs = [tg_post("sendPhoto", data={**base, **({"caption": caption} if caption else {})}, files={"photo": paths[0]})]
         else:
-            media = [{"type": "photo", "media": f"attach://f{k}"} for k in range(len(paths))]
+            media = [{"type": "photo", "media": f"attach://f{k}", **({"caption": caption} if caption and not k else {})} for k in range(len(paths))]
             msgs = tg_post("sendMediaGroup", data={**base, "media": json.dumps(media)}, files={f"f{k}": p for k, p in enumerate(paths)})
         ids = [max(m["photo"], key=lambda p: p.get("width", 0))["file_id"] for m in msgs]
         return ids, [m["message_id"] for m in msgs]
@@ -2237,8 +2239,8 @@ def send_photos(chunk, chat=None):
             log("фото не принято:", chunk[0], e)
             return [None], []
         ids, mids = [], []
-        for p in chunk:
-            i, m = send_photos([p], chat)
+        for n, p in enumerate(chunk):
+            i, m = send_photos([p], chat, caption if not n else None)
             ids += i
             mids += m
         return ids, mids
@@ -2511,9 +2513,158 @@ def text_only():
     report({"id": BOOK_ID, "ok": True, "kind": "text", "search": send_search(search)})
 
 
+# ---------- картинки из книги (кнопка «🖼 Картинки» в карточке) ----------
+# 02.12, владелец: «вырезал все картинки с книги… отдельно создам группу/канал, он туда кидает… по одной и с темой
+# (номер, а не название) или набором, если на одной теме». Берём рисунки, вставленные в PDF картинками
+# (pdftohtml знает, где каждая стоит), и вырезаем их со страницы в хорошем качестве — вместе с подписями поверх.
+# Скан (страница целиком — одна картинка) и рисунки линиями сюда не попадают.
+def find_pictures(pdf):
+    """{страница: [(x0, y0, x1, y1) доли страницы]} — рисунки без значков, фона, плашек под текстом и повторяющихся украшений."""
+    import collections
+    import tempfile
+    tmp = tempfile.mkdtemp(dir=WORK)
+    subprocess.run(["pdftohtml", "-xml", "-zoom", "1", "-q", "-nodrm", pdf, os.path.join(tmp, "o")], capture_output=True, timeout=3600)
+    try:
+        xml = open(os.path.join(tmp, "o.xml"), encoding="utf-8", errors="ignore").read()
+    except OSError:
+        xml = ""
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    raw = {}
+    for pm in re.finditer(r'<page number="(\d+)"[^>]*height="([\d.]+)" width="([\d.]+)">(.*?)</page>', xml, re.S):
+        p, H, W = int(pm.group(1)), float(pm.group(2)), float(pm.group(3))
+        texts = [tuple(map(float, t.groups()[:4])) + (len(re.sub(r"<[^>]+>", "", t.group(5)).split()),)
+                 for t in re.finditer(r'<text top="(-?[\d.]+)" left="(-?[\d.]+)" width="([\d.]+)" height="([\d.]+)"[^>]*>(.*?)</text>', pm.group(4), re.S)]
+        for im in re.finditer(r'<image top="(-?[\d.]+)" left="(-?[\d.]+)" width="([\d.]+)" height="([\d.]+)"', pm.group(4)):
+            t, l, w, h = map(float, im.groups())
+            x0, y0, x1, y1 = max(0.0, l / W), max(0.0, t / H), min(1.0, (l + w) / W), min(1.0, (t + h) / H)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            # текст поверх картинки: много слов или строки занимают заметную часть — плашка-фон под текст, а не рисунок
+            inside = [x for x in texts if x[1] >= l - 2 and x[1] + x[2] <= l + w + 2 and x[0] >= t - 2 and x[0] + x[3] <= t + h + 2]
+            if sum(x[4] for x in inside) >= 25 or sum(x[2] * x[3] for x in inside) / max(1.0, w * h) > 0.25:
+                continue
+            raw.setdefault(p, []).append((x0, y0, x1, y1))
+    # украшения: то же место на многих страницах (полосы по краю, колонтитулы, фон)
+    key = lambda b: tuple(round(v, 2) for v in b)
+    cnt = collections.Counter(key(b) for bs in raw.values() for b in set(bs))
+    many = max(4, 0.15 * (len(raw) or 1))
+    out = {}
+    for p, bs in raw.items():
+        keep = []
+        for b in bs:
+            w, h = b[2] - b[0], b[3] - b[1]
+            if cnt[key(b)] >= many or w * h > 0.8 or w < 0.07 or h < 0.04 or (h < 0.05 and w > 0.35):
+                continue  # украшение / страница целиком (скан, фон) / значок / плашка-заголовок
+            keep.append(list(b))
+        merged = True  # куски одного рисунка (перекрываются или вплотную) — одна рамка
+        while merged:
+            merged = False
+            for i in range(len(keep)):
+                for j in range(i + 1, len(keep)):
+                    a, c = keep[i], keep[j]
+                    if a[0] - 0.01 <= c[2] and c[0] - 0.01 <= a[2] and a[1] - 0.01 <= c[3] and c[1] - 0.01 <= a[3]:
+                        keep[i] = [min(a[0], c[0]), min(a[1], c[1]), max(a[2], c[2]), max(a[3], c[3])]
+                        keep.pop(j)
+                        merged = True
+                        break
+                if merged:
+                    break
+        keep = [b for b in keep if (b[2] - b[0]) * (b[3] - b[1]) >= 0.01]
+        if keep:
+            out[p] = sorted(keep, key=lambda b: (round(b[1], 2), b[0]))
+    return out
+
+
+def page_size(pdf, p):
+    info = subprocess.run(["pdfinfo", "-f", str(p), "-l", str(p), pdf], capture_output=True, text=True).stdout
+    m = re.search(r"Page\s+%d size:\s+([\d.]+) x ([\d.]+)" % p, info)
+    return (float(m.group(1)), float(m.group(2))) if m else (595.0, 842.0)
+
+
+def crop_picture(pdf, p, b, path, dpi=200):
+    """Рисунок со страницы в 200 dpi (чётче, чем страница целиком)."""
+    W, H = page_size(pdf, p)
+    k = dpi / 72
+    x, y = int(b[0] * W * k), int(b[1] * H * k)
+    w, h = int((b[2] - b[0]) * W * k), int((b[3] - b[1]) * H * k)
+    r = subprocess.run(["pdftoppm", "-f", str(p), "-l", str(p), "-r", str(dpi), "-x", str(x), "-y", str(y), "-W", str(w), "-H", str(h),
+                        "-jpeg", "-jpegopt", "quality=88", "-singlefile", pdf, path[:-4]], capture_output=True)
+    return path if r.returncode == 0 and os.path.exists(path) else None
+
+
+def is_qr(path):
+    """QR-код: почти квадрат, без цвета, много и чёрного, и белого (ссылки на видео в учебниках — не рисунок)."""
+    from PIL import Image
+    im = Image.open(path)
+    w, h = im.size
+    if abs(w / max(1, h) - 1) > 0.2:
+        return False
+    g = im.convert("L").histogram()
+    s = im.convert("HSV").split()[1].histogram()
+    n = w * h
+    return sum(s[60:]) / n < 0.02 and sum(g[:90]) / n >= 0.25 and sum(g[170:]) / n >= 0.3
+
+
+def topic_of(paras, p):
+    """Тема страницы: из тем, где она есть, — та, что начинается позже всех."""
+    hit = [(a, k) for k, (a, b) in paras.items() if a <= p <= b]
+    return max(hit)[1] if hit else None
+
+
+def pic_groups(items, label, offset):
+    """[(тема, стр, файл)] → альбомы по 10: одна тема — один набор, без темы — по страницам. → [(подпись, [(тема, стр, файл)])]"""
+    groups, cur = [], None
+    for it in items:
+        gk = it[0] if it[0] is not None else f"стр{it[1]}"
+        if cur is None or cur[0] != gk or len(cur[1]) == 10:
+            cur = (gk, [])
+            groups.append(cur)
+        cur[1].append(it)
+    pr = lambda p: p - offset if p - offset > 0 else p
+    out = []
+    for gk, its in groups:
+        a, b = pr(its[0][1]), pr(its[-1][1])
+        where = f"стр. {a}" if a == b else f"стр. {a}–{b}"
+        head = f"п{its[0][0]} · " if its[0][0] is not None else ""
+        out.append(((f"{label} · " if label else "") + head + where, its))
+    return out
+
+
+def pics_only():
+    path, name = download()
+    progress(5, "ищу картинки")
+    info = ask({"id": BOOK_ID, "kind": "picsinfo"})
+    paras = {k: v for k, v in (info.get("paras") or {}).items() if isinstance(v, list) and len(v) == 2}
+    offset, label = int(info.get("offset") or 0), str(info.get("label") or "")
+    found = find_pictures(path)
+    first = min((v[0] for v in paras.values()), default=1)  # до первой темы — обложка, авторы, оглавление
+    os.makedirs(f"{WORK}/pics", exist_ok=True)
+    items = []
+    pages = [p for p in sorted(found) if not paras or p >= first]
+    for n, p in enumerate(pages):
+        for i, b in enumerate(found[p]):
+            f = crop_picture(path, p, b, f"{WORK}/pics/{p}-{i}.jpg")
+            if f and not is_qr(f):
+                items.append((topic_of(paras, p), p, f))
+        progress(10 + 30 * (n + 1) / max(1, len(pages)), "вырезаю картинки")
+    log("картинок:", len(items), "на страницах:", len(pages))
+    sent = []
+    groups = pic_groups(items, label, offset)
+    for n, (cap, its) in enumerate(groups):
+        if cancelled():
+            return
+        ids, _ = send_photos([f for _, _, f in its], CHAT, cap)
+        sent += [[k, p, fid] for (k, p, _), fid in zip(its, ids) if fid]
+        progress(40 + 59 * (n + 1) / max(1, len(groups)), f"отправляю {len(sent)}/{len(items)}")
+    report({"id": BOOK_ID, "ok": True, "kind": "pics", "pics": sent, "found": len(items)})
+
+
 def main():
     if cancelled():
         return
+    if os.environ.get("BOOK_TEXT_ONLY") == "pics":
+        return pics_only()
     if os.environ.get("BOOK_TEXT_ONLY"):
         return text_only()
     progress(1, "скачиваю книгу")

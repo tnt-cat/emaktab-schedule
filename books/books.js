@@ -283,6 +283,12 @@ const bookDupHtml = (name, other) => `<p><b>📚 Эта книга уже ест
 const bookIc = (b) => (b.kind === 'collection' ? '📸' : (b.target?.type === 's' && subjIc(b.target.name)) || '📚');
 const bookTitle = (b) => esc(b.target?.name || prettyName(b.name));
 const plural = (n, one, few, many) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many; };
+const PICS_HELP = '<b>Куда складывать картинки?</b>\nСоздай группу или канал, добавь меня туда (в канал — админом с «Публикацией сообщений») — '
+  + 'и я сразу начну. Это место запомню, дальше картинки всех книг пойдут туда.';
+// «🖼 Выгружаю картинки» — с процентами, пока идёт
+const picsText = (job, ch, pct = null, what = '') => `🖼 <b>Выгружаю картинки</b> «${esc(job.label || prettyName(job.name))}»`
+  + `${ch?.title ? ` в «${esc(ch.title)}»` : ''}${pct === null ? '' : ` · <b>${pct}%</b>\n${bar(pct, 100)}\n<i>${esc(what)}</i>`}\n\n`
+  + 'По темам: одна картинка — фото с подписью «п24 · стр. 57», несколько на теме — набором. Когда закончу — это сообщение обновится.';
 // «Принял» новой книги; с процентами — пока идёт обработка
 const acceptText = (job, pct = null, what = '', channel = '') => (pct === null
   ? `📚 <b>Принял</b>${job.name ? ` «${esc(prettyName(job.name))}»` : ' книгу'}\n\n⏳ Обработка займёт 2–5 минут (большие книги — до 15). `
@@ -347,6 +353,8 @@ export const bookMethods = {
   async onChannelMember(u) {
     const ch = u.chat, st = u.new_chat_member?.status;
     if (String(u.from?.id) !== this.owner) return;
+    if (await this.onPicsChat(ch, st, u.new_chat_member)) return;
+    if (ch.type !== 'channel') return; // группы — только для картинок
     const cur = await this.s.get('bookChannel');
     if (['administrator'].includes(st)) {
       if (u.new_chat_member.can_post_messages === false) {
@@ -375,6 +383,60 @@ export const bookMethods = {
 
   async books() {
     return (await this.listPrefix('book:')).filter((b) => b.pages?.length || b.kind === 'collection');
+  },
+
+  // ---------- картинки из книги (кнопка «🖼 Картинки» в карточке) ----------
+  // 02.12, владелец: «отдельно создам группу/канал, он туда кидает… захожу в карточку книги и оттуда выгрузить
+  // картинки… по одной и с темой (номер, а не название) или набором, если она на одной теме». Вырезает GitHub
+  // (book.py, режим pics), сюда приходит только итог.
+  async bookPicsStart(id, msgId = null) {
+    const book = await this.s.get(`book:${id}`);
+    if (!book || book.kind === 'collection') return void await this.reply('🖼 Книга не найдена.');
+    const busy = await this.bookBusy('upload');
+    if (busy) return void await this.reply(busy);
+    if (await this.s.get(`bookjob:${id}`)) return void await this.reply('🖼 Эта книга сейчас обрабатывается — картинки выгружу, когда закончит. Нажми ещё раз чуть позже.');
+    const ch = await this.s.get('bookPicsChannel');
+    if (!ch) {
+      await this.s.put('state', { step: 'bk_pics', book: id, at: Date.now() });
+      return void await this.reply(`🖼 ${PICS_HELP}`, kb([[btn('✖ Отмена', 'bpn')]]));
+    }
+    const label = this.bookLabel(book);
+    const job = { id, src: 'release', name: book.name, size: book.size, pics: true, label, at: Date.now(), tries: 0 };
+    await this.s.put(`bookjob:${id}`, job);
+    const r = await this.dispatchBook(job, ch);
+    if (!r.ok) {
+      await this.s.delete(`bookjob:${id}`);
+      return void await this.reply(`⚠️ Не смог запустить: ${esc(r.error)}`);
+    }
+    const sent = msgId ? null : await this.reply(picsText(job, ch), kb([[btn('✖ Отменить', `bkx:${id}`)]]));
+    const mid = msgId || sent?.result?.message_id;
+    if (msgId) await this.tg.call('editMessageText', { chat_id: this.owner, message_id: msgId, parse_mode: 'HTML', text: picsText(job, ch), reply_markup: kb([[btn('✖ Отменить', `bkx:${id}`)]]) }).catch(() => {});
+    if (mid) { // это сообщение потом покажет итог — «чистый чат» его не трогает
+      if (this.tg.rec) this.tg.rec.ids = this.tg.rec.ids.filter((x) => x !== mid);
+      await this.s.put(`bookjob:${id}`, { ...job, msgId: mid, ch: ch.title });
+    }
+  },
+
+  // Бота добавили в группу/канал, пока ждём «куда складывать картинки» (state bk_pics, 30 мин) → это она
+  async onPicsChat(ch, st, member) {
+    const cur = await this.s.get('bookPicsChannel');
+    if (cur && String(cur.id) === String(ch.id) && ['left', 'kicked'].includes(st)) {
+      await this.s.delete('bookPicsChannel');
+      await this.reply(`🖼 Меня убрали из «${esc(ch.title)}» — картинки туда больше не идут. Нажми «🖼 Картинки» в карточке книги, чтобы выбрать другое место.`);
+      return true;
+    }
+    const wait = await this.s.get('state');
+    if (wait?.step !== 'bk_pics' || Date.now() - (wait.at || 0) > 30 * 60e3) return false;
+    if (!['administrator', 'member'].includes(st)) return false;
+    if (ch.type === 'channel' && (st !== 'administrator' || member?.can_post_messages === false)) {
+      await this.reply(`🖼 Меня добавили в «${esc(ch.title)}», но без права публиковать сообщения. Сделай меня админом с «Публикацией сообщений».`);
+      return true;
+    }
+    await this.s.delete('state');
+    await this.s.put('bookPicsChannel', { id: ch.id, title: ch.title || 'группа', type: ch.type });
+    await this.reply(`✅ «${esc(ch.title)}» — сюда буду складывать картинки из книг.`);
+    if (wait.book) await this.bookPicsStart(wait.book);
+    return true;
   },
 
   // книги для запросов: во время имитации частей (/test) настоящая литература спрятана, демо-части видны
@@ -474,8 +536,9 @@ export const bookMethods = {
       id: job.id, file_id: job.fileId || '', url: job.url || '', name: job.name || '',
       callback: (await this.s.get('origin')) || '', release: job.src === 'release' ? '1' : '',
       // основной канал и дополнительные (до 9): картинки грузятся во все разом
-      chat: [channel.id, ...(channel.id ? ((await this.s.get('bookExtra')) || []).map((x) => x.id) : [])].map(String).join(','),
-      ...(job.textOnly ? { text_only: '1' } : {}),
+      chat: job.pics ? String(channel.id) // картинки — только в группу/канал для картинок
+        : [channel.id, ...(channel.id ? ((await this.s.get('bookExtra')) || []).map((x) => x.id) : [])].map(String).join(','),
+      ...(job.textOnly ? { text_only: '1' } : job.pics ? { text_only: 'pics' } : {}),
       ...(job.squeeze ? { squeeze: '1' } : {}), // повторная обработка: сжатие ещё ни разу не проверялось
       ...(job.year || job.part ? { year: `${job.year || ''}${job.part ? `|${job.part}` : ''}` } : {}), // год (если его нет в книге) и часть — указал владелец
     });
@@ -494,11 +557,17 @@ export const bookMethods = {
           await this.reply(`⚠️ Текст «${esc(job.name || 'книги')}» для поиска так и не прочитался (GitHub не ответил).`, kb([[btn('🔄 Повторить', 'bsi')]]));
           continue;
         }
+        if (job.pics) {
+          await this.reply(`⚠️ Картинки «${esc(job.label || job.name || 'книги')}» так и не выгрузились (GitHub не ответил).`, kb([[btn('🔄 Повторить', `bpx:${job.id}`)]]));
+          continue;
+        }
         await this.s.put(`bookfail:${job.id}`, job);
         await this.reply(`❌ Книга${job.name ? ` «${esc(job.name)}»` : ''} так и не обработалась.`, kb([[btn('🔄 Повторить', `bre:${job.id}`)]]));
         continue;
       }
-      const r = await this.dispatchBook(job, channel);
+      const pc = job.pics ? await this.s.get('bookPicsChannel') : null;
+      if (job.pics && !pc) { await this.s.delete(key); continue; }
+      const r = await this.dispatchBook(job, pc || channel);
       if (r.ok) await this.s.put(key, { ...job, at: Date.now(), tries: (job.tries || 0) + 1 });
     }
   },
@@ -636,12 +705,17 @@ export const bookMethods = {
         const due = !job.shown || Date.now() - job.shown > 15000;
         await this.s.put(`bookjob:${data.id}`, { ...job, seen: Date.now(), pct, what, ...(due ? { shown: Date.now() } : {}) });
         if (due) {
-          await this.tg.call('editMessageText', { chat_id: this.owner, message_id: job.msgId, parse_mode: 'HTML', text: acceptText(job, pct, what),
+          await this.tg.call('editMessageText', { chat_id: this.owner, message_id: job.msgId, parse_mode: 'HTML',
+            text: job.pics ? picsText(job, { title: job.ch }, pct, what) : acceptText(job, pct, what),
             reply_markup: kb([[btn('✖ Отменить', `bkx:${data.id}`)]]) }).catch(() => {});
         }
       }
       return { ok: true };
     } // book.py: «меня не отменили?» (нет задания — ответ выше: ok:false)
+    if (data.kind === 'picsinfo') { // book.py (картинки): темы и сдвиг страниц — для подписей «п24 · стр. 57»
+      const b = await this.s.get(`book:${data.id}`);
+      return { ok: true, paras: b?.paras || {}, offset: b?.offset || 0, label: b ? this.bookLabel(b) : '' };
+    }
     if (data.kind === 'searchpart') { // текст и указатель для поиска приходят частями
       await this.saveSearchPart(data.id, data);
       return { ok: true };
@@ -666,6 +740,7 @@ export const bookMethods = {
     }
     await this.s.delete(`bookjob:${data.id}`);
     if (data.ok) await this.s.delete(`bookfail:${data.id}`);
+    if (job.pics) return this.bookPicsDone(job, data);
     if (job.textOnly) { // только текст для поиска по словам
       const book = await this.s.get(`book:${data.id}`);
       if (data.ok && data.search && book) {
@@ -754,6 +829,31 @@ export const bookMethods = {
 
   // «Книга готова» — та же карточка с заголовком
   bookReadyHtml(b, head = '✅ Книга готова') { return this.bookCardHtml(b, head); },
+
+  async bookPicsDone(job, data) {
+    const book = await this.s.get(`book:${data.id}`);
+    const label = book ? this.bookLabel(book) : job.label || 'книга';
+    let text, rows;
+    if (!data.ok) {
+      text = `⚠️ Картинки «${esc(label)}» не выгрузились: ${esc(String(data.error || '').slice(0, 200))}`;
+      rows = [[btn('🔄 Повторить', `bpx:${data.id}`)]];
+    } else {
+      const pics = Array.isArray(data.pics) ? data.pics : [];
+      await this.s.put(`bpic:${data.id}`, pics); // [[тема, страница, file_id]] — на будущее (запросы картинок)
+      if (book) await this.s.put(`book:${data.id}`, { ...book, pics: pics.length, picsAt: Date.now() });
+      const topics = new Set(pics.map((x) => x[0]).filter((x) => x != null)).size;
+      text = pics.length
+        ? `🖼 <b>Картинки «${esc(label)}»</b> — ${pics.length} шт.${topics ? ` из ${topics} ${plural(topics, 'темы', 'тем', 'тем')}` : ''} — в «${esc(job.ch || 'группе')}».`
+        : `🖼 В «${esc(label)}» отдельных картинок не нашлось: страницы целиком — сканы, или рисунки нарисованы линиями, а не вставлены картинками.`;
+      rows = [[btn('📖 Книга', `bo:${data.id}`), btn('🔁 Другая группа', 'bpc')]];
+    }
+    if (job.msgId) {
+      const r = await this.tg.call('editMessageText', { chat_id: this.owner, message_id: job.msgId, parse_mode: 'HTML', text, reply_markup: kb(rows) });
+      if (r?.ok !== false) return { ok: true };
+    }
+    await this.reply(text, kb(rows));
+    return { ok: true };
+  },
 
   // ⏳ — отклик, пока бот долго думает: если ответа нет через hgMs (0,8 с), шлём «⏳»,
   // а когда настоящее сообщение ушло (fn закончилась) — убираем его. Быстрые ответы ⏳ не показывают.
@@ -1940,6 +2040,7 @@ export const bookMethods = {
     const shelf = b.library?.meta?.subject && b.library.meta.grade; // школьный учебник: предмет и класс узнали
     if (shelf && !b.library.meta.year) rows.push([btn('📅 Год издания', `byr:${b.id}`)]); // в книге года нет
     if (b.collage) rows.push([btn('🖼 Коллаж тем', `bcl:${b.id}`)]);
+    rows.push([btn(b.pics ? `🖼 Картинки (${b.pics}) — ещё раз` : '🖼 Картинки', `bpx:${b.id}`)]);
     if (shelf) rows.push([btn(b.part ? `📘 Часть ${b.part}` : '📘 Часть книги', `bpt:${b.id}`)]); // учебник из нескольких частей
     // не школьный учебник («Другое»): своё название (у школьных — шаблон «Название - N класс (год)», его не меняем)
     if (/\/Другое\//.test(b.library?.path || '')) rows.push([btn('✏️ Переименовать', `bmv:${b.id}`)]);
@@ -2138,6 +2239,12 @@ export const bookMethods = {
         await this.tg.call('editMessageReplyMarkup', { chat_id: this.owner, message_id: msgId, reply_markup: answerKb(a, !!(await this.s.get(`bnt:${a}`))?.liked) }).catch(() => {});
         return 'Ок, отменил';
       case 'bns': await this.s.delete('state'); return 'Ок'; // «Пропустить» комментарий к «не то»
+      case 'bpx': await this.bookPicsStart(a); return true; // «🖼 Картинки» в карточке
+      case 'bpc': // «🔁 Другая группа» для картинок (прежняя остаётся, пока не добавили в новую)
+        await this.s.put('state', { step: 'bk_pics', book: null, at: Date.now() });
+        await this.reply(`🖼 ${PICS_HELP}`, kb([[btn('✖ Отмена', 'bpn')]]));
+        return true;
+      case 'bpn': await this.s.delete('state'); await editText('🖼 Ок, не выгружаю.'); return true;
       case 'bnu': await this.bookWrongUndo(a, msgId); return 'Отменил';
       case 'blk': return this.bookLike(a, msgId); // «👍» под ответом по книге
       case 'blkl': await this.sendLikes(); return true; // меню: «👍 Понравившиеся»

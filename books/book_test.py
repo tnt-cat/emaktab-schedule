@@ -338,3 +338,12 @@ print("✅ Поля вырезок: поджимаются к содержимо
 assert any(m.group(1) == "26" for rx in book.PARA for m in rx.finditer("26-5. Проценты"))
 assert not any(rx.match("26-5 = 21") for rx in book.PARA)
 print("✅ Темы: «N-§» с § как 5, 8, 3 или $ — тоже тема")
+
+# ---------- картинки из книги: подписи и наборы по темам (02.12) ----------
+_paras = {"24": [50, 53], "25": [53, 56]}
+assert book.topic_of(_paras, 53) == "25" and book.topic_of(_paras, 51) == "24" and book.topic_of(_paras, 70) is None
+_items = [("24", 50, "a"), ("24", 52, "b"), ("25", 54, "c")] + [(None, 70, f"x{i}") for i in range(12)]
+_g = book.pic_groups(_items, "Биология", 2)
+assert [c for c, _ in _g] == ["Биология · п24 · стр. 48–50", "Биология · п25 · стр. 52", "Биология · стр. 68", "Биология · стр. 68"], _g
+assert [len(i) for _, i in _g] == [2, 1, 10, 2]
+print("✅ Картинки: тема по странице, набор на тему (по 10), без темы — по страницам, подпись «Книга · п24 · стр.»")

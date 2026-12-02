@@ -766,11 +766,14 @@ export class BotLogic {
 
   async handleUpdate(u) {
     if (u.my_chat_member) {
-      if (u.my_chat_member.chat?.type === 'channel') await this.onChannelMember(u.my_chat_member);
+      // каналы — для страниц книг; группа — только как место для картинок из книг (книжная часть сама решает)
+      if (['channel', 'group', 'supergroup'].includes(u.my_chat_member.chat?.type)) await this.onChannelMember(u.my_chat_member);
       return;
     }
     const chatId = String(u.message?.chat?.id ?? u.callback_query?.message?.chat?.id ?? '');
     if (!chatId) return;
+    // группа для картинок из книг: бот там только пишет, на сообщения в группе не отвечает
+    if (['group', 'supergroup'].includes(u.message?.chat?.type || u.callback_query?.message?.chat?.type)) return;
     if (this.users) {
       // основной бот: счётчик запросов, пульт, пользователи с доступом, чужие
       await this.countReq(chatId === this.owner ? 'owner' : `u:${chatId}`);
