@@ -672,6 +672,11 @@ def chapter_num(t):
     return total
 
 
+# начало темы в строке («65-§. Логарифмические уравнения», «§ 12. …», «Тема 3») — конец задания (02.12, Усманов)
+PARA_START = [re.compile(r"^\W{0,2}\d{1,3}\s*(?:[-–]?\s*§\.?|[-–]\s*[$8S53]\.)\s+[А-ЯЁA-Z][а-яё]"), re.compile(r"^§\s*\d{1,3}\.?\s+[А-ЯЁA-Z]"),
+              re.compile(r"^(?:ТЕМА|Тема|MAVZU|Mavzu)\s+\d{1,3}\b")]
+
+
 def find_paras(lines, n):
     """Параграфы по заголовкам «§N» / «Тема N» в порядке страниц.
     Нумерация может начинаться заново в каждой главе (химия, всемирная история) — тогда ключи «глава.номер».
@@ -1151,11 +1156,33 @@ def fit_box(im, box, pad=None, mask=None):
                 cl[-1][1] = b
             else:
                 cl.append([a, b])
-        if len(cl) > 1 and cl[0][0] == 0 and cut_lo:
+        mass = lambda c: float(prof[c[0]:c[1] + 1].sum())
+        total = sum(mass(c) for c in cl) or 1.0
+        # отрезанный кусок соседа — только если он меньше остального (иначе это само задание, а рамка задела дробь)
+        if len(cl) > 1 and cl[0][0] == 0 and cut_lo and mass(cl[0]) < 0.3 * total:
             cl = cl[1:]
-        if len(cl) > 1 and cl[-1][1] == n - 1 and cut_hi:
+        if len(cl) > 1 and cl[-1][1] == n - 1 and cut_hi and mass(cl[-1]) < 0.3 * total:
+            cl = cl[:-1]
+        # крапинки скана с краю (меньше 1,5% всех чернил, отдельно от текста) — не содержимое (Усманов, 02.12)
+        while len(cl) > 1 and mass(cl[0]) < 0.015 * total:
+            cl = cl[1:]
+        while len(cl) > 1 and mass(cl[-1]) < 0.015 * total:
             cl = cl[:-1]
         return cl[0][0], cl[-1][1] + 1
+    # номер страницы внизу (или вверху) вырезки — отдельный маленький кусок в поле страницы (02.12, «282» под темой)
+    def runs_rows(a, b):
+        r = runs(np.nonzero(m[a:b, x0:x1].sum(axis=1) >= 2)[0])
+        return [(a + p, a + q) for p, q in r]
+    rr = runs_rows(y0, y1)
+    if len(rr) > 1:
+        lo, hi = rr[-1]
+        cols_l = np.nonzero(m[lo:hi + 1, x0:x1].sum(axis=0))[0]
+        if lo > 0.9 * H and lo - rr[-2][1] > 0.01 * H and len(cols_l) and cols_l[-1] - cols_l[0] < 0.08 * W and hi - lo < 0.025 * H:
+            y1 = rr[-2][1] + 1
+        lo, hi = rr[0]
+        cols_f = np.nonzero(m[lo:hi + 1, x0:x1].sum(axis=0))[0]
+        if hi < 0.07 * H and rr[1][0] - hi > 0.01 * H and len(cols_f) and cols_f[-1] - cols_f[0] < 0.08 * W and hi - lo < 0.025 * H:
+            y0 = rr[1][0]
     reg = m[y0:y1, x0:x1]
     # за рамкой (4 пикселя) тоже чернила — рамка что-то разрезала; у края страницы — полосы-украшения (биология), не текст
     out = lambda a: a.size == 0 or a.sum() >= 2
@@ -1199,6 +1226,32 @@ def fit_box(im, box, pad=None, mask=None):
     return (int(bx0 - left), int(ny0), int(bx1 + right), int(ny1))
 
 
+def junk_crop(im, box, empty_only=False):
+    """Вырезка-мусор по картинке (02.12, владелец: «просто номер страницы обрезал или просто белый кусок»):
+    почти пусто, одна черта или маленький значок вроде номера страницы. Распознавание на сканах находит «строки»
+    в шуме, поэтому одной проверки строк (crop_flag) мало. → причина или None"""
+    import numpy as np
+    W, H = im.size
+    x0, y0, x1, y1 = box
+    if (np.asarray(im.convert("L").resize((200, max(1, 200 * H // W)))) < 150).mean() < 0.001:
+        return None  # пустая страница (учебные случаи — строки без картинки): судить не по чему
+    m = np.asarray(im.convert("L").crop(box)) < 150
+    if m.size == 0 or m.mean() < 0.002:
+        return "пусто (почти нет чернил)"
+    rows = np.nonzero(m.sum(axis=1) >= 3)[0]
+    cols = np.nonzero(m.sum(axis=0) >= 3)[0]
+    if not len(rows) or not len(cols):
+        return "пусто (почти нет чернил)"
+    if empty_only:
+        return None
+    h, w = (rows[-1] - rows[0] + 1) / H, (cols[-1] - cols[0] + 1) / W
+    if h < 0.008:
+        return "одна черта, без текста"
+    if h < 0.02 and w < 0.08:
+        return "маленький значок или номер страницы, без текста"
+    return None
+
+
 def skip_rule(im, y, x0=0.0, x1=1.0, reach=0.02):
     """Линейка под колонтитулом: если сразу под y тонкая (≤ 0,4% страницы) черта, а под ней пусто — y под неё."""
     import numpy as np
@@ -1220,8 +1273,19 @@ def skip_rule(im, y, x0=0.0, x1=1.0, reach=0.02):
 def keep_crop(kind, key, im, box, path, ls, cut=(), quality=86):
     """Сохранить вырезку и записать в REVIEW. → путь или None (выброшена)."""
     flag, drop = crop_flag(im, box, ls, cut, kind)
+    # «узкая полоска» — это пункт списка, только если она не начинается с номера самого задания: «5. Атом
+    # сверхтяжёлого водорода…» у Усманова — настоящее задание, его край режет строка формулы (02.12)
+    num = re.match(r"стр\d+-(.+)$", key)
+    if drop and kind == "t" and num and str(flag).startswith("узкая полоска"):
+        firsts = [l[4].strip() for l in sorted(ls, key=lambda l: l[1])[:2]]  # над номером бывает числитель дроби
+        if any(re.match(rf"^\W{{0,2}}{re.escape(num.group(1))}\s*[.)]", t) for t in firsts):
+            flag, drop = "край режет строку (короткое задание)", False
     if not drop:
+        why = junk_crop(im, box, empty_only=True)  # пустоту — по исходной рамке (крапинки скана не «содержимое»)
         box = fit_box(im, box)
+        why = why or junk_crop(im, box)
+        if why:
+            flag, drop = why, True
     im.crop(box).convert("RGB").save(path, quality=quality)
     W, H = im.size
     REVIEW.append((kind, key, path, flag, drop, (box[0] / W, box[1] / H, box[2] / W, box[3] / H)))
@@ -1323,12 +1387,21 @@ def review_sheets(name):
         if subprocess.run(["gh", "release", "view", "review", "-R", REPO], capture_output=True).returncode != 0:
             subprocess.run(["gh", "release", "create", "review", "-R", REPO, "--title", "Проверка вырезок",
                             "--notes", "Листы-превью вырезок каждой книги (для ИИ). Боту не нужны."], check=True, capture_output=True)
-        old = subprocess.run(["gh", "api", f"repos/{REPO}/releases/tags/review", "--jq", ".assets[] | [.id, .name] | @tsv"],
-                             capture_output=True, text=True).stdout.splitlines()
-        for row in old:  # прошлые листы этой книги
-            aid, an = row.split("\t")
-            if an.startswith(f"{BOOK_ID}-") or an == f"{BOOK_ID}.md":
+        def assets(tag):
+            rid = subprocess.run(["gh", "api", f"repos/{REPO}/releases/tags/{tag}", "--jq", ".id"], capture_output=True, text=True).stdout.strip()
+            out = subprocess.run(["gh", "api", "--paginate", f"repos/{REPO}/releases/{rid}/assets?per_page=100", "--jq", ".[] | [.id, .name] | @tsv"],
+                                 capture_output=True, text=True).stdout.splitlines() if rid else []
+            return [r.split("\t") for r in out if "\t" in r]
+        # книги, которые есть (их PDF в релизе books): листы удалённых книг и дублей — мусор (02.12, владелец: «почему не
+        # удалил дубль?» — из среды ИИ релизы менять нельзя, поэтому убирает сама обработка на GitHub)
+        alive = {an[:-4] for _, an in assets("books") if an.endswith(".pdf")} | {BOOK_ID}
+        for aid, an in assets("review"):
+            owner = re.match(r"([a-z0-9]+)(?:-\d+\.jpg|\.md)$", an)
+            mine = an.startswith(f"{BOOK_ID}-") or an == f"{BOOK_ID}.md"  # прошлые листы этой книги
+            if mine or (owner and len(alive) > 1 and owner.group(1) not in alive):
                 subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{REPO}/releases/assets/{aid}"], capture_output=True)
+                if not mine:
+                    log("убрал листы проверки книги, которой больше нет:", an)
         named = []
         for i, f in enumerate(sheets, 1):
             nf = f"{WORK}/{BOOK_ID}-{i}.jpg"
@@ -2040,6 +2113,7 @@ def crop_tasks(pages, lines, tasks):
             same = [t for t in items if side(t[1]) and t[2] > y0 + 0.005] + wide
             stops = [ftop.get(id(t), t[2]) for t in same] + [h[0] for h in heads if h[0] > y0 + 0.01 and side(h[3])] \
                 + [l[1] for l in col_ls if l[1] > y0 + 0.01 and SECTION.match(l[4].strip())] \
+                + [l[1] for l in col_ls if l[1] > y0 + 0.01 and any(rx.match(cyr(l[4].strip())) for rx in PARA_START)] \
                 + [l[1] for l in col_ls if l[1] > y0 + 0.01 and re.match(r"[^.:]{4,50}[.:]", l[4].strip())  # «Обсудите и сделайте выводы. Обмен…» в одной строке
                    and block_kind(re.match(r"([^.:]{4,50})[.:]", l[4].strip()).group(1))[0]] \
                 + [l[1] for l in ls if l[1] > y0 + 0.02 and len(l[4]) <= 45 and min(l[2], col[1]) - max(l[0], col[0]) > 0.05  # заголовок ЗАГЛАВНЫМИ («СТОРОНЫ ОБЯЗАТЕЛЬСТВ») — новый раздел
@@ -2080,7 +2154,10 @@ def crop_tasks(pages, lines, tasks):
             top = snap_row(im, (lo + hi) / 2, *col, lo=lo, hi=hi)
             if not grid:
                 col = side_bounds(ls, col, x0, top, y_end, y0)
-            if i in OCR_PAGES:  # у текстового слоя строки точные — там хватает side_bounds (а таблицы с пустыми клетками давали ложный «промежуток»)
+            # пункты «1) … 2) … 3) …» в строку (задачник Усманова): промежутки между пунктами — не колонки (02.12)
+            own = [l for l in ls if top - 0.003 <= l[1] < y_end and l[0] < col[1]]
+            items_row = sum(len(re.findall(r"(?<![\d,.])\d{1,2}\s?\)", l[4])) >= 2 for l in own) >= max(1, len(own) // 3)
+            if i in OCR_PAGES and not items_row:  # у текстового слоя строки точные — там хватает side_bounds (а таблицы с пустыми клетками давали ложный «промежуток»)
                 col = pixel_side(im, col, x0, top, y_end)
             box = (int(col[0] * W), max(0, int(top * H)), int(col[1] * W), min(H, int(y_end * H)))
             if box[3] - box[1] < 20:

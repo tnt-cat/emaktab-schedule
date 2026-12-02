@@ -110,7 +110,14 @@ http.createServer((req, res) => {
 
 class MemStorage {
   constructor() { this.m = new Map(); }
-  async get(k) { return this.m.has(k) ? structuredClone(this.m.get(k)) : undefined; }
+  async get(k) {
+    if (Array.isArray(k)) { // как у Cloudflare: get([ключи]) → Map найденных, до 128
+      if (k.length > 128) throw new Error('>128');
+      this.many = (this.many || 0) + 1;
+      return new Map(k.filter((x) => this.m.has(x)).map((x) => [x, structuredClone(this.m.get(x))]));
+    }
+    return this.m.has(k) ? structuredClone(this.m.get(k)) : undefined;
+  }
   // как у Cloudflare: put({ключ: значение, …}) и delete([ключи]) — пачкой до 128
   async put(k, v) {
     if (typeof k === 'object') { if (Object.keys(k).length > 128) throw new Error('>128'); for (const [a, b] of Object.entries(k)) this.m.set(a, structuredClone(b)); return; }
@@ -850,6 +857,12 @@ check('Нет книги по предмету — так и пишет', /кн�
   const albId = alb && Math.max(...Object.keys((await storage.get('bntmap')) || {}).map(Number)); // альбом — последний ответ
   await bot.handleUpdate({ message: { message_id: 9001, chat: { id: 42 }, from: { id: 42 }, text: 'не то', reply_to_message: { message_id: albId } } }); c = take();
   check('…на альбом — ответ свайпом «не то» делает то же', c.some((x) => x.method === 'sendMediaGroup' && /целиком/.test(x.payload.media[0].caption || '')) && (await storage.get('bntlog')).length === 2);
+  const undo = c.flatMap((x) => kbOf(x)).find((b) => /^bnu:/.test(b.callback_data));
+  server.gh.length = 0;
+  await bot.handleUpdate(cb(undo?.callback_data || 'bnu:x')); c = take();
+  const wmd2 = server.gh.filter((g) => g.method === 'PUT' && /wrong\.md/.test(g.path)).map((g) => Buffer.from(g.body.content, 'base64').toString('utf8')).at(-1) || '';
+  check('…«↩️ Отменить «не то»» — строка ушла из отчёта и с GitHub, ждать комментария перестал',
+    !!undo && (await storage.get('bntlog')).length === 1 && /лит стр 2 №4/.test(wmd2) && !/лит ч1 п2/.test(wmd2) && (await storage.get('state'))?.step !== 'bk_wrong', wmd2);
   for (const k of ['vos1', 'lit1', 'lit2']) await storage.delete(`book:${k}`);
   // /test: имитация двух частей из настоящей литературы
   await storage.put('book:litR', { id: 'litR', name: 'lit.pdf', title: 'Литература - 10 класс (2022)', asset: 55, pages: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12'], offset: 0, target: tg(lit),
@@ -1715,6 +1728,32 @@ check('Без сайта: можно записать своё задание', 
   sc = await bot.bookSearchScreen('Путин');
   check('Поиск: «Путин» — только стр. 3, без «Путинцеву» и без страницы, где слова не видно', /1 стр\.|— [12] стр/.test(sc.text) && /стр\. 3/.test(sc.text) && !/Путинцеву/.test(sc.text) && !/стр\. 4/.test(sc.text), sc.text);
   check('Поиск: ники и ссылки из книги не кликабельны', /@\u2060edurtm_uz/.test(sc.text) && !/@edurtm_uz/.test(sc.text) && /www\u2060\./.test(sc.text), sc.text);
+  { // одна книга или все (02.12): «найди клетка био», кнопки книг под находками, «Во всех книгах»; указатели — одним заходом
+    const tg = await bot.bookTargets();
+    const bioT = tg.find((t) => /биолог/i.test(t.name)), worldT = tg.find((t) => /всемирн|вс\.ист/i.test(t.name));
+    const b1 = await storage.get('book:bk1'), b2 = await storage.get('book:bk2');
+    await storage.put('book:bk1', { ...b1, target: { type: bioT.type, id: bioT.id, name: bioT.name } });
+    await storage.put('book:bk2', { ...b2, target: { type: worldT.type, id: worldT.id, name: worldT.name } });
+    const p5 = { 2: 'Клетка — единица живого, писали учёные XIX века.' };
+    const i5 = {};
+    for (const [p, t] of Object.entries(p5)) for (const w of new Set(words(t))) (i5[stem(w)] ||= []).push(Number(p));
+    await bot.saveBookSearch('bk2', { v: 3, pages: p5, index: i5 });
+    storage.many = 0;
+    sc = await bot.bookSearchScreen('клетка');
+    const kb5 = kbOf({ payload: { reply_markup: sc.markup } });
+    check('Поиск во всех книгах: указатели всех книг — одним заходом в хранилище, под находками — кнопки книг', storage.many <= 3 && /в 2 книгах/.test(sc.text)
+      && kb5.some((b) => b.callback_data === 'bsb:bk1' && /· 3$/.test(b.text)) && kb5.some((b) => b.callback_data === 'bsb:bk2'), `${storage.many} ${sc.text}`);
+    await bot.onSearchCallback('bsb', 'bk2', ''); c = take();
+    check('…кнопка книги — только в ней, и «Во всех книгах»', /«клетка» в «/.test(text(c[0])) && /— 1 стр\./.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data === 'bsb:all'), text(c[0]));
+    sc = await bot.bookSearchScreen('клетка био');
+    check('«найди клетка био» — только биология', /«клетка» в «Биолог/.test(sc.text) && /— 3 стр\./.test(sc.text) && !/Всемирн|Вс\.ист/.test(sc.text.split('\n').slice(1).join('\n')), sc.text);
+    sc = await bot.bookSearchScreen('клетка в биологии');
+    check('…«клетка в биологии» — тоже', /— 3 стр\./.test(sc.text) && /в «Биолог/.test(sc.text), sc.text);
+    await bot.onSearchCallback('bsb', 'all', ''); c = take();
+    check('…«Во всех книгах» — снова все', /в 2 книгах/.test(text(c[0])), text(c[0]));
+    sc = await bot.bookSearchScreen('химическая клетка');
+    check('…«химическая клетка» — не «химия»: ищется как есть', !/» в «/.test(sc.text), sc.text);
+  }
   await bot.onBookCallback('bx', 'bk2', '', '', null); take();
   await bot.onSearchCallback('bsp', 'bk1', '5'); c = take();
   check('Поиск: кнопка — присылает страницу', c.some((x) => x.method === 'sendPhoto' && x.payload.photo === 'FID5' && /стр\. 3/.test(x.payload.caption)));

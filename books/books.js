@@ -16,7 +16,7 @@ const CHANNEL_HELP = 'Как подключить канал:\n1. Создай �
 export const BOOKS_LIMIT = 2 * 1024 ** 3; // 2 ГБ на все книги
 // Версия обработки книг (book.py, rules.py, library.py). Поменял обработку — подними: после выкладки бот САМ
 // перечитает все книги (тихо, одно сообщение в конце), владельцу не нужно жать «🔄 Обновить все книги».
-export const BOOK_V = '01.12';
+export const BOOK_V = '02.12';
 // Какие книги перечитать при этой версии (владелец, 30.11: «не запускай проверку всех книг, а только тех, с которыми
 // следует поработать; все — только когда накопились задачи, и предупреждать меня»). Пусто — все книги.
 // 29.11-t: упражнения-формулы — алгебра и геометрия. 30.11: конец темы без колонтитула — биология (жалоба «не то»);
@@ -1201,7 +1201,7 @@ export const bookMethods = {
     const cap = `📄 ${book.title || book.target?.name || prettyName(book.name)} · целиком: стр. ${pages.map((p) => p - off).join(', ')}`;
     if (ids.length === 1) await this.tg.call('sendPhoto', { chat_id: this.owner, photo: ids[0], caption: cap });
     else if (ids.length) await this.tg.call('sendMediaGroup', { chat_id: this.owner, media: ids.map((f, i) => ({ type: 'photo', media: f, ...(i ? {} : { caption: cap }) })) });
-    await this.s.put(`bnt:${tok}`, { ...ctx, done: true });
+    await this.s.put(`bnt:${tok}`, { ...ctx, done: true, wrongMsg: msgId || null });
     const log = (await this.s.get('bntlog')) || [];
     const e = { tok, at: Date.now(), book: book.id, title: book.title || book.target?.name || book.name, text: ctx.text, q: ctx.q,
       got: (ctx.sent || []).map((x) => x.cap).filter(Boolean).slice(0, 4), pages: pages.map((p) => p - off), pics: [] };
@@ -1218,7 +1218,39 @@ export const bookMethods = {
     // комментарий — по желанию: следующее сообщение (или «Пропустить»)
     await this.s.put('state', { step: 'bk_wrong', tok, at: Date.now() });
     await this.reply(`✍️ Записал. Что не так? Напиши коротко — например: «прислал не то задание», «обрезано снизу»${ids.length ? '' : ' (и номер страницы, если знаешь)'}.`,
-      kb([[btn('Пропустить', `bns:${tok}`)]]));
+      kb([[btn('Пропустить', `bns:${tok}`), btn('↩️ Отменить «не то»', `bnu:${tok}`)]]));
+  },
+
+  // «↩️ Отменить «не то»» (02.12, владелец: «возможность отменить отправку не то»): строка уходит из отчёта и с GitHub
+  // (вместе с картинками), под ответом снова кнопки
+  async bookWrongUndo(tok, msgId) {
+    const st = await this.s.get('state');
+    if (st?.step === 'bk_wrong' && st.tok === tok) await this.s.delete('state');
+    const log = (await this.s.get('bntlog')) || [];
+    const e = log.find((x) => x.tok === tok);
+    const rest = log.filter((x) => x.tok !== tok);
+    await this.s.put('bntlog', rest);
+    const g = await this.syncWrong(rest.slice(-200));
+    for (const path of e?.pics || []) await this.ghDelFile(path, 'Книги: «не то» отменено').catch(() => {});
+    const ctx = await this.s.get(`bnt:${tok}`);
+    if (ctx) {
+      await this.s.put(`bnt:${tok}`, { ...ctx, done: false });
+      if (ctx.wrongMsg) await this.tg.call('editMessageReplyMarkup', { chat_id: this.owner, message_id: ctx.wrongMsg, reply_markup: answerKb(tok, !!ctx.liked) }).catch(() => {});
+    }
+    if (msgId) await this.tg.call('editMessageText', { chat_id: this.owner, message_id: msgId, text: g.ok ? '↩️ «Не то» отменил — из отчёта убрал.' : `↩️ Отменил, но GitHub не ответил: ${g.error}` }).catch(() => {});
+    await this.logEv('книги: «не то» отменено');
+    return true;
+  },
+
+  async ghDelFile(path, message) {
+    const api = this.env.GH_API || 'https://api.github.com', repo = this.env.GH_REPO, token = this.env.GH_TOKEN;
+    if (!token || !repo) return { ok: false };
+    const h = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'emaktab-bot', 'Content-Type': 'application/json' };
+    const cur = await this.http(`${api}/repos/${repo}/contents/${encodeURI(path)}?ref=checks`, { headers: h });
+    if (!cur.ok) return { ok: false };
+    const { sha } = await cur.json();
+    const del = await this.http(`${api}/repos/${repo}/contents/${encodeURI(path)}`, { method: 'DELETE', headers: h, body: JSON.stringify({ message, sha, branch: 'checks' }) });
+    return { ok: del.ok };
   },
 
   async onBookWrongComment(state, text) {
@@ -2105,6 +2137,7 @@ export const bookMethods = {
         await this.tg.call('editMessageReplyMarkup', { chat_id: this.owner, message_id: msgId, reply_markup: answerKb(a, !!(await this.s.get(`bnt:${a}`))?.liked) }).catch(() => {});
         return 'Ок, отменил';
       case 'bns': await this.s.delete('state'); return 'Ок'; // «Пропустить» комментарий к «не то»
+      case 'bnu': await this.bookWrongUndo(a, msgId); return 'Отменил';
       case 'blk': return this.bookLike(a, msgId); // «👍» под ответом по книге
       case 'blkl': await this.sendLikes(); return true; // меню: «👍 Понравившиеся»
       case 'bq': { // выбрали книгу (или место задания) для запроса

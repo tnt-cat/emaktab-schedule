@@ -48,6 +48,7 @@ export const findMethods = {
   // Сохраняет текст страниц и указатель слов (присылает GitHub после обработки книги).
   // search.parts — всё уже пришло частями, осталось отметить книгу.
   async saveBookSearch(id, search) {
+    this.bsCache = null;
     if (search.parts) {
       const book = await this.s.get(`book:${id}`);
       const bytes = (await this.s.get(`bsize:${id}`)) || 0;
@@ -68,6 +69,7 @@ export const findMethods = {
   },
 
   async dropBookSearch(id) {
+    this.bsCache = null;
     await this.s.delete(`bsize:${id}`);
     for (const prefix of [`btx:${id}:`, `bix:${id}:`]) {
       const keys = [...(await this.s.list({ prefix })).keys()];
@@ -75,18 +77,62 @@ export const findMethods = {
     }
   },
 
+  // Много ключей разом: get([…]) по 128 (у Cloudflare это один запрос вместо 128) → Map
+  async getMany(keys) {
+    const out = new Map();
+    for (let i = 0; i < keys.length; i += 128) {
+      const part = keys.slice(i, i + 128);
+      let r = null;
+      try { r = await this.s.get(part); } catch { r = null; }
+      if (r instanceof Map) for (const [k, v] of r) out.set(k, v);
+      else for (const k of part) { const v = await this.s.get(k); if (v !== undefined) out.set(k, v); }
+    }
+    return out;
+  },
+
+  // Где искать: «найди клетка био», «найди клетка в биологии», «найди био клетка» — одна книга (02.12, владелец:
+  // «поиск по словам и по конкретной книге и по всем»). Книга — первое или последние 1–2 слова, если они точно
+  // (или началом названия) совпадают с предметом или названием книги и остаётся что искать. → { q, ids|null, label }
+  async findScope(query, books) {
+    const ws = String(query).trim().split(/\s+/).filter(Boolean);
+    if (ws.length < 2) return { q: query, ids: null };
+    const targets = [...await this.bookTargets(), ...this.titleTargets(books)];
+    const tries = [];
+    for (const k of [2, 1]) {
+      if (ws.length <= k) continue;
+      let rest = ws.slice(0, -k);
+      if (rest.length > 1 && /^(?:в|во|по|из)$/i.test(rest.at(-1))) rest = rest.slice(0, -1); // «клетка в био»
+      tries.push([ws.slice(-k), rest]);
+      tries.push([ws.slice(0, k), ws.slice(k)]);
+    }
+    for (const [part, rest] of tries) {
+      const pw = part.map((w) => stem(normText(w)) || normText(w));
+      const m = this.matchTargets(targets, pw);
+      if (m.used.size !== pw.length || m.n < 2 * pw.length) continue; // «химическая» — не «хим»: только точно или началом названия
+      const list = this.booksOf(books, m.hits).filter((b) => b.search);
+      if (!list.length) continue;
+      return { q: rest.join(' '), ids: list.map((b) => b.id), label: [...new Set(list.map((b) => this.bookLabel(b)))].join(', ') };
+    }
+    return { q: query, ids: null };
+  },
+
   // Совпадения: { full: страницы со всеми словами (сначала — где слова идут подряд), part: с частью слов, missing: каких слов нет нигде }
-  async bookSearchHits(query) {
+  async bookSearchHits(query, ids = null) {
     const stems = [...new Set(words(query).map(stem))].slice(0, 6);
     const found = new Set();
     if (!stems.length) return { stems, full: [], part: [], missing: [] };
-    const books = (await this.books()).filter((b) => b.search && b.kind !== 'collection');
+    const books = (await this.books()).filter((b) => b.search && b.kind !== 'collection' && (!ids || ids.includes(b.id)));
+    // тот же запрос недавно («Ещё ▶», «Показать их») — не перечитываем указатели (кэш в памяти, 5 мин)
+    const ck = JSON.stringify([stems, books.map((b) => [b.id, b.search?.at])]);
+    if (this.bsCache?.k === ck && Date.now() - this.bsCache.at < 5 * 60e3) return this.bsCache.res;
+    // все кусочки указателя всех книг — одним заходом в хранилище, а не книга × слово по одному
+    const ix = await this.getMany([...new Set(books.flatMap((b) => stems.map((st) => `bix:${b.id}:${st[0]}`)))]);
     const all = [];
     for (const b of books) {
       const score = new Map(); // страница → сколько слов запроса есть
       const qual = new Map();  // страница → насколько точно (сумма лучших совпадений по словам)
       for (const st of stems) {
-        const chunk = (await this.s.get(`bix:${b.id}:${st[0]}`)) || {};
+        const chunk = ix.get(`bix:${b.id}:${st[0]}`) || {};
         const best = new Map();
         for (const [w, ps] of Object.entries(chunk)) {
           const q = stemQuality(w, st);
@@ -97,16 +143,19 @@ export const findMethods = {
       }
       for (const [p, sc] of score) all.push({ book: b, page: p, score: sc, q: qual.get(p) });
     }
-    const byName = (a, b) => String(a.book.target?.name || a.book.name).localeCompare(String(b.book.target?.name || b.book.name), 'ru') || a.page - b.page;
+    const byName = (a, b) => String(this.bookLabel(a.book)).localeCompare(String(this.bookLabel(b.book)), 'ru') || a.page - b.page;
     // сначала точные совпадения (то самое слово), потом формы и родственные
     const full = all.filter((h) => h.score === stems.length).sort((a, b) => b.q - a.q || byName(a, b)).slice(0, 200);
     // несколько слов: страницы, где они стоят рядом и по порядку (фраза), — первыми
     if (stems.length > 1) {
-      for (const h of full) h.phrase = this.findPhrase((await this.s.get(`btx:${h.book.id}:${h.page}`)) || '', stems) >= 0;
+      const tx = await this.getMany(full.map((h) => `btx:${h.book.id}:${h.page}`));
+      for (const h of full) h.phrase = this.findPhrase(tx.get(`btx:${h.book.id}:${h.page}`) || '', stems) >= 0;
       full.sort((a, b) => (b.phrase ? 1 : 0) - (a.phrase ? 1 : 0) || b.q - a.q || byName(a, b));
     }
     const part = all.filter((h) => h.score < stems.length).sort((a, b) => b.score - a.score || byName(a, b)).slice(0, 200);
-    return { stems, full, part, missing: words(query).filter((w) => !found.has(stem(w))) };
+    const res = { stems, full, part, missing: words(query).filter((w) => !found.has(stem(w))) };
+    this.bsCache = { k: ck, at: Date.now(), res };
+    return res;
   },
 
   // слова текста с позициями
@@ -174,10 +223,15 @@ export const findMethods = {
 
   bookSearchScreen(...a) { return this.hourglass(() => this.bookSearchScreenNow(...a)); },
 
-  async bookSearchScreenNow(query, offset = 0, partOnly = false) {
+  async bookSearchScreenNow(query, offset = 0, partOnly = false, scope) {
     const busy = await this.bookBusy('find');
     if (busy) return { text: busy, markup: null };
     const books = (await this.books()).filter((b) => b.kind !== 'collection');
+    // новый запрос — сами решаем, в одной книге или во всех; «Ещё ▶» и кнопки книг — scope уже есть
+    if (scope === undefined) scope = await this.findScope(query, books);
+    query = scope.q;
+    const ids = scope.ids || null;
+    const where = ids ? ` в «${esc(scope.label)}»` : '';
     if (!books.length) return { text: '📚 Книг пока нет. Пришли PDF прямо сюда (до 20 МБ) или ссылку на Google Диск.', markup: null };
     const ready = books.filter((b) => b.search);
     const old = books.filter((b) => (b.search?.v || 0) < SEARCH_V).length;
@@ -186,33 +240,39 @@ export const findMethods = {
       return { text: '🔎 Поиск по словам ещё не включён: книги надо один раз прочитать (на GitHub, 2–5 минут на книгу).', markup: kb(fix) };
     }
     const notAll = ready.length < books.length ? `\n<i>Поиск готов в ${ready.length} из ${books.length} книг.</i>` : '';
-    const { stems, full, part, missing } = await this.bookSearchHits(query);
-    await this.s.put('bookSearchQ', query);
+    const { stems, full, part, missing } = await this.bookSearchHits(query, ids);
+    await this.s.put('bookSearchQ', { q: query, ids, label: scope.label || null });
     const hits = partOnly ? part : full;
+    const allBtn = ids ? [[btn('🔎 Во всех книгах', 'bsb:all')]] : [];
     if (!hits.length) {
-      let text = `🔎 «${esc(query)}» в книгах не нашёл.`;
+      let text = `🔎 «${esc(query)}»${where || ' в книгах'} не нашёл.`;
       if (missing.length && missing.length < stems.length) text += `\nНет ни в одной книге: ${missing.map((w) => `«${esc(w)}»`).join(', ')}.`;
-      const rows = [...fix];
+      const rows = [...fix, ...allBtn];
       if (part.length) {
         text += `\nСтраниц только с частью слов: ${part.length}${part.length >= 200 ? '+' : ''}.`;
         rows.unshift([btn('Показать их', 'bsq:0:p')]);
       }
       return { text: text + notAll, markup: rows.length ? kb(rows) : null };
     }
-    // показываем только находки, где слово правда видно в тексте страницы
+    // показываем только находки, где слово правда видно в тексте страницы (тексты страниц — пачками)
     const page = [];
     let next = offset;
     while (page.length < 8 && next < hits.length) {
-      const h = hits[next++];
-      const sn = this.snippet((await this.s.get(`btx:${h.book.id}:${h.page}`)) || '', stems);
-      if (sn) page.push({ ...h, sn });
+      const batch = hits.slice(next, next + 12);
+      const tx = await this.getMany(batch.map((h) => `btx:${h.book.id}:${h.page}`));
+      for (const h of batch) {
+        if (page.length >= 8) break;
+        next++;
+        const sn = this.snippet(tx.get(`btx:${h.book.id}:${h.page}`) || '', stems);
+        if (sn) page.push({ ...h, sn });
+      }
     }
-    if (!page.length) return { text: `🔎 «${esc(query)}» в книгах не нашёл.${notAll}`, markup: fix.length ? kb(fix) : null };
+    if (!page.length) return { text: `🔎 «${esc(query)}»${where || ' в книгах'} не нашёл.${notAll}`, markup: kb([...fix, ...allBtn]) };
     const nBooks = new Set(hits.map((h) => h.book.id)).size;
     const lines = page.map((h, i) => {
       const printed = h.page - (h.book.offset || 0);
       const bic = (h.book.target?.type === 's' && subjIc(h.book.target.name)) || '📗';
-      return `<b>${offset + i + 1}.</b> ${bic} ${esc(h.book.target?.name || h.book.name)} · стр. ${printed > 0 ? printed : `${h.page} (в PDF)`}${h.phrase ? ' · <i>фраза целиком</i>' : ''}\n${h.sn}`;
+      return `<b>${offset + i + 1}.</b> ${bic} ${esc(this.bookLabel(h.book))} · стр. ${printed > 0 ? printed : `${h.page} (в PDF)`}${h.phrase ? ' · <i>фраза целиком</i>' : ''}\n${h.sn}`;
     });
     const rows = [];
     for (let i = 0; i < page.length; i += 4) {
@@ -223,8 +283,17 @@ export const findMethods = {
     if (offset > 0) nav.push(btn('◀ В начало', `bsq:0${p}`));
     if (next < hits.length) nav.push(btn('Ещё ▶', `bsq:${next}${p}`));
     if (nav.length) rows.push(nav);
-    rows.push(...fix);
-    const head = `🔎 «${esc(query)}» — ${hits.length}${hits.length >= 200 ? '+' : ''} стр. в ${nBooks} ${nBooks === 1 ? 'книге' : 'книгах'}`
+    // нашлось в нескольких книгах — можно сузить до одной (по 2 в ряд, где больше находок — первыми)
+    if (!ids && nBooks > 1) {
+      const cnt = new Map();
+      for (const h of hits) cnt.set(h.book.id, (cnt.get(h.book.id) || { b: h.book, n: 0 })) && (cnt.get(h.book.id).n += 1);
+      const top = [...cnt.values()].sort((a, b) => b.n - a.n).slice(0, 6);
+      for (let i = 0; i < top.length; i += 2) {
+        rows.push(top.slice(i, i + 2).map(({ b, n }) => btn(`📗 ${this.bookLabel(b)}`.slice(0, 28) + ` · ${n}`, `bsb:${b.id}`)));
+      }
+    }
+    rows.push(...fix, ...allBtn);
+    const head = `🔎 «${esc(query)}»${where} — ${hits.length}${hits.length >= 200 ? '+' : ''} стр.${ids ? '' : ` в ${nBooks} ${nBooks === 1 ? 'книге' : 'книгах'}`}`
       + (partOnly ? `\n<i>Только часть слов${missing.length ? ` (нет ни в одной книге: ${missing.map((w) => `«${esc(w)}»`).join(', ')})` : ''}.</i>` : '') + notAll;
     return { text: `${head}\n\n${lines.join('\n\n')}\n\nНажми номер — пришлю страницу.`, markup: kb(rows) };
   },
@@ -255,13 +324,19 @@ export const findMethods = {
       const fid = book?.pages?.[Number(b) - 1];
       if (!fid) return 'Страница не найдена';
       const printed = Number(b) - (book.offset || 0);
-      await this.tg.call('sendPhoto', { chat_id: this.owner, photo: fid, caption: `📗 ${book.target?.name || book.name} · стр. ${printed > 0 ? printed : b}` });
+      await this.tg.call('sendPhoto', { chat_id: this.owner, photo: fid, caption: `📗 ${this.bookLabel(book)} · стр. ${printed > 0 ? printed : b}` });
       return true;
     }
-    if (kind === 'bsq') {
-      const q = await this.s.get('bookSearchQ');
-      if (!q) return 'Поиск устарел — напиши заново';
-      const sc = await this.bookSearchScreen(q, Number(a) || 0, b === 'p');
+    if (kind === 'bsq' || kind === 'bsb') {
+      let st = await this.s.get('bookSearchQ');
+      if (!st) return 'Поиск устарел — напиши заново';
+      if (typeof st === 'string') st = { q: st, ids: null }; // сохранено старой версией
+      let scope = { q: st.q, ids: st.ids || null, label: st.label };
+      if (kind === 'bsb') {
+        const book = a === 'all' ? null : await this.s.get(`book:${a}`);
+        scope = book ? { q: st.q, ids: [book.id], label: this.bookLabel(book) } : { q: st.q, ids: null };
+      }
+      const sc = await this.bookSearchScreen(st.q, kind === 'bsq' ? Number(a) || 0 : 0, kind === 'bsq' && b === 'p', scope);
       await this.reply(sc.text, sc.markup || undefined);
       return true;
     }
