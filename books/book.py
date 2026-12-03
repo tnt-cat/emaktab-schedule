@@ -902,7 +902,7 @@ def ink_down(im, y, col, limit, num_x):
     return (a + end + 2) / H if end else y
 
 
-def ink_up(im, y, col, num_x, right=1.0):
+def ink_up(im, y, col, num_x, right=1.0, gap=0.012):
     """Скан: над верхом задания (через пустоту ≤ 1,2% страницы) — чернила правее номера на 10% страницы и больше
     (числитель, степень)? Берём их. Строка, которая начинается у номера, — конец прошлого задания, не наше. → новый верх"""
     import numpy as np
@@ -920,7 +920,7 @@ def ink_up(im, y, col, num_x, right=1.0):
         if g[r].sum() <= quiet:
             blank += 1
             mine = False
-            if (not seen and blank > 0.012 * H) or (seen and blank > 0.006 * H):
+            if (not seen and blank > gap * H) or (seen and blank > 0.006 * H):
                 break
             continue
         left = left_ink(g[r])
@@ -1417,7 +1417,7 @@ def fit_box(im, box, pad=None, mask=None, num_x=None, up=None):
     own = None if num_x is None else max(0, int(num_x + 0.06 * W) - bx0)
     # up — сколько можно дотянуться вверх (скан: числители уже добрал ink_up, выше — заголовок «Повторение №6»)
     if by0 == y0: by0 -= grow(lambda d: m[by0 - 1 - d, bx0:bx1] if by0 - 1 - d >= 0 else None, lim if up is None else int(up * H), own)
-    if by1 == y1: by1 += grow(lambda d: m[by1 + d, bx0:bx1] if by1 + d < H else None, lim, own)
+    if by1 == y1: by1 += grow(lambda d: m[by1 + d, bx0:bx1] if by1 + d < H else None, lim if up is None else int(up * H), own)  # и вниз (скан: низ уже добрал ink_down)
     if bx0 == x0: bx0 -= grow(lambda d: m[by0:by1, bx0 - 1 - d] if bx0 - 1 - d >= 0 else None, lim)
     if bx1 == x1: bx1 += grow(lambda d: m[by0:by1, bx1 + d] if bx1 + d < W else None, lim)
 
@@ -2407,7 +2407,7 @@ def crop_tasks(pages, lines, tasks):
         heads = block_heads(ls)  # «Обсудите и сделайте выводы», «Вопросы…» — задача на них заканчивается
         # упражнение-формула (алгебра 10: «3. (21/6)^(29x²−8x) = …»): номер посередине формулы, степени и дроби
         # выше и ниже его строки — граница между упражнениями по пустой полосе между ними, а не по строке номера
-        ftop = {}
+        ftop, gtop = {}, {}
         for it in items:
             row = [l for l in ls if abs((l[1] + l[3]) / 2 - (it[2] + 0.009)) < 0.012 and it[1] - 0.01 <= l[0] < it[1] + 0.4]
             if not row or any(BODY.search(l[4]) for l in row):
@@ -2425,7 +2425,12 @@ def crop_tasks(pages, lines, tasks):
                 nxt = min([t[2] for t in items if abs(t[1] - it[1]) < 0.05 and t[2] > it[2] + 0.005] + [it[2] + 0.06])
                 g = num_glyph_top(im, it[2], min(it[2] + 0.06, nxt - 0.004), it[1])
                 if g is not None:
-                    ftop[id(it)] = blank_above(im, g - 0.002, (max(0.0, it[1] - 0.02), min(1.0, it[1] + 0.4)), g - 0.012)
+                    c = (max(0.0, it[1] - 0.02), min(1.0, it[1] + 0.4))
+                    gtop[id(it)] = (g, blank_above(im, g - 0.002, c, g - 0.012))
+                    # числитель дроби над строкой номера («3. Вычислите: ∛−16+…/∛−250», стр. 152) — тоже это задание:
+                    # конец прошлого — над ним
+                    # (только вплотную: знаменатель прошлого задания отделён промежутком — стр. 213, 288, 291)
+                    ftop[id(it)] = ink_up(im, gtop[id(it)][1], c, it[1], it[1] + 0.45, gap=0.003)
         for it in items:
             n, x0, y0 = it[0], it[1], it[2]
             typ = it[3] if len(it) > 3 else None
@@ -2493,7 +2498,7 @@ def crop_tasks(pages, lines, tasks):
             # под заданием чернила без большого пустого промежутка (< 2% страницы) — это ещё оно, до следующего задания
             if scan and not (stops and y_end >= stop - 0.002):
                 # предел — пустая строка пикселей над следующим заданием (его буквы выше рамки распознавания)
-                lim = blank_above(im, min(stop, 0.95), col, y_end) if stops else 0.95
+                lim = blank_above(im, min(stop, 0.975), col, y_end) if stops else 0.975  # номер страницы ниже — уберёт fit_box
                 y_end = ink_down(im, y_end, col, lim, x0)
             # уперлись в начало следующего задания: рамка его строки у скана ниже настоящих букв (Усманов: верх «60.»
             # на 15 пикселей выше, чем говорит распознавание) — поднимаемся до ближайшей пустой строки пикселей
@@ -2530,7 +2535,9 @@ def crop_tasks(pages, lines, tasks):
                     nx = [l for l in ls if l is not h and -0.012 <= l[1] - h[3] < 0.012 and l[1] > h[1] + 0.008 and l[1] < y0 - 0.004 and l[0] > col[0] + 0.1 and not re.match(r"^\W{0,2}\d", l[4].strip())]
                     hd += nx[:1]
                 hd = [l[3] for l in hd]
-                top = max(up, min(max(hd) + 0.002, ftop.get(id(it), 1.0))) if hd else up
+                cand = max(hd) + 0.002 if hd else None  # низ заголовка; если его рамка налезает на цифры номера — верх по цифрам
+                gb = gtop.get(id(it), (1.0, cand))
+                top = max(up, cand if cand <= gb[0] else gb[1]) if hd else up
             # справа от «промежутка» — пункты «2)», «5)» того же задания (сеткой), а не другая колонка (Усманов, 03.12)
             # или (скан, задания с номерами) правее нет ни одного другого задания — значит, правее его же пункты
             # (если номера справа не распознались, но там есть строка «73.Решите…» или колонки разделены чертой — это другая колонка)
