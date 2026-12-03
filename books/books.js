@@ -16,12 +16,12 @@ const CHANNEL_HELP = 'Как подключить канал:\n1. Создай �
 export const BOOKS_LIMIT = 2 * 1024 ** 3; // 2 ГБ на все книги
 // Версия обработки книг (book.py, rules.py, library.py). Поменял обработку — подними: после выкладки бот САМ
 // перечитает все книги (тихо, одно сообщение в конце), владельцу не нужно жать «🔄 Обновить все книги».
-export const BOOK_V = '02.12-b';
+export const BOOK_V = '03.12';
 // Какие книги перечитать при этой версии (владелец, 30.11: «не запускай проверку всех книг, а только тех, с которыми
 // следует поработать; все — только когда накопились задачи, и предупреждать меня»). Пусто — все книги.
 // 29.11-t: упражнения-формулы — алгебра и геометрия. 30.11: конец темы без колонтитула — биология (жалоба «не то»);
 // остальные книги получат это при следующем общем перечитывании.
-export const BOOK_V_ONLY = ['mx23o2lowcv'];
+export const BOOK_V_ONLY = ['mwko3yyo20o'];
 // каналов для картинок (основной + дополнительные): Telegram ограничивает скорость в каждом канале отдельно
 export const MAX_CHANNELS = 10;
 const TG_LIMIT = 20 * 1024 * 1024;        // столько бот может скачать из Telegram
@@ -604,7 +604,9 @@ export const bookMethods = {
     const r = await this.http(`${api}/actions/workflows/books.yml/runs?per_page=100`, { headers }).catch(() => null);
     if (r?.ok) runs = ((await r.json()).workflow_runs || []).filter((x) => x.status !== 'completed' && titles.has(x.display_title));
     for (const x of runs) await this.http(`${api}/actions/runs/${x.id}/cancel`, { method: 'POST', headers }).catch(() => {});
-    const fresh = jobs.filter((j) => !j.reprocess && !j.textOnly);
+    // PDF удаляется только у книги, которую прислали только что (её ещё нет в боте). Не у «Обработать заново», текста
+    // для поиска и картинок: 02.12 отмена выгрузки картинок удалила PDF «Истории Узбекистана» (книга-то уже была)
+    const fresh = jobs.filter((j) => !j.reprocess && !j.textOnly && !j.pics && j.src !== 'release');
     if (fresh.length) {
       const rel = await this.http(`${api}/releases/tags/books`, { headers }).catch(() => null);
       const assets = rel?.ok ? (await rel.json()).assets || [] : [];
@@ -712,6 +714,10 @@ export const bookMethods = {
       }
       return { ok: true };
     } // book.py: «меня не отменили?» (нет задания — ответ выше: ok:false)
+    if (data.kind === 'where') { // book.py: PDF пропал из релиза — где он в хранилище учебников
+      const b = await this.s.get(`book:${data.id}`);
+      return { ok: true, path: b?.library?.path || '' };
+    }
     if (data.kind === 'picsinfo') { // book.py (картинки): темы и сдвиг страниц — для подписей «п24 · стр. 57»
       const b = await this.s.get(`book:${data.id}`);
       return { ok: true, paras: b?.paras || {}, offset: b?.offset || 0, label: b ? this.bookLabel(b) : '' };
@@ -2180,6 +2186,7 @@ export const bookMethods = {
         const job = await this.s.get(`bookjob:${a}`);
         if (!job) { await editText('Обработка уже закончилась.'); return true; }
         await this.bookCancel([a]);
+        if (job.pics) { await editText(`✖ <b>Отменил</b> выгрузку картинок «${esc(job.label || prettyName(job.name))}». Что уже ушло в группу — там и осталось.`, kb([[btn('📖 Книга', `bo:${a}`)]])); return true; }
         await editText(`✖ <b>Отменил</b>${job.name ? ` «${esc(prettyName(job.name))}»` : ''} — книга не загружена.`, kb([[btn('📚 Все книги', 'bkm')]]));
         return true;
       }

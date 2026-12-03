@@ -138,12 +138,33 @@ def send_search(search):
 
 
 # ---------- 1. скачивание ----------
+def restore_from_library(path, why=""):
+    """PDF книги пропал из релиза books (03.12: отмена выгрузки картинок по ошибке удалила «Историю Узбекистана»).
+    Копия лежит в хранилище учебников (ветка library) — берём оттуда и кладём в релиз обратно."""
+    log("в релизе нет PDF книги:", why.strip()[-200:])
+    where = ask({"id": BOOK_ID, "kind": "where"}).get("path") or ""
+    if not where:
+        raise RuntimeError("PDF книги нет ни в релизе, ни в хранилище учебников — пришли книгу заново")
+    enc = urllib.parse.quote(where)
+    with open(path, "wb") as f:
+        r = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.raw", f"repos/{REPO}/contents/{enc}?ref=library"], stdout=f)
+    if r.returncode != 0 or os.path.getsize(path) < 1000:
+        raise RuntimeError(f"PDF книги нет в релизе, а из хранилища ({where}) не скачался")
+    log("взял из хранилища:", where, os.path.getsize(path))
+    copy = os.path.join(WORK, f"{BOOK_ID}.pdf")
+    shutil.copyfile(path, copy)
+    up = subprocess.run(["gh", "release", "upload", "books", copy, "-R", REPO, "--clobber"], capture_output=True, text=True)
+    log("вернул в релиз:" if up.returncode == 0 else "в релиз не вернул:", up.stderr[-200:] if up.returncode else f"{BOOK_ID}.pdf")
+
+
 def download():
     os.makedirs(WORK, exist_ok=True)
     path = os.path.join(WORK, "book.pdf")
     name = NAME
     if os.environ.get("BOOK_RELEASE"):
-        subprocess.run(["gh", "release", "download", "books", "-R", REPO, "-p", f"{BOOK_ID}.pdf", "-O", path, "--clobber"], check=True)
+        r = subprocess.run(["gh", "release", "download", "books", "-R", REPO, "-p", f"{BOOK_ID}.pdf", "-O", path, "--clobber"], capture_output=True, text=True)
+        if r.returncode != 0:
+            restore_from_library(path, r.stderr)
     elif FILE_ID:
         info = requests.get(f"{TG}/getFile", params={"file_id": FILE_ID}, timeout=60).json()
         if not info.get("ok"):

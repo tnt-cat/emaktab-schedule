@@ -801,6 +801,16 @@ check('Нет книги по предмету — так и пишет', /кн�
   server.gh.length = 0;
   await bot.handleUpdate(cb('bpx:pk1')); c = take();
   check('…второй раз — сразу в ту же группу', server.gh.some((g) => /books\.yml\/dispatches/.test(g.path) && g.body.inputs.chat === '-500'));
+  await storage.put('book:pk1', { ...(await storage.get('book:pk1')), library: { path: 'Учебники/10 класс/Биология - 10 класс (2022).pdf' } });
+  check('…PDF пропал из релиза — GitHub спрашивает, где он в хранилище', (await bot.bookDone({ id: 'pk1', kind: 'where' })).path === 'Учебники/10 класс/Биология - 10 класс (2022).pdf');
+  server.gh.length = 0;
+  const relWas = server.ghRelease;
+  server.ghRelease = { assets: [{ id: 77, name: 'pk1.pdf' }] };
+  await bot.handleUpdate(cb('bkx:pk1')); c = take();
+  server.ghRelease = relWas;
+  check('…«✖ Отменить» выгрузку картинок — PDF книги в релизе НЕ удаляется (02.12 так пропала «История Узбекистана»)',
+    !server.gh.some((g) => g.method === 'DELETE') && c.some((x) => /выгрузку картинок/.test(text(x))) && !(await storage.get('bookjob:pk1')), JSON.stringify(server.gh.map((g) => g.method + ' ' + g.path)));
+  await bot.handleUpdate(cb('bpx:pk1')); take();
   await bot.bookDone({ id: 'pk1', ok: true, kind: 'pics', pics: [], found: 0 }); c = take();
   check('…не нашлось (скан) — так и пишет', c.some((x) => /отдельных картинок не нашлось/.test(text(x))));
   await bot.handleUpdate({ my_chat_member: { chat: { id: -500, type: 'group', title: 'Картинки' }, from: { id: 42 }, new_chat_member: { status: 'left' } } }); c = take();
