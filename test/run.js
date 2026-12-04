@@ -497,7 +497,7 @@ await bot.handleUpdate(cb('hc')); take();
 // ---------- интерфейс ----------
 await bot.handleUpdate(msg('/start')); c = take();
 const keys = c[0].payload.reply_markup.keyboard.map((r) => r.map((b) => b.text).join('|'));
-check('Клавиатура: Сегодня|Неделя / Профиль / Домашка|Настройки', keys.join(' / ') === '📆 Сегодня|🗓 Неделя / 🏫 Профиль / 📖 Домашка|⚙️ Настройки');
+check('Клавиатура: Сегодня|Неделя / Профиль|Учёба / Домашка|Настройки', keys.join(' / ') === '📆 Сегодня|🗓 Неделя / 🏫 Профиль|📚 Учёба / 📖 Домашка|⚙️ Настройки');
 await bot.handleUpdate(msg('сегодня')); c = take();
 check('Кнопки дней: полное название без даты', kbOf(c[0]).some((b) => b.text === '◀ Суббота') && kbOf(c[0]).some((b) => b.text === 'Вторник ▶'));
 check('Домашка с сайта подписана 🏫', /🏫/.test(text(c[0])));
@@ -2001,13 +2001,22 @@ check('Без сайта: можно записать своё задание', 
   await bot.handleUpdate({ message: { message_id: 7102, chat: { id: 42 }, text: 'а подробнее', reply_to_message: { message_id: a1 } } }); c = take();
   const t2 = turns.at(-1);
   check('ИИ: ответ на сообщение ИИ — помнит только тот вопрос и ответ', t2.length === 4 && t2[1].content === 'почему небо голубое?' && t2[2].content === 'ответ 1' && t2[3].content === 'а подробнее');
-  // чат: помнит последние 3 вопроса и ответа, кнопка «Закончить чат»
+  // чат с ИИ — в окне «Учёба» (владелец, 05.12: «из бота убрать чат с ИИ, но базово на вопросы он может отвечать»)
+  await storage.put('origin', 'https://bot.example');
+  const aisc = await bot.aiScreen();
+  check('ИИ: в боте чата нет — «💬 Чат с ИИ» открывает окно (/study?tab=chat)', aisc.markup.inline_keyboard.flat().some((b) => b.web_app?.url.endsWith('/study?tab=chat')) && !JSON.stringify(aisc.markup).includes('"ai:chat"'));
   await bot.handleUpdate(cb('ai:chat')); c = take();
-  check('ИИ: «💬 Чат с ИИ» → режим чата и кнопка «Закончить»', (await storage.get('state'))?.step === 'ai_chat' && c.some((x) => /Чат с ИИ/.test(text(x)) && kbOf(x).some((b) => b.callback_data === 'ai:end')));
-  const nums = ['один', 'два', 'три', 'четыре', 'пять', 'шесть', 'семь', 'восемь'];
-  for (const q of nums) { await bot.handleUpdate(msg(`вопрос номер ${q}`)); c = take(); }
+  check('ИИ: старая кнопка «Чат с ИИ» — подсказка, что чат в окне', c.some((x) => x.method === 'answerCallbackQuery' && /окне/.test(x.payload.text)) && (await storage.get('state'))?.step !== 'ai_chat');
+  await storage.put('state', { step: 'ai_chat', hist: [], at: Date.now() });
+  await bot.handleUpdate(msg('📆 Сегодня')); c = take();
+  check('ИИ: старый режим чата сбрасывается', !(await storage.get('state')));
+  const hist7 = [];
+  for (const q of ['один', 'два', 'три', 'четыре', 'пять', 'шесть', 'семь']) hist7.push({ role: 'user', content: `вопрос номер ${q}` }, { role: 'assistant', content: `ответ ${q}` });
+  let wc = await bot.studyChat('вопрос номер восемь', JSON.stringify(hist7));
   const t4 = turns.at(-1);
-  check('ИИ: чат помнит последние 6 вопросов и ответов', t4.length === 14 && t4[1].content === 'вопрос номер два' && t4.at(-1).content === 'вопрос номер восемь');
+  check('ИИ (окно): чат помнит последние 6 вопросов и ответов', wc.ok && t4.length === 14 && t4[1].content === 'вопрос номер два' && t4.at(-1).content === 'вопрос номер восемь' && wc.left >= 0);
+  wc = await bot.studyChat('напиши программу на python калькулятор', '[]');
+  check('ИИ (окно): код не пишет, лимит не тратит', wc.ok && wc.free && /код не пишу/.test(wc.text));
   // вопрос про тему учебника — ИИ получает текст этой темы; знает, что ОГП — книга «Основы государства и права»
   await storage.put('book:ogp', { id: 'ogp', name: 'основы_государства_и_права_10_класс.pdf', pages: ['O1', 'O2', 'O3', 'O4'], offset: 0, paras: { 11: [2, 3] },
     target: { type: 's', id: 'ogp1', name: 'ОГП' } });
@@ -2015,17 +2024,12 @@ check('Без сайта: можно записать своё задание', 
   await storage.put('btx:ogp:3', 'Вопросы и задания: 1. Что такое конституция?'.repeat(3));
   const tg0 = bot.bookTargets;
   bot.bookTargets = async () => [{ type: 's', id: 'ogp1', name: 'ОГП', aliases: ['огп', 'основы государства и права'] }];
-  await bot.handleUpdate(msg('Расскажи 11 тему по огп коротко')); c = take();
+  wc = await bot.studyChat('Расскажи 11 тему по огп коротко', '[]');
   const tb = turns.at(-1);
-  check('ИИ: «расскажи 11 тему по огп» — в вопросе текст этой темы из учебника', /Конституция — основной закон/.test(tb.at(-1).content) && /по учебнику: ОГП/.test(text(ans(c))));
+  check('ИИ (окно): «расскажи 11 тему по огп» — в вопросе текст этой темы из учебника', /Конституция — основной закон/.test(tb.at(-1).content) && /по учебнику: ОГП/.test(wc.book));
   check('ИИ: в подсказке учебники — «ОГП — «Основы государства и права 10 класс»»', /ОГП — «Основы государства и права 10 класс»/.test(tb[0].content));
-  check('ИИ: в памяти чата — вопрос без текста учебника', !/Конституция/.test(JSON.stringify((await storage.get('state')).hist)));
   bot.bookTargets = tg0;
   await storage.delete('book:ogp');
-
-  check('ИИ: в чате «Закончить» только у последнего ответа', c.some((x) => x.method === 'editMessageReplyMarkup') && kbOf(ans(c)).some((b) => b.callback_data === 'ai:end'));
-  await bot.handleUpdate(cb('ai:end')); c = take();
-  check('ИИ: «Закончить чат» — режим выключен', !(await storage.get('state')));
   await storage.put('book:ogp', { id: 'ogp', name: 'основы_государства_и_права_10_класс.pdf', pages: ['O1', 'O2', 'O3', 'O4'], offset: 0, paras: { 11: [2, 3] },
     target: { type: 's', id: 'ogp1', name: 'ОГП' } });
   bot.bookTargets = async () => [{ type: 's', id: 'ogp1', name: 'ОГП', aliases: ['огп', 'основы государства и права'] }];
@@ -2051,14 +2055,6 @@ check('Без сайта: можно записать своё задание', 
     await bot.handleUpdate(msg('ии сделай домашку по пению')); c = take();
     check('ИИ домашка: непонятный предмет — подсказка, ИИ не зовём', c.some((x) => /Не понял предмет/.test(text(x))));
   }
-  await bot.handleUpdate(cb('ai:chat')); take();
-  await storage.put('state', { ...(await storage.get('state')), at: Date.now() - 31 * 60 * 1000 });
-  const nt = turns.length;
-  await bot.handleUpdate(msg('11.02')); c = take();
-  check('ИИ: после 30 минут тишины чат сам заканчивается', turns.length === nt && !(await storage.get('state')));
-  await bot.handleUpdate(cb('ai:chat')); take();
-  await bot.handleUpdate(msg('📆 Сегодня')); take();
-  check('ИИ: нижняя кнопка заканчивает чат', (await storage.get('state'))?.step !== 'ai_chat' && turns.length === nt);
   await storage.put('settings', { ...(await bot.settings()), cleanChat: cleanWas });
   delete bot.env.AI;
 }
@@ -2332,6 +2328,13 @@ check('Без сайта: можно записать своё задание', 
   } };
   const st = await bot.studyScreen();
   check('Учёба: в «Учёбе» кнопка окна «🎓 Учёба с ИИ» (/study)', st.markup.inline_keyboard.flat().some((b) => b.web_app?.url.endsWith('/study')));
+  {
+    const uiWas = (await bot.settings()).ui;
+    await storage.put('settings', { ...(await bot.settings()), ui: 'old' });
+    take(); await bot.handleUpdate(msg('📚 Учёба')); c = take();
+    check('Старые кнопки: есть «📚 Учёба» — открывает меню с окнами', c.some((x) => kbOf(x).some((b) => b.web_app?.url.endsWith('/study'))));
+    await storage.put('settings', { ...(await bot.settings()), ui: uiWas });
+  }
   // учебник ОГП: «п11 огп» → текст темы
   await storage.put('book:ogp', { id: 'ogp', name: 'основы_государства_и_права_10_класс.pdf', pages: ['O1', 'O2', 'O3', 'O4'], offset: 0, paras: { 11: [2, 3] }, target: { type: 's', id: 'ogp1', name: 'ОГП' } });
   await storage.put('btx:ogp:2', 'Тема 11. Конституция — основной закон государства. '.repeat(5));
@@ -2415,7 +2418,11 @@ check('Без сайта: можно записать своё задание', 
   check('Окно «Учёба»: страница со всеми экранами, скрипт со значками, фото разрешены (blob:)', /id="presv"/.test(STUDY_HTML) && /id="play"/.test(STUDY_HTML) && !STUDY_JS.includes('__ICONS__')
     && /img-src 'self' data: blob:/.test(STUDY_HEADERS['Content-Security-Policy']));
   try { new Function(STUDY_JS); check('Окно «Учёба»: скрипт без ошибок синтаксиса', true); } catch (e) { check(`Окно «Учёба»: скрипт без ошибок синтаксиса (${e.message})`, false); }
+  check('Окно «Учёба»: вкладки ИИ · Слова · Конспекты · Презентации · Тесты, смена темы на каждой вкладке, чат', (STUDY_HTML.match(/data-tab="/g) || []).length === 5 && /data-tab="words"/.test(STUDY_HTML)
+    && ['notes', 'press', 'tests', 'chat'].every((id) => new RegExp(`id="${id}"[^]*?class="tt ib"`).test(STUDY_HTML)) && /id="chForm"/.test(STUDY_HTML));
+  check('Окно «Учёба»: метки СОР/СОЧ — мягкие цвета под обе темы, «Контрольная» короче', /\.t-light \.ex \.k \{/.test(STUDY_HTML) && /Контр\./.test(STUDY_JS));
   const { WORDS_HTML, WORDS_JS } = await import('../src/words_app.js');
+  check('Окно «Слова»: те же нижние вкладки (Слова выбраны), переход в «Учёбу»', /class="tab on" data-tab="words"/.test(WORDS_HTML) && /location\.replace\('\/study'/.test(WORDS_JS));
   try { new Function(WORDS_JS); check('Окно «Слова»: переключатель «Слова | Термины» и скрипт без ошибок', /id="seg"/.test(WORDS_HTML) && /Термины/.test(WORDS_HTML)); } catch (e) { check(`Окно «Слова»: скрипт (${e.message})`, false); }
 }
 

@@ -33,12 +33,10 @@ export function parseHwAi(text) {
 }
 
 const utcDay = () => new Date().toISOString().slice(0, 10);
-const CHAT_KEEP = 12; // чат помнит последние 6 вопросов и 6 ответов (ответы в памяти — укороченные, чтобы беречь лимит)
-const KEEP_ANSWER = 600;
+export const CHAT_KEEP = 12; // чат (окно «Учёба») помнит последние 6 вопросов и 6 ответов (ответы — укороченные, чтобы беречь лимит)
+export const KEEP_ANSWER = 600;
 // слова запроса, которые не название предмета («расскажи 11 тему по огп коротко» → только «огп»)
 export const STOP = new Set(['расскажи', 'расскажите', 'коротко', 'кратко', 'подробно', 'объясни', 'ответь', 'ответить', 'вопросы', 'вопрос', 'реши', 'решить', 'тему', 'тема', 'темы', 'про', 'что', 'это', 'как', 'для', 'мне', 'нам', 'из', 'по', 'на', 'в', 'и', 'о', 'об']);
-const CHAT_IDLE = 30 * 60 * 1000; // через 30 минут тишины чат сам заканчивается
-const END_CHAT = () => kb([[btn('⏹ Закончить чат', 'ai:end')]]);
 const SYSTEM = 'Ты — помощник школьника из Узбекистана. Отвечай по-русски, просто и по делу, без воды. '
   + 'Не выдумывай факты: если чего-то не знаешь или этого нет в тексте — так и скажи. '
   + 'Ботом пользуются школьники, в том числе младшие: никакого контента 18+ и помощи в нарушении правил — вежливо откажи. '
@@ -49,7 +47,7 @@ const SYSTEM = 'Ты — помощник школьника из Узбекис
 const CODE_VERB = /(?<![а-яёa-z])(напиши|написать|напишешь|напиши-ка|сделай|сделать|сделаешь|создай|создать|запрограммируй|закодь|закодируй|скинь|дай|покажи|write|make|create|code)(?![а-яёa-z])/i;
 const CODE_NOUN = /(?<![а-яёa-z])(код[а-яё]*|программ[а-яё]*|скрипт[а-яё]*|калькулятор[а-яё]*|python|питон[а-яё]*|javascript|html|css|c\+\+|java|бот[а-яё]*|сайт[а-яё]*|игр[а-яё]*|приложени[а-яё]*|script|program|game|app|website)(?![а-яёa-z])/i;
 export const isCodeAsk = (q) => CODE_VERB.test(q) && CODE_NOUN.test(q);
-const NO_CODE = '🤖 Программы и код не пишу — берегу лимит ИИ для учёбы. Спроси по предметам или по учебнику.';
+export const NO_CODE = '🤖 Программы и код не пишу — берегу лимит ИИ для учёбы. Спроси по предметам или по учебнику.';
 
 // Ответ модели → HTML для Telegram: **жирный**, списки, заголовки
 export function aiHtml(text) {
@@ -186,40 +184,6 @@ export const aiMethods = {
     if (r.error) return void await this.reply(this.aiErr(r.error)) || true;
     if (r.limit) return void await this.reply(await this.aiLimitText(r)) || true;
     await this.aiSend(p.head + aiHtml(r.text) + this.aiFoot(r), r, text);
-    return true;
-  },
-
-  // ---------------- чат с ИИ ----------------
-  async aiChatStart() {
-    await this.s.put('state', { step: 'ai_chat', hist: [], at: Date.now() });
-    const res = await this.reply('💬 <b>Чат с ИИ</b>\n\nПиши вопросы подряд — я помню последние 6 вопросов и ответов. '
-      + 'Можно про учебник: <code>расскажи 11 тему по огп</code>. '
-      + 'Закончить — «⏹ Закончить чат» или любая кнопка внизу.', END_CHAT());
-    const id = res?.result?.message_id;
-    if (id && this.tg.rec) this.tg.rec.ids = this.tg.rec.ids.filter((x) => x !== id);
-    if (id) await this.s.put('state', { step: 'ai_chat', hist: [], at: Date.now(), lastId: id });
-  },
-
-  // → true, если сообщение ушло в чат; false — чат уже закончился (долго молчал)
-  async aiChatText(state, text) {
-    if (Date.now() - (state.at || 0) > CHAT_IDLE) {
-      await this.s.delete('state');
-      if (state.lastId) await this.tg.call('editMessageReplyMarkup', { chat_id: this.owner, message_id: state.lastId, reply_markup: { inline_keyboard: [] } }).catch(() => {});
-      return false;
-    }
-    this.keepMsg = true;
-    if (isCodeAsk(text)) { await this.reply(NO_CODE, END_CHAT()); await this.s.put('state', { ...state, at: Date.now() }); return true; }
-    await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
-    const q = text.slice(0, 1500);
-    const p = await this.aiPrompt(q);
-    const r = await this.aiAsk(p.content, { max: 700, history: state.hist || [] }).catch((e) => ({ error: e }));
-    if (r.error) { await this.reply(this.aiErr(r.error)); return true; }
-    if (r.limit) { await this.reply(await this.aiLimitText(r)); return true; }
-    if (state.lastId) await this.tg.call('editMessageReplyMarkup', { chat_id: this.owner, message_id: state.lastId, reply_markup: { inline_keyboard: [] } }).catch(() => {});
-    const id = await this.aiSend(p.head + aiHtml(r.text) + this.aiFoot(r), r, q, END_CHAT());
-    // в памяти — сам вопрос (без текста учебника) и укороченный ответ: так влезает больше и тратится меньше
-    const hist = [...(state.hist || []), { role: 'user', content: q }, { role: 'assistant', content: String(r.text).slice(0, KEEP_ANSWER) }].slice(-CHAT_KEEP);
-    await this.s.put('state', { step: 'ai_chat', hist, at: Date.now(), lastId: id || state.lastId });
     return true;
   },
 
@@ -413,20 +377,19 @@ export const aiMethods = {
     // лимиты — коротко сверху, «как позвать» — свёрнуто (стрелочка раскрывает)
     const text = `🤖 <b>ИИ</b> · осталось сегодня\n<blockquote><b>Быстрая</b> — ${q.fast} из ${AI_MODELS.fast.limit} · отвечает быстро\n`
       + `<b>Умная</b> — ${q.smart} из ${AI_MODELS.smart.limit} · точнее, лучше по-русски\nновые — в 05:00, лимит общий на всех</blockquote>\n`
-      + '<b>Как позвать</b>\n<blockquote expandable>💬 <b>Чат с ИИ</b> — разговор, помнит 6 вопросов и ответов\n'
+      + '<b>Как позвать</b>\n<blockquote expandable>💬 <b>Чат с ИИ</b> — в окне «Учёба», помнит 6 вопросов и ответов\n'
       + '<b>вопрос: почему небо голубое</b> — один ответ\n'
       + 'ответь свайпом на сообщение ИИ — уточнить тот же ответ'
       + '\n<b>ии сделай домашку по русскому</b> — берёт последнюю домашку предмета и делает её'
       + `${this.lite ? '' : '\n<b>расскажи 11 тему по огп</b> — ИИ читает тему из учебника\n<b>кратко п24 рус</b>, <b>кратко стр 51 рус</b> — пересказ темы или страницы'}</blockquote>`;
-    return { text, markup: kb([[btn(mark('fast'), 'ai:m:fast'), btn(mark('smart'), 'ai:m:smart')], [btn('💬 Чат с ИИ', 'ai:chat')], [btn('◀ Учёба', 'lv:study')]]) };
+    // чат с ИИ — в окне «Учёба» (владелец, 05.12: «из бота убрать чат с ИИ, но базово на вопросы он может отвечать»)
+    const base = this.env.APP_URL || (await this.s.get('origin'));
+    const chat = base ? [[{ text: '💬 Чат с ИИ', web_app: { url: `${base.replace(/\/$/, '')}/study?tab=chat` } }]] : [];
+    return { text, markup: kb([[btn(mark('fast'), 'ai:m:fast'), btn(mark('smart'), 'ai:m:smart')], ...chat, [btn('◀ Учёба', 'lv:study')]]) };
   },
 
   async onAiCallback(kind, a, b, msgId) {
-    if (kind === 'ai' && a === 'chat') {
-      if (!this.env.AI) return 'ИИ не подключён';
-      await this.aiChatStart();
-      return true;
-    }
+    if (kind === 'ai' && a === 'chat') return 'Чат с ИИ теперь в окне «🎓 Учёба с ИИ»'; // кнопка из старых сообщений
     if (kind === 'ai' && a === 'end') {
       const st = await this.s.get('state');
       if (st?.step === 'ai_chat') await this.s.delete('state');

@@ -4,6 +4,7 @@
 // «На слух» — голосом самого телефона (speechSynthesis): бесплатно. Подсказка перевода — переводчик Cloudflare.
 // Значки — свои рисунки (SVG), без эмодзи.
 import { THEME_CSS, TOGGLE_SVG } from './app.js';
+import { TABS_CSS, tabsHtml, TABS_GO } from './study_app.js';
 
 // ---- свои значки (рисуются цветом темы) ----
 const I = {
@@ -37,7 +38,9 @@ export const WORDS_HTML = `<!DOCTYPE html>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 ${THEME_CSS}
+${TABS_CSS}
   .screen { gap: 14px; }
+  #home { padding-bottom: 96px; } /* место под нижние вкладки окна «Учёба» */
   button, input, textarea { font-family: inherit; }
   svg { display: block; }
   .t-light .card, .t-light .mode, .t-light .tile2 { box-shadow: 0 1px 3px rgba(20,32,58,.1); }
@@ -286,6 +289,7 @@ ${THEME_CSS}
   <button class="ghost" id="toHome">Готово</button>
 </div>
 <div id="out" class="screen hide"><div class="msg bad" id="outMsg" style="margin-top:40px"></div></div>
+${tabsHtml('words')}
 <script src="/words.js"></script>
 </body>
 </html>`.replaceAll('TOGGLE', TOGGLE_SVG);
@@ -318,7 +322,10 @@ export const WORDS_JS = `(function () {
     });
   });
   var SCREENS = ['home', 'me', 'langs', 'add', 'play', 'done', 'out'];
-  function show(id) { SCREENS.forEach(function (s) { $(s).classList.toggle('hide', s !== id); }); window.scrollTo(0, 0); }
+  function show(id) { SCREENS.forEach(function (s) { $(s).classList.toggle('hide', s !== id); }); $('tabs').classList.toggle('hide', id !== 'home'); window.scrollTo(0, 0); }
+  // нижние вкладки — общие с окном «Учёба»: остальные вкладки живут там
+  ${TABS_GO}
+  $('tabs').addEventListener('click', function (e) { var b = e.target.closest('[data-tab]'); if (b && b.getAttribute('data-tab') !== 'words') { tap(); goTab(b.getAttribute('data-tab')); } });
   function fail(t) { show('out'); $('outMsg').textContent = t; }
   if (!tg || !tg.initData) return fail('Это окно открывается только из Telegram — кнопкой «Слова» в боте.');
   tg.ready(); tg.expand();

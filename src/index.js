@@ -519,7 +519,7 @@ export default {
           t: String(body.t || '').slice(0, 2), p: Number(body.p) || 0, x: Number(body.x) || 0, y: Number(body.y) || 0, name: body.name === undefined ? undefined : String(body.name).slice(0, 40),
           keys: Array.isArray(body.keys) ? body.keys.slice(0, 200).map((k) => String(k).slice(0, 60)) : undefined,
           note: body.note === undefined ? undefined : String(body.note).slice(0, 1000), color: String(body.color || '').slice(0, 10), on: !!body.on } : {}),
-        ...(study ? { act: String(body.act || '').slice(0, 10), text: String(body.text || '').slice(0, 300), id: String(body.id || '').slice(0, 20),
+        ...(study ? { act: String(body.act || '').slice(0, 10), text: String(body.text || '').slice(0, 1500), id: String(body.id || '').slice(0, 20), hist: String(body.hist || '').slice(0, 12000),
           bookId: String(body.bookId || '').slice(0, 40), noteId: String(body.noteId || '').slice(0, 20), exam: String(body.exam || '').slice(0, 80),
           subj: String(body.subj || '').slice(0, 40), title: String(body.title || '').slice(0, 100), n: Number(body.n) || 0, score: Number(body.score) || 0 } : {}),
       };

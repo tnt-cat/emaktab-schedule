@@ -32,12 +32,12 @@ const LOGIN_PAUSE_SOFT = HOUR;      // после другой ошибки — 
 
 const BTN = {
   today: '📆 Сегодня', tomorrow: '➡️ Завтра', week: '🗓 Неделя',
-  hw: '📖 Домашка', profile: '🏫 Профиль', settings: '⚙️ Настройки',
+  hw: '📖 Домашка', profile: '🏫 Профиль', settings: '⚙️ Настройки', study: '📚 Учёба',
 };
 const MAIN_KEYBOARD = {
   keyboard: [
     [{ text: BTN.today }, { text: BTN.week }],
-    [{ text: BTN.profile }],
+    [{ text: BTN.profile }, { text: BTN.study }],
     [{ text: BTN.hw }, { text: BTN.settings }],
   ],
   resize_keyboard: true,
@@ -57,7 +57,7 @@ const HELP = [
   '🔎 <code>когда русский</code> — ближайшие уроки по предмету, допы и хобби.',
   '🔎 <code>найди клетка</code> — поиск слова в книгах.',
   '📝 <code>хим соч 20.12</code> — напомню о СОР/СОЧ (из дневника нахожу сам).',
-  '🤖 ИИ: <code>ии почему небо голубое?</code>, <code>кратко п24 рус</code>, <code>ии сделай домашку по русскому</code> или кнопка «💬 Чат с ИИ».',
+  '🤖 ИИ: <code>ии почему небо голубое?</code>, <code>кратко п24 рус</code>, <code>ии сделай домашку по русскому</code>; чат с ИИ — в окне «🎓 Учёба с ИИ».',
   '',
   '🎤 Можно голосовым — пойму как текст (кнопки голосом не нажимаются).',
   '🔔 Через час после уроков присылаю одну сводку напоминаний, в ней — кнопки «записать домашку».',
@@ -947,7 +947,7 @@ export class BotLogic {
     const cmd = voice ? '' : text.split(/[\s@]/)[0].toLowerCase();
     if (cmd === '/test') return; // проверка — только у владельца (её ловит основной бот), остальным молчим
     const isMenu = !voice && (text.startsWith('/') || this.isMenuText(raw));
-    const state = await this.s.get('state');
+    let state = await this.s.get('state');
     if (state && isMenu) await this.s.delete('state');
     // новые нижние кнопки → живой экран на нужной вкладке
     if (!voice && !text.startsWith('/') && (await this.uiMode()) === 'new' && (await this.onNewButton(raw))) return;
@@ -958,7 +958,7 @@ export class BotLogic {
     }
     if (!isMenu && this.replyTo && (await this.bookWrongReply(text))) return; // «не то» свайпом на ответ по книге
     if (!isMenu && this.replyTo && (await this.aiFollowText(text))) return; // ответ на сообщение ИИ
-    if (state?.step === 'ai_chat' && !isMenu && (await this.aiChatText(state, text))) return;
+    if (state?.step === 'ai_chat') { await this.s.delete('state'); state = null; } // чата в боте больше нет (он в окне «Учёба»)
     if (state?.step === 'bk_icon' && !isMenu) return this.onIconName(state, text);
     if (state?.step === 'bk_year' && !isMenu) return this.onBookYear(state, text);
     if (state?.step === 'bk_part' && !isMenu) return this.onBookPart(state, text);
@@ -999,6 +999,10 @@ export class BotLogic {
     }
     if (cmd === '/profile' || text === BTN.profile) {
       return void await rich(await this.profileScreen(), this.profileMarkup());
+    }
+    if (text === BTN.study) { // «Учёба» в старых кнопках (владелец, 05.12: «в старых кнопках учёбы нету»)
+      const sc = await this.studyScreen();
+      return void await this.reply(sc.text, sc.markup);
     }
     if (cmd === '/grades') {
       const s = await this.gradesList('');

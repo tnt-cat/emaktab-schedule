@@ -7,7 +7,7 @@
 import { subjName } from './render.js';
 import { todayISO, humanDate } from './time.js';
 import { parseBookText } from '../books/books.js';
-import { AI_MODELS, STOP, PHOTO_LIMIT } from './ai.js';
+import { AI_MODELS, STOP, PHOTO_LIMIT, CHAT_KEEP, KEEP_ANSWER, NO_CODE, isCodeAsk } from './ai.js';
 import { buildPptx } from './pptx.js';
 
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
@@ -99,8 +99,8 @@ export const studyMethods = {
   },
 
   // Запрос к ИИ для окна: один раз, без чата. → { text, left } | { error }
-  async studyAsk(prompt, max) {
-    const r = await this.aiAsk(prompt, { max }).catch((e) => ({ error: e }));
+  async studyAsk(prompt, max, history = []) {
+    const r = await this.aiAsk(prompt, { max, history }).catch((e) => ({ error: e }));
     if (r.error) return { error: `ИИ не ответил: ${String(r.error.message || r.error).slice(0, 120)}` };
     if (r.limit) return { error: `Запросы к модели «${AI_MODELS[r.model].name}» на сегодня закончились (лимит общий). Новые — в 05:00.` };
     return { text: r.text, left: r.left, model: r.model };
@@ -338,12 +338,30 @@ export const studyMethods = {
     return { ok: true, quiz: x };
   },
 
+  // ---------- чат с ИИ (владелец, 05.12: чат — в окне, в боте только разовые вопросы) ----------
+  // Историю хранит окно и присылает с каждым вопросом (последние 6 вопросов и ответов). → { ok, text, book, left }
+  async studyChat(text, hist) {
+    const q = String(text || '').trim().slice(0, 1500);
+    if (!q) return { ok: false, msg: 'Напиши вопрос.' };
+    if (!this.env.AI) return { ok: false, msg: 'ИИ не подключён.' };
+    if (isCodeAsk(q)) return { ok: true, text: NO_CODE.replace(/^🤖\s*/, ''), free: true };
+    let h = [];
+    try { h = JSON.parse(hist || '[]'); } catch (e) { /* пусто */ }
+    h = (Array.isArray(h) ? h : []).filter((x) => (x?.role === 'user' || x?.role === 'assistant') && typeof x.content === 'string')
+      .slice(-CHAT_KEEP).map((x) => ({ role: x.role, content: x.content.slice(0, x.role === 'user' ? 1500 : KEEP_ANSWER) }));
+    const p = await this.aiPrompt(q); // «расскажи 11 тему по огп» — с текстом учебника
+    const r = await this.studyAsk(p.content, 700, h);
+    if (r.error) return { ok: false, msg: r.error };
+    return { ok: true, text: r.text.trim(), book: strip(p.head).trim(), left: r.left, model: r.model };
+  },
+
   // ---------- запросы из окна ----------
   async studyApi(b) {
     const id = String(b.id || '').slice(0, 20);
     const get = async (p) => (await this.s.get(`${p}${id}`)) || null;
     switch (b.act) {
       case 'home': return this.studyHome();
+      case 'chat': return this.studyChat(b.text, b.hist);
       case 'model': {
         if (!AI_MODELS[b.text]) return { ok: false };
         await this.s.put('settings', { ...(await this.settings()), aiModel: b.text });

@@ -27,6 +27,24 @@ const I = {
   check: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="var(--good)"/><path d="M7.5 12.5l3 3 6-6" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
 
+// Нижние вкладки — общие для «Учёбы» и «Слов» (владелец, 05.12: «слова туда просил добавить» — одно окно).
+// «Слова» — своя страница /words: переход между ними — без истории (location.replace), с плавной сменой.
+const TAB_IC = {
+  words: '<svg viewBox="0 0 32 32"><rect x="9" y="4" width="17" height="22" rx="4" fill="var(--accent)" opacity=".35"/><rect x="5" y="7" width="17" height="22" rx="4" fill="var(--accent)"/><text x="13.5" y="22" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="800" font-size="12" fill="#fff">Аа</text></svg>',
+};
+export const TABS_CSS = `  .tabs { position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-content: center; background: var(--card); border-top: 1px solid var(--line); padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); z-index: 5; }
+  .tabs div { display: flex; width: 100%; max-width: 480px; }
+  .tab { flex: 1; min-width: 0; border: 0; background: none; color: var(--muted); font: 600 10.5px system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 4px 0; cursor: pointer; white-space: nowrap; }
+  .tab svg { width: 26px; height: 26px; filter: grayscale(1); opacity: .6; transition: opacity .15s; }
+  .tab.on { color: var(--text); } .tab.on svg { filter: none; opacity: 1; }
+  @view-transition { navigation: auto; }
+`;
+export const tabsHtml = (on) => '<nav class="tabs' + (on === 'words' ? '' : ' hide') + '" id="tabs"><div>'
+  + [['home', I.ai, 'ИИ'], ['words', TAB_IC.words, 'Слова'], ['notes', I.note, 'Конспекты'], ['press', I.pres, 'Презентации'], ['tests', I.quiz, 'Тесты']]
+    .map(([k, ic, t]) => `<button class="tab${k === on ? ' on' : ''}" data-tab="${k}">${ic}${t}</button>`).join('') + '</div></nav>';
+// переход на вкладку другой страницы (из «Слов» в «Учёбу» и обратно)
+export const TABS_GO = "function goTab(k){ if (k === 'words') location.replace('/words'); else location.replace('/study' + (k === 'home' ? '' : '?tab=' + k)); }";
+
 export const STUDY_HTML = `<!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -67,8 +85,10 @@ ${THEME_CSS}
   .row .chev { width: 18px; height: 18px; color: var(--muted); flex: none; }
   .ex { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
   .ex:last-child { border-bottom: 0; }
-  .ex .k { font: 800 11px system-ui, sans-serif; color: #fff; background: var(--warn); border-radius: 7px; padding: 4px 7px; flex: none; }
-  .ex .k.soch { background: var(--bad); }
+  /* метка контрольной: мягкая заливка + цветной текст, у всех одна ширина (владелец, 05.12: в дневной теме «выглядят ужасно») */
+  .ex .k { font: 800 11px system-ui, sans-serif; border-radius: 8px; padding: 5px 0; width: 50px; text-align: center; flex: none; letter-spacing: .02em; }
+  .t-dark .ex .k { background: rgba(218,170,63,.16); color: #daaa3f; } .t-dark .ex .k.soch { background: rgba(244,112,103,.16); color: #f47067; } .t-dark .ex .k.kr { background: rgba(176,131,240,.16); color: #b083f0; }
+  .t-light .ex .k { background: #fff4d6; color: #8a5a00; } .t-light .ex .k.soch { background: #ffe3e1; color: #c62828; } .t-light .ex .k.kr { background: #efe7ff; color: #6a3fc0; }
   .ex div { flex: 1; min-width: 0; } .ex b { display: block; font-size: 15px; } .ex span { font-size: 12px; color: var(--muted); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sm { border: 0; border-radius: 10px; padding: 8px 12px; font: 700 13px system-ui, sans-serif; background: var(--accent); color: #fff; cursor: pointer; white-space: nowrap; flex: none; }
   .sm.alt { background: var(--soft); color: var(--text); }
@@ -90,12 +110,7 @@ ${THEME_CSS}
   .chip { border: 2px solid var(--line); border-radius: 12px; background: transparent; color: var(--text); padding: 8px 14px; font: 700 15px system-ui, sans-serif; cursor: pointer; }
   .chip.on { border-color: var(--accent); background: var(--accent); color: #fff; }
   /* нижние вкладки */
-  .tabs { position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-content: center; background: var(--card); border-top: 1px solid var(--line); padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); z-index: 5; }
-  .tabs div { display: flex; width: 100%; max-width: 480px; }
-  .tab { flex: 1; border: 0; background: none; color: var(--muted); font: 600 11px system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 4px 0; cursor: pointer; }
-  .tab svg { width: 26px; height: 26px; filter: grayscale(1); opacity: .6; transition: opacity .15s; }
-  .tab.on { color: var(--text); } .tab.on svg { filter: none; opacity: 1; }
-  /* ожидание ИИ */
+${TABS_CSS}  /* ожидание ИИ */
   .wait { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 20; padding: 30px; }
   .wait .card { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 320px; animation: pop .3s; }
   .orb { width: 64px; height: 64px; animation: spin 2.4s linear infinite; } .orb svg { width: 64px; height: 64px; }
@@ -104,6 +119,31 @@ ${THEME_CSS}
   @keyframes rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
   @keyframes shake { 20%,60% { transform: translateX(-8px); } 40%,80% { transform: translateX(8px); } }
   .screen > * { animation: rise .25s ease both; }
+  /* чат с ИИ */
+  #chat { padding-bottom: 0; min-height: 100%; }
+  .msgs { display: flex; flex-direction: column; gap: 10px; flex: 1; padding-bottom: 90px; }
+  .bub { max-width: 88%; padding: 10px 14px; border-radius: 18px; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; animation: rise .25s; }
+  .bub.u { align-self: flex-end; background: var(--accent); color: #fff; border-bottom-right-radius: 6px; white-space: pre-wrap; }
+  .bub.a { align-self: flex-start; background: var(--card); border-bottom-left-radius: 6px; }
+  .bub.a h4 { margin: 8px 0 4px; font-size: 15px; } .bub.a p { margin: 4px 0; } .bub.a ul { margin: 4px 0; padding-left: 18px; }
+  .bub small { display: block; margin-top: 6px; color: var(--muted); font-size: 11px; }
+  .bub.a .bk { display: block; color: var(--muted); font-size: 12px; font-style: italic; margin-bottom: 4px; }
+  .bub.err { background: transparent; border: 2px dashed var(--line); color: var(--bad); }
+  .typing { display: flex; gap: 4px; padding: 14px 16px; } .typing i { width: 7px; height: 7px; border-radius: 4px; background: var(--muted); animation: blink 1.2s infinite; }
+  .typing i:nth-child(2) { animation-delay: .2s; } .typing i:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+  .hello { text-align: center; color: var(--muted); font-size: 14px; padding: 24px 10px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .hello svg { width: 54px; height: 54px; }
+  .hello .chips { justify-content: center; }
+  .chip.q { font-weight: 600; font-size: 14px; padding: 7px 12px; }
+  .composer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); padding: 8px 12px calc(10px + env(safe-area-inset-bottom)); z-index: 6; }
+  .composer form { display: flex; gap: 8px; align-items: flex-end; max-width: 480px; margin: 0 auto; }
+  .composer textarea { flex: 1; min-height: 46px; max-height: 140px; resize: none; border: 2px solid var(--line); border-radius: 23px; background: var(--field); color: var(--text); font: 16px/1.35 system-ui, sans-serif; padding: 11px 16px; outline: none; }
+  .composer textarea:focus { border-color: var(--accent); }
+  .composer button { width: 46px; height: 46px; border-radius: 23px; border: 0; background: var(--accent); color: #fff; flex: none; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .composer button svg { width: 20px; height: 20px; } .composer button:disabled { opacity: .5; }
+  .act.chat { grid-column: 1 / -1; background: var(--accent); color: #fff; } .act.chat small { color: rgba(255,255,255,.8); } .act.chat .ico { background: rgba(255,255,255,.18); }
+  .act.chat .ico svg path { fill: #fff; }
   /* конспект */
   .meta { font-size: 13px; color: var(--muted); }
   .doc { font-size: 16px; line-height: 1.55; overflow-wrap: anywhere; }
@@ -161,20 +201,25 @@ ${THEME_CSS}
   <div class="acts" id="acts"></div>
 </div>
 <div id="notes" class="screen hide">
-  <div class="bar"><h1>Конспекты</h1></div>
+  <div class="bar"><h1>Конспекты</h1><button class="tt ib" type="button" aria-label="Сменить тему">TOGGLE</button></div>
   <div class="two"><button class="ghost" data-make="note">${I.plus}От ИИ</button><button class="ghost" data-photo="1">${I.plus}Фото тетради</button></div>
   <div class="list" id="noteList"></div>
 </div>
 <div id="press" class="screen hide">
-  <div class="bar"><h1>Презентации</h1></div>
+  <div class="bar"><h1>Презентации</h1><button class="tt ib" type="button" aria-label="Сменить тему">TOGGLE</button></div>
   <button class="ghost" data-make="pres">${I.plus}Новая презентация</button>
   <div class="list" id="presList"></div>
 </div>
 <div id="tests" class="screen hide">
-  <div class="bar"><h1>Тесты</h1></div>
+  <div class="bar"><h1>Тесты</h1><button class="tt ib" type="button" aria-label="Сменить тему">TOGGLE</button></div>
   <div class="card hide" id="soonCard2"><h3>Скоро контрольные</h3><div id="soon2"></div></div>
   <button class="ghost" data-make="quiz">${I.plus}Тест по теме</button>
   <div class="list" id="quizList"></div>
+</div>
+<div id="chat" class="screen hide">
+  <div class="bar"><button class="ib" id="chBack" aria-label="Назад">${I.back}</button><h1>Чат с ИИ</h1><button class="ib" id="chNew" aria-label="Новый чат">${I.plus}</button><button class="tt ib" type="button" aria-label="Сменить тему">TOGGLE</button></div>
+  <div class="msgs" id="msgs"></div>
+  <div class="composer hide" id="composer"><form id="chForm"><textarea id="chIn" rows="1" maxlength="1500" placeholder="Спроси что-нибудь…"></textarea><button id="chGo" aria-label="Отправить">${I.send}</button></form></div>
 </div>
 <div id="make" class="screen hide">
   <div class="bar"><button class="ib" id="mkBack" aria-label="Назад">${I.back}</button><h1 id="mkTitle">Конспект</h1></div>
@@ -227,10 +272,7 @@ ${THEME_CSS}
   <button class="ghost hide" id="tmOpen">Открыть «Слова» → Термины</button>
 </div>
 <div id="out" class="screen hide"><div class="msg bad" id="outMsg" style="margin-top:40px"></div></div>
-<nav class="tabs hide" id="tabs"><div>
-  <button class="tab" data-tab="home">${I.ai}ИИ</button><button class="tab" data-tab="notes">${I.note}Конспекты</button>
-  <button class="tab" data-tab="press">${I.pres}Презентации</button><button class="tab" data-tab="tests">${I.quiz}Тесты</button>
-</div></nav>
+${tabsHtml('home')}
 <div class="wait hide" id="wait"><div class="card"><div class="orb">${I.ai}</div><b id="waitT">ИИ думает…</b><span class="hint" id="waitS">обычно 10–40 секунд</span></div></div>
 <div class="viewer hide" id="viewer"><img id="vImg" alt=""><button class="ib" id="vClose" aria-label="Закрыть">${I.close}</button></div>
 <input type="file" id="file" accept="image/*" multiple class="hide">
@@ -266,13 +308,15 @@ const JS = String.raw`(function () {
       }).catch(function () {});
     });
   });
-  var SCREENS = ['home', 'notes', 'press', 'tests', 'make', 'note', 'presv', 'play', 'done', 'terms', 'out'];
+  var SCREENS = ['home', 'chat', 'notes', 'press', 'tests', 'make', 'note', 'presv', 'play', 'done', 'terms', 'out'];
+  __TABS_GO__
   var TABS = { home: 1, notes: 1, press: 1, tests: 1 };
   var cur = 'home', tab = 'home';
   function show(id) {
     SCREENS.forEach(function (s) { $(s).classList.toggle('hide', s !== id); });
     cur = id; if (TABS[id]) tab = id;
     $('tabs').classList.toggle('hide', !TABS[id]);
+    $('composer').classList.toggle('hide', id !== 'chat');
     [].forEach.call(document.querySelectorAll('.tab'), function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === tab); });
     window.scrollTo(0, 0);
   }
@@ -310,6 +354,50 @@ const JS = String.raw`(function () {
     });
     return out + (list ? '</ul>' : '');
   }
+  // ---- чат с ИИ: история — в окне (последние 6 вопросов и ответов уходят ИИ вместе с вопросом) ----
+  var CH = { at: 0, m: [] }, chBusy = false;
+  try { var cs = JSON.parse(localStorage.getItem('aichat') || 'null'); if (cs && cs.m && Date.now() - cs.at < 30 * 60 * 1000) CH = cs; } catch (e) {}
+  function chSave() { CH.at = Date.now(); try { localStorage.setItem('aichat', JSON.stringify({ at: CH.at, m: CH.m.slice(-40) })); } catch (e) {} }
+  var SAMPLES = ['Объясни теорему Пифагора', 'Расскажи 11 тему по огп', 'Что такое фотосинтез?', 'Помоги составить план сочинения'];
+  function chDraw(scroll) {
+    var html = CH.m.map(function (x) {
+      if (x.r === 'u') return '<div class="bub u">' + esc(x.t) + '</div>';
+      if (x.r === 'e') return '<div class="bub a err">' + esc(x.t) + '</div>';
+      return '<div class="bub a">' + (x.b ? '<span class="bk">' + esc(x.b) + '</span>' : '') + md(x.t) + (x.f ? '<small>' + esc(x.f) + '</small>' : '') + '</div>';
+    }).join('');
+    if (!CH.m.length) html = '<div class="hello">' + I.ai + '<b style="color:var(--text);font-size:17px">Спроси что-нибудь</b>Я помню последние 6 вопросов и ответов.'
+      + (D && !D.lite ? ' Могу по учебнику: «расскажи 11 тему по огп».' : '') + '<div class="chips">'
+      + SAMPLES.filter(function (q) { return !(D && D.lite) || !/огп/.test(q); }).map(function (q) { return '<button class="chip q" data-q="' + esc(q) + '">' + esc(q) + '</button>'; }).join('') + '</div></div>';
+    if (chBusy) html += '<div class="bub a typing"><i></i><i></i><i></i></div>';
+    $('msgs').innerHTML = html;
+    if (scroll !== false) setTimeout(function () { window.scrollTo(0, document.body.scrollHeight); }, 30);
+  }
+  function openChat() { show('chat'); chDraw(); }
+  function chSend(q) {
+    q = String(q || '').trim(); if (!q || chBusy) return;
+    var hist = [];
+    CH.m.forEach(function (x) { if (x.r === 'u') hist.push({ role: 'user', content: x.t.slice(0, 600) }); else if (x.r === 'a') hist.push({ role: 'assistant', content: x.t.slice(0, 600) }); });
+    CH.m.push({ r: 'u', t: q }); chBusy = true; $('chGo').disabled = true; $('chIn').value = ''; grow(); chDraw();
+    api({ act: 'chat', text: q, hist: JSON.stringify(hist.slice(-12)) }, function (d) {
+      chBusy = false; $('chGo').disabled = false;
+      if (!d.ok) { CH.m.push({ r: 'e', t: d.msg || 'ИИ не ответил — попробуй ещё раз.' }); hap('error'); }
+      else {
+        CH.m.push({ r: 'a', t: d.text, b: d.book || '', f: d.free ? '' : (MODEL[d.model] || '') + ' · осталось сегодня: ' + d.left });
+        if (D && d.model && d.left != null) { D.ai[d.model] = d.left; home(); }
+      }
+      chSave(); chDraw();
+    });
+  }
+  function grow() { var t = $('chIn'); t.style.height = 'auto'; t.style.height = Math.min(140, t.scrollHeight + 4) + 'px'; }
+  $('chIn').addEventListener('input', grow);
+  $('chIn').addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); chSend($('chIn').value); } });
+  $('chForm').addEventListener('submit', function (e) { e.preventDefault(); chSend($('chIn').value); });
+  $('msgs').addEventListener('click', function (e) { var b = e.target.closest('[data-q]'); if (b) chSend(b.getAttribute('data-q')); });
+  $('chBack').addEventListener('click', function () { show('home'); });
+  $('chNew').addEventListener('click', function () {
+    if (!CH.m.length || chBusy) return;
+    ask('Начать новый чат? Этот ИИ забудет.', function () { CH = { at: 0, m: [] }; try { localStorage.removeItem('aichat'); } catch (e) {} chDraw(); });
+  });
   // ---- данные ----
   var D = null;
   function apply(d) { if (d && d.notes) D = d; }
@@ -335,15 +423,17 @@ const JS = String.raw`(function () {
     $('soonN').textContent = D.exams.length ? D.exams.length + '' : '';
     var A = [['note', 'Конспект', 'по теме или параграфу'], ['pres', 'Презентация', 'слайды + .pptx'], ['quiz', 'Тест', 'варианты ответа'],
       ['terms', 'Термины', 'в «Слова»'], ['photo', 'Фото тетради', 'ИИ прочитает конспект']];
+    I.chat = I.ai;
+    A.unshift(['chat', 'Чат с ИИ', 'помнит 6 последних вопросов']);
     $('acts').innerHTML = A.map(function (x, i) {
-      return '<button class="act' + (i === A.length - 1 ? ' wide' : '') + '" data-act="' + x[0] + '"><span class="ico">' + I[x[0]] + '</span><span>' + x[1] + '<small>' + x[2] + '</small></span></button>';
+      return '<button class="act' + (x[0] === 'chat' ? ' chat' : i === A.length - 1 ? ' wide' : '') + '" data-act="' + x[0] + '"><span class="ico">' + I[x[0]] + '</span><span>' + x[1] + '<small>' + x[2] + '</small></span></button>';
     }).join('');
   }
   function soon(id, card) {
     var ex = D.exams || [];
     $(card).classList.toggle('hide', !ex.length);
     $(id).innerHTML = ex.map(function (e) {
-      return '<div class="ex"><span class="k' + (e.kind === 'СОЧ' ? ' soch' : '') + '">' + esc(e.kind) + '</span><div><b>' + esc(e.subj) + '</b><span>' + esc(e.human) + (e.note ? ' · ' + esc(e.note) : '') + '</span></div>'
+      return '<div class="ex"><span class="k' + (e.kind === 'СОЧ' ? ' soch' : e.kind === 'СОР' ? '' : ' kr') + '">' + esc(e.kind === 'Контрольная' ? 'Контр.' : e.kind) + '</span><div><b>' + esc(e.subj) + '</b><span>' + esc(e.human) + (e.note ? ' · ' + esc(e.note) : '') + '</span></div>'
         + (e.quiz ? '<button class="sm alt" data-quiz="' + e.quiz + '">Пройти тест</button>' : '<button class="sm" data-exam="' + esc(e.id) + '">Тест</button>') + '</div>';
     }).join('');
   }
@@ -417,7 +507,8 @@ const JS = String.raw`(function () {
   document.addEventListener('click', function (e) {
     var b = e.target.closest('[data-act],[data-make],[data-photo],[data-exam],[data-quiz],[data-open],[data-pres],[data-model],[data-tab]');
     if (!b || waiting) return;
-    if (b.hasAttribute('data-tab')) { tap(); return show(b.getAttribute('data-tab')); }
+    if (b.hasAttribute('data-tab')) { tap(); var tb = b.getAttribute('data-tab'); return tb === 'words' ? goTab('words') : show(tb); }
+    if (b.getAttribute('data-act') === 'chat') { tap(); return openChat(); }
     if (b.hasAttribute('data-model')) {
       var m = b.getAttribute('data-model'); if (m === D.model) return;
       tap(); return api({ act: 'model', text: m }, function (d) { if (d.ok) { apply(d); home(); } });
@@ -623,8 +714,8 @@ const JS = String.raw`(function () {
   });
   $('tmOpen').addEventListener('click', function () { location.href = '/words?t=1'; });
   // из бота «🎯 Тест к контрольной» — сразу вкладка «Тесты»
-  var startTab = ((location.search || '').match(/[?&]tab=(notes|press|tests)/) || [])[1] || 'home';
-  load(function () { show(startTab); });
+  var startTab = ((location.search || '').match(/[?&]tab=(notes|press|tests|chat)/) || [])[1] || 'home';
+  load(function () { if (startTab === 'chat') openChat(); else show(startTab); });
 })();`;
 
-export const STUDY_JS = JS.replace('__ICONS__', JSON.stringify(I));
+export const STUDY_JS = JS.replace('__ICONS__', JSON.stringify(I)).replace('__TABS_GO__', TABS_GO);
