@@ -1897,14 +1897,17 @@ check('Без сайта: можно записать своё задание', 
   await storage.put('settings', { ...st0, ui: 'new' });
   await bot.handleUpdate(msg('/start')); c = take();
   const kbd = c.find((x) => x.payload.reply_markup?.keyboard)?.payload.reply_markup;
-  check('Новые кнопки: Сегодня · Учёба · Дела · Школа · Ещё, в поле ввода без подсказки', kbd && kbd.keyboard.flat().length === 5 && !kbd.input_field_placeholder);
+  check('Новые кнопки: Сегодня · Учёба · Домашка · Профиль · Настройки, в поле ввода без подсказки', kbd && kbd.keyboard.flat().map((b) => b.text).join('|') === '📆 Сегодня|📚 Учёба|📖 Домашка|👤 Профиль|⚙️ Настройки' && !kbd.input_field_placeholder);
   await bot.handleUpdate(msg('📆 Сегодня')); c = take();
   const day = c.find((x) => /sendRich|sendMessage/.test(x.method));
   check('Новые кнопки: «Сегодня» — прежний экран дня (◀ вчера · Сегодня · завтра ▶), без вкладок', kbOf(day).some((b) => b.callback_data?.startsWith('d:')) && !kbOf(day).some((b) => b.callback_data?.startsWith('lv:')));
   await bot.handleUpdate(msg('📚 Учёба')); c = take();
-  check('Новые кнопки: «Учёба» — короткое меню (СОР, книги, без слов)', /Учёба/.test(text(c[0])) && !kbOf(c[0]).some((b) => b.callback_data === 'wd:') && kbOf(c[0]).some((b) => b.callback_data === 'sm:bk'));
-  await bot.handleUpdate(msg('✅ Дела')); c = take();
-  check('Новые кнопки: «Дела» — прежний список домашки со своими кнопками', /домашка/i.test(text(c[0])) && kbOf(c[0]).length > 0);
+  check('Новые кнопки: «Учёба» — только окно «Учёба с ИИ» и книги (без СОР/СОЧ, Слов, ИИ)', /Учёба/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data === 'sm:bk')
+    && !kbOf(c[0]).some((b) => ['sr:', 'ai:'].includes(b.callback_data)));
+  await bot.handleUpdate(msg('📖 Домашка')); c = take();
+  check('Новые кнопки: «Домашка» (бывшие «Дела») — прежний список домашки со своими кнопками', /домашка/i.test(text(c[0])) && kbOf(c[0]).length > 0);
+  await bot.handleUpdate(msg('🏫 Школа')); c = take();
+  check('Новые кнопки: старая надпись «Школа» (кнопки ещё не обновились) — открывает профиль', c.length > 0 && !/Не понял/.test(text(c[0])));
   check('Нижние кнопки без цвета (зелёный «Дела» убран)', !JSON.stringify(kbd).includes('"style"'));
   await bot.handleUpdate(cb('uim')); c = take();
   check('Откат: «Кнопки: старые» — вернулись старые кнопки', (await bot.settings()).ui === 'old' && c.some((x) => x.payload.reply_markup?.keyboard?.flat().some((b) => /Профиль/.test(b.text))));
@@ -2064,7 +2067,7 @@ check('Без сайта: можно записать своё задание', 
   await bot.handleUpdate(msg('слова: apple — яблоко; table — стол')); c = take();
   check('Слова убраны: «слова: …» не добавляет слов', !c.some((x) => /Добавил слов/.test(text(x))) && !(await storage.list({ prefix: 'word:' })).size);
   const st = await bot.studyScreen();
-  check('Слова: в «Учёбе» кнопка мини-приложения «🔤 Слова» (/words)', st.markup.inline_keyboard.flat().some((b) => b.web_app?.url.endsWith('/words')) && !JSON.stringify(st.markup).includes('wd:'));
+  check('Слова: в «Учёбе» нет ИИ — вместо окна «Учёба» кнопка «🔤 Слова» (/words)', st.markup.inline_keyboard.flat().some((b) => b.web_app?.url.endsWith('/words')) && !JSON.stringify(st.markup).includes('wd:'));
   // данные окна «Слова»: добавить, повтор не добавляется, ответ двигает интервал, ошибка — снова завтра, удалить
   let r = await bot.wordsApi({ act: 'add', text: 'apple — яблоко\ntable - стол; cat = кошка' });
   check('Слова (окно): добавил 3 слова строками', r.ok && r.added === 3 && r.words.length === 3);
@@ -2420,6 +2423,8 @@ check('Без сайта: можно записать своё задание', 
   try { new Function(STUDY_JS); check('Окно «Учёба»: скрипт без ошибок синтаксиса', true); } catch (e) { check(`Окно «Учёба»: скрипт без ошибок синтаксиса (${e.message})`, false); }
   check('Окно «Учёба»: вкладки ИИ · Слова · Конспекты · Презентации · Тесты, смена темы на каждой вкладке, чат', (STUDY_HTML.match(/data-tab="/g) || []).length === 5 && /data-tab="words"/.test(STUDY_HTML)
     && ['notes', 'press', 'tests', 'chat'].every((id) => new RegExp(`id="${id}"[^]*?class="tt ib"`).test(STUDY_HTML)) && /id="chForm"/.test(STUDY_HTML));
+  check('Окно «Учёба»: шестерёнка (вид вкладки ИИ), выбор модели в чате, контрольные — 5 и листать', /id="gear"/.test(STUDY_HTML) && /id="mSel"/.test(STUDY_HTML) && /aiLayout/.test(STUDY_JS) && /fitSoon/.test(STUDY_JS)
+    && STUDY_HTML.indexOf('id="limCard"') < STUDY_HTML.indexOf('data-act="chat"') && STUDY_HTML.indexOf('data-act="chat"') < STUDY_HTML.indexOf('id="acts"') && STUDY_HTML.indexOf('id="acts"') < STUDY_HTML.indexOf('id="soonCard"'));
   check('Окно «Учёба»: метки СОР/СОЧ — мягкие цвета под обе темы, «Контрольная» короче', /\.t-light \.ex \.k \{/.test(STUDY_HTML) && /Контр\./.test(STUDY_JS));
   const { WORDS_HTML, WORDS_JS } = await import('../src/words_app.js');
   check('Окно «Слова»: те же нижние вкладки (Слова выбраны), переход в «Учёбу»', /class="tab on" data-tab="words"/.test(WORDS_HTML) && /location\.replace\('\/study'/.test(WORDS_JS));

@@ -1,11 +1,13 @@
-// Новые нижние кнопки «Сегодня · Учёба · Дела · Школа · Ещё» и подсказка в поле ввода.
+// Новые нижние кнопки «Сегодня · Учёба · Домашка · Профиль · Настройки» и подсказка в поле ввода.
 // Сообщения — те же, что у старых кнопок. Старые кнопки — по переключателю в настройках.
 import { todayISO } from './time.js';
 
 const kb = (rows) => ({ inline_keyboard: rows });
 const btn = (text, data) => ({ text, callback_data: data });
 
-export const NEW_BTN = { today: '📆 Сегодня', study: '📚 Учёба', todo: '✅ Дела', school: '🏫 Школа', more: '⚙️ Ещё' };
+// владелец, 05.12: «Школа» → «Профиль» с человечком, «Ещё» → «Настройки», «Дела» — по-другому (там «Моя домашка» → «Домашка»)
+export const NEW_BTN = { today: '📆 Сегодня', study: '📚 Учёба', todo: '📖 Домашка', school: '👤 Профиль', more: '⚙️ Настройки' };
+const OLD_NAMES = { дела: 'todo', школа: 'school', ещё: 'more' }; // старые надписи — если у кого-то кнопки ещё не обновились
 
 export const uiMethods = {
   async uiMode() {
@@ -28,7 +30,8 @@ export const uiMethods = {
   // Нажата одна из новых нижних кнопок → те же экраны, что и раньше (новые только кнопки внизу)
   async onNewButton(text) {
     const plain = (t) => t.replace(/^\S+\s/u, '').trim().toLowerCase();
-    const hit = Object.entries(NEW_BTN).find(([, b]) => b === text || plain(b) === plain(text));
+    const hit = Object.entries(NEW_BTN).find(([, b]) => b === text || plain(b) === plain(text))
+      || (OLD_NAMES[plain(text)] && [OLD_NAMES[plain(text)]]);
     if (!hit) return false;
     const rich = (sc) => this.tg.sendRich(this.owner, sc.html, sc.markup ? { reply_markup: sc.markup } : {});
     switch (hit[0]) {
@@ -44,14 +47,15 @@ export const uiMethods = {
     return true;
   },
 
-  // «Учёба»: слова и окно «Учёба с ИИ» (мини-приложения), книги, ИИ, контрольные — одним коротким меню
+  // «Учёба»: окно «Учёба с ИИ» (там слова, ИИ, СОР/СОЧ) и книги.
+  // Владелец, 05.12: «из учёбы убрать СОР/СОЧ, кнопку слова, ИИ — они есть в веб-аппе» (кнопки; в окне всё остаётся)
   async studyScreen() {
     const base = this.env.APP_URL || (await this.s.get('origin'));
     const app = (p, text) => (base ? [{ text, web_app: { url: `${base.replace(/\/$/, '')}/${p}` } }] : []);
-    const rows = [[...app('words', '🔤 Слова'), ...(this.env.AI ? app('study', '🎓 Учёба с ИИ') : [])], [btn('📝 СОР / СОЧ', 'sr:')]];
-    if (!this.lite) rows[1].push(btn('📚 Книги', 'sm:bk'), ...(this.env.AI ? [btn('🤖 ИИ', 'ai:')] : []));
-    else if (this.env.AI) rows[1].push(btn('🤖 ИИ', 'ai:'));
+    const rows = [this.env.AI ? app('study', '🎓 Учёба с ИИ') : app('words', '🔤 Слова')];
+    if (!this.lite) rows.push([btn('📚 Книги', 'sm:bk')]);
     if (!rows[0].length) rows.shift();
+    if (!rows.length) rows.push([btn('📝 СОР / СОЧ', 'sr:')]);
     return { text: '📚 <b>Учёба</b>', markup: kb(rows) };
   },
 

@@ -80,7 +80,7 @@ export const examMethods = {
     const base = this.env.APP_URL || (await this.s.get('origin'));
     if (list.length && base && this.env.AI) rows.push([{ text: '🎯 Тест к контрольной', web_app: { url: `${base.replace(/\/$/, '')}/study?tab=tests` } }]);
     rows.push([btn('➕ Добавить', 'sr:add'), ...(this.nosite ? [] : [btn('🔄 Найти в дневнике', 'sr:scan')])]);
-    rows.push([btn('◀ Дела', 'lv:todo')]);
+    rows.push([btn('◀ Домашка', 'lv:todo')]);
     return { text, markup: kb(rows) };
   },
 

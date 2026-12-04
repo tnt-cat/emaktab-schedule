@@ -24,6 +24,8 @@ const I = {
   send: '<svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-6z" fill="currentColor"/></svg>',
   read: '<svg viewBox="0 0 24 24"><path d="M4 5h11M4 9h16M4 13h16M4 17h9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
   sum: '<svg viewBox="0 0 24 24"><path d="M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z" fill="currentColor"/></svg>',
+  gear: '<svg viewBox="0 0 24 24"><path d="M12 8.6a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.5A7.6 7.6 0 0 0 7 6.5l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.6 7.6 0 0 0 2.6-1.5l2.4 1 2-3.4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  down: '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   check: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="var(--good)"/><path d="M7.5 12.5l3 3 6-6" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
 
@@ -119,6 +121,30 @@ ${TABS_CSS}  /* ожидание ИИ */
   @keyframes rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
   @keyframes shake { 20%,60% { transform: translateX(-8px); } 40%,80% { transform: translateX(8px); } }
   .screen > * { animation: rise .25s ease both; }
+  /* контрольные: видно 5, остальные — листать внутри карточки */
+  .soonList { position: relative; overflow-y: auto; overscroll-behavior: contain; }
+  .soonList.fade { -webkit-mask-image: linear-gradient(to bottom, #000 82%, transparent); mask-image: linear-gradient(to bottom, #000 82%, transparent); }
+  .more { display: flex; align-items: center; justify-content: center; gap: 4px; width: 100%; border: 0; background: none; color: var(--muted); font: 600 13px system-ui, sans-serif; padding: 8px 0 0; cursor: pointer; }
+  .more svg { width: 16px; height: 16px; }
+  /* шестерёнка: вид вкладки ИИ */
+  .sheet { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 25; display: flex; align-items: flex-end; justify-content: center; }
+  .sheet .card { width: 100%; max-width: 480px; border-radius: 22px 22px 0 0; padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; animation: up .25s ease; }
+  @keyframes up { from { transform: translateY(40px); opacity: 0; } to { transform: none; opacity: 1; } }
+  .sheet h3 { margin: 0 0 4px; font-size: 17px; }
+  .opt2 { display: flex; gap: 12px; align-items: flex-start; text-align: left; border: 2px solid var(--line); border-radius: 16px; background: transparent; color: var(--text); padding: 12px 14px; cursor: pointer; font: 15px system-ui, sans-serif; }
+  .opt2.on { border-color: var(--accent); }
+  .opt2 i { width: 22px; height: 22px; border-radius: 11px; border: 2px solid var(--line); flex: none; margin-top: 1px; }
+  .opt2.on i { border: 7px solid var(--accent); }
+  .opt2 b { display: block; margin-bottom: 2px; } .opt2 span { font-size: 13px; color: var(--muted); }
+  /* выбор модели в чате */
+  .ttl { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+  .ttl h1 { font-size: 19px; }
+  .msel { border: 0; background: none; color: var(--muted); font: 600 13px system-ui, sans-serif; padding: 2px 0; display: flex; align-items: center; gap: 3px; cursor: pointer; }
+  .msel svg { width: 14px; height: 14px; }
+  .mmenu { position: fixed; top: 64px; left: 64px; z-index: 26; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 6px; min-width: 230px; box-shadow: 0 10px 30px rgba(0,0,0,.3); animation: pop .2s; }
+  .mmenu button { display: flex; gap: 10px; align-items: center; width: 100%; border: 0; background: none; color: var(--text); text-align: left; padding: 10px; border-radius: 10px; cursor: pointer; font: 15px system-ui, sans-serif; }
+  .mmenu button.on { background: var(--soft); }
+  .mmenu b { display: block; } .mmenu span { font-size: 12px; color: var(--muted); } .mmenu em { margin-left: auto; font-style: normal; font-weight: 800; }
   /* чат с ИИ */
   #chat { padding-bottom: 0; min-height: 100%; }
   .msgs { display: flex; flex-direction: column; gap: 10px; flex: 1; padding-bottom: 90px; }
@@ -142,7 +168,7 @@ ${TABS_CSS}  /* ожидание ИИ */
   .composer textarea:focus { border-color: var(--accent); }
   .composer button { width: 46px; height: 46px; border-radius: 23px; border: 0; background: var(--accent); color: #fff; flex: none; display: flex; align-items: center; justify-content: center; cursor: pointer; }
   .composer button svg { width: 20px; height: 20px; } .composer button:disabled { opacity: .5; }
-  .act.chat { grid-column: 1 / -1; background: var(--accent); color: #fff; } .act.chat small { color: rgba(255,255,255,.8); } .act.chat .ico { background: rgba(255,255,255,.18); }
+  .act.chat { width: 100%; background: var(--accent); color: #fff; } .act.chat small { color: rgba(255,255,255,.8); } .act.chat .ico { background: rgba(255,255,255,.18); }
   .act.chat .ico svg path { fill: #fff; }
   /* конспект */
   .meta { font-size: 13px; color: var(--muted); }
@@ -195,10 +221,11 @@ ${TABS_CSS}  /* ожидание ИИ */
 </head>
 <body class="t-dark">
 <div id="home" class="screen hide">
-  <div class="bar"><h1>Учёба</h1><button class="tt ib" type="button" aria-label="Сменить тему">TOGGLE</button></div>
-  <div class="card"><h3>ИИ на сегодня <small>новые — в 05:00</small></h3><div class="lim" id="lim"></div></div>
-  <div class="card hide" id="soonCard"><h3>Скоро контрольные <small id="soonN"></small></h3><div id="soon"></div></div>
+  <div class="bar"><h1>Учёба</h1><button class="ib" id="gear" type="button" aria-label="Вид вкладки">${I.gear}</button><button class="tt ib" type="button" aria-label="Сменить тему">TOGGLE</button></div>
+  <div class="card" id="limCard"><h3>Режим ИИ <small>новые — в 05:00</small></h3><div class="lim" id="lim"></div></div>
+  <button class="act chat" data-act="chat"><span class="ico">${I.ai}</span><span>Чат с ИИ<small>помнит 6 последних вопросов</small></span></button>
   <div class="acts" id="acts"></div>
+  <div class="card hide" id="soonCard"><h3>Ближайшие контрольные <small id="soonN"></small></h3><div class="soonList" id="soon"></div><button class="more hide" id="soonMore" data-more="soon"></button></div>
 </div>
 <div id="notes" class="screen hide">
   <div class="bar"><h1>Конспекты</h1><button class="tt ib" type="button" aria-label="Сменить тему">TOGGLE</button></div>
@@ -212,12 +239,12 @@ ${TABS_CSS}  /* ожидание ИИ */
 </div>
 <div id="tests" class="screen hide">
   <div class="bar"><h1>Тесты</h1><button class="tt ib" type="button" aria-label="Сменить тему">TOGGLE</button></div>
-  <div class="card hide" id="soonCard2"><h3>Скоро контрольные</h3><div id="soon2"></div></div>
+  <div class="card hide" id="soonCard2"><h3>Ближайшие контрольные</h3><div class="soonList" id="soon2"></div><button class="more hide" id="soonMore2" data-more="soon2"></button></div>
   <button class="ghost" data-make="quiz">${I.plus}Тест по теме</button>
   <div class="list" id="quizList"></div>
 </div>
 <div id="chat" class="screen hide">
-  <div class="bar"><button class="ib" id="chBack" aria-label="Назад">${I.back}</button><h1>Чат с ИИ</h1><button class="ib" id="chNew" aria-label="Новый чат">${I.plus}</button><button class="tt ib" type="button" aria-label="Сменить тему">TOGGLE</button></div>
+  <div class="bar"><button class="ib" id="chBack" aria-label="Назад">${I.back}</button><div class="ttl"><h1>Чат с ИИ</h1><button class="msel" id="mSel" type="button"></button></div><button class="ib" id="chNew" aria-label="Новый чат">${I.plus}</button><button class="tt ib" type="button" aria-label="Сменить тему">TOGGLE</button></div>
   <div class="msgs" id="msgs"></div>
   <div class="composer hide" id="composer"><form id="chForm"><textarea id="chIn" rows="1" maxlength="1500" placeholder="Спроси что-нибудь…"></textarea><button id="chGo" aria-label="Отправить">${I.send}</button></form></div>
 </div>
@@ -273,6 +300,8 @@ ${TABS_CSS}  /* ожидание ИИ */
 </div>
 <div id="out" class="screen hide"><div class="msg bad" id="outMsg" style="margin-top:40px"></div></div>
 ${tabsHtml('home')}
+<div class="sheet hide" id="sheet"><div class="card" id="sheetBox"></div></div>
+<div class="mmenu hide" id="mMenu"></div>
 <div class="wait hide" id="wait"><div class="card"><div class="orb">${I.ai}</div><b id="waitT">ИИ думает…</b><span class="hint" id="waitS">обычно 10–40 секунд</span></div></div>
 <div class="viewer hide" id="viewer"><img id="vImg" alt=""><button class="ib" id="vClose" aria-label="Закрыть">${I.close}</button></div>
 <input type="file" id="file" accept="image/*" multiple class="hide">
@@ -319,6 +348,7 @@ const JS = String.raw`(function () {
     $('composer').classList.toggle('hide', id !== 'chat');
     [].forEach.call(document.querySelectorAll('.tab'), function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === tab); });
     window.scrollTo(0, 0);
+    if (D && (id === 'home' || id === 'tests')) setTimeout(function () { fitSoon(id === 'home' ? 'soon' : 'soon2'); }, 0);
   }
   function fail(t) { show('out'); $('tabs').classList.add('hide'); $('outMsg').textContent = t; }
   if (!tg || !tg.initData) return fail('Это окно открывается только из Telegram — кнопкой «Учёба» в боте.');
@@ -372,7 +402,7 @@ const JS = String.raw`(function () {
     $('msgs').innerHTML = html;
     if (scroll !== false) setTimeout(function () { window.scrollTo(0, document.body.scrollHeight); }, 30);
   }
-  function openChat() { show('chat'); chDraw(); }
+  function openChat() { show('chat'); mLabel(); chDraw(); }
   function chSend(q) {
     q = String(q || '').trim(); if (!q || chBusy) return;
     var hist = [];
@@ -383,7 +413,7 @@ const JS = String.raw`(function () {
       if (!d.ok) { CH.m.push({ r: 'e', t: d.msg || 'ИИ не ответил — попробуй ещё раз.' }); hap('error'); }
       else {
         CH.m.push({ r: 'a', t: d.text, b: d.book || '', f: d.free ? '' : (MODEL[d.model] || '') + ' · осталось сегодня: ' + d.left });
-        if (D && d.model && d.left != null) { D.ai[d.model] = d.left; home(); }
+        if (D && d.model && d.left != null) { D.ai[d.model] = d.left; home(); mLabel(); }
       }
       chSave(); chDraw();
     });
@@ -413,20 +443,72 @@ const JS = String.raw`(function () {
     $('subjList').innerHTML = Object.keys(seen).map(function (s) { return '<option value="' + esc(s) + '">'; }).join('');
   }
   function render() { home(); notes(); press(); tests(); }
+  function refit() { if (cur === 'home' || cur === 'tests') setTimeout(function () { fitSoon(cur === 'home' ? 'soon' : 'soon2'); }, 0); }
   var MODEL = { fast: 'Быстрая', smart: 'Умная' };
+  // вид вкладки ИИ (шестерёнка): всё здесь — или кнопки разошлись по своим вкладкам, тут только чат и контрольные
+  var layout = 'all';
+  try { if (localStorage.getItem('aiLayout') === 'split') layout = 'split'; } catch (e) {}
+  function openSheet() {
+    var O = [['all', 'Всё на вкладке ИИ', 'Режим ИИ, чат, кнопки (конспект, презентация, тест, термины, фото) и ближайшие контрольные'],
+      ['split', 'Кнопки по вкладкам', 'Здесь только чат и контрольные. Конспект и фото — в «Конспектах», презентация — в «Презентациях», тест — в «Тестах», термины — в «Словах», модель — в чате']];
+    $('sheetBox').innerHTML = '<h3>Вкладка ИИ</h3>' + O.map(function (o) { return '<button class="opt2' + (o[0] === layout ? ' on' : '') + '" data-lay="' + o[0] + '"><i></i><div><b>' + o[1] + '</b><span>' + o[2] + '</span></div></button>'; }).join('');
+    $('sheet').classList.remove('hide');
+  }
+  $('gear').addEventListener('click', function () { tap(); openSheet(); });
+  $('sheet').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-lay]');
+    if (b) { layout = b.getAttribute('data-lay'); try { localStorage.setItem('aiLayout', layout); } catch (er) {} tap(); home(); }
+    $('sheet').classList.add('hide');
+  });
+  // выбор модели в чате
+  function mLabel() { $('mSel').innerHTML = (MODEL[D.model] || '') + ' · осталось ' + D.ai[D.model] + I.down; }
+  $('mSel').addEventListener('click', function (e) {
+    e.stopPropagation(); tap();
+    if (!$('mMenu').classList.contains('hide')) return $('mMenu').classList.add('hide');
+    var DESC = { fast: 'отвечает быстро', smart: 'точнее, лучше по-русски' };
+    $('mMenu').innerHTML = ['fast', 'smart'].map(function (m) { return '<button class="' + (m === D.model ? 'on' : '') + '" data-m="' + m + '"><div><b>' + MODEL[m] + '</b><span>' + DESC[m] + '</span></div><em>' + D.ai[m] + '</em></button>'; }).join('');
+    var r = $('mSel').getBoundingClientRect();
+    $('mMenu').style.top = (r.bottom + 6) + 'px'; $('mMenu').style.left = Math.max(8, r.left) + 'px';
+    $('mMenu').classList.remove('hide');
+  });
+  $('mMenu').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-m]'); $('mMenu').classList.add('hide'); if (!b) return;
+    var m = b.getAttribute('data-m'); if (m === D.model) return;
+    api({ act: 'model', text: m }, function (d) { if (d.ok) { apply(d); home(); mLabel(); } });
+  });
+  document.addEventListener('click', function (e) { if (!e.target.closest('#mMenu')) $('mMenu').classList.add('hide'); });
+  // контрольные: видно 5, остальные листаются внутри карточки
+  function fitSoon(id) {
+    var el = $(id), more = $(id === 'soon' ? 'soonMore' : 'soonMore2'), rs = el.children;
+    el.style.maxHeight = ''; el.classList.remove('fade');
+    if (rs.length <= 5 || !el.offsetParent) { more.classList.add('hide'); return; }
+    el.style.maxHeight = (rs[5].offsetTop - rs[0].offsetTop) + 'px';
+    var upd = function () {
+      var end = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+      el.classList.toggle('fade', !end);
+      var left = Math.max(0, Math.round((el.scrollHeight - el.scrollTop - el.clientHeight) / (rs[1].offsetTop - rs[0].offsetTop)));
+      more.innerHTML = end ? 'это все' : 'ещё ' + left + ' — листай' + I.down;
+    };
+    el.onscroll = upd; upd(); more.classList.remove('hide');
+  }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-more]'); if (!b) return;
+    var el = $(b.getAttribute('data-more'));
+    el.scrollBy({ top: el.clientHeight - 20, behavior: 'smooth' });
+  });
   function home() {
     var a = D.ai;
+    $('limCard').classList.toggle('hide', layout === 'split');
+    $('acts').classList.toggle('hide', layout === 'split');
     $('lim').innerHTML = ['fast', 'smart'].map(function (m) {
       return '<button class="pill' + (D.model === m ? ' on' : '') + '" data-model="' + m + '"><small>' + MODEL[m] + (D.model === m ? ' · выбрана' : '') + '</small><b>' + a[m] + '</b><small>из ' + a.limits[m] + '</small></button>';
     }).join('') + '<div class="pill ro"><small>Фото</small><b>' + a.photo + '</b><small>из ' + a.limits.photo + '</small></div>';
-    soon('soon', 'soonCard');
+    soon('soon', 'soonCard'); refit();
     $('soonN').textContent = D.exams.length ? D.exams.length + '' : '';
     var A = [['note', 'Конспект', 'по теме или параграфу'], ['pres', 'Презентация', 'слайды + .pptx'], ['quiz', 'Тест', 'варианты ответа'],
       ['terms', 'Термины', 'в «Слова»'], ['photo', 'Фото тетради', 'ИИ прочитает конспект']];
-    I.chat = I.ai;
-    A.unshift(['chat', 'Чат с ИИ', 'помнит 6 последних вопросов']);
     $('acts').innerHTML = A.map(function (x, i) {
-      return '<button class="act' + (x[0] === 'chat' ? ' chat' : i === A.length - 1 ? ' wide' : '') + '" data-act="' + x[0] + '"><span class="ico">' + I[x[0]] + '</span><span>' + x[1] + '<small>' + x[2] + '</small></span></button>';
+      return '<button class="act' + (i === A.length - 1 ? ' wide' : '') + '" data-act="' + x[0] + '"><span class="ico">' + I[x[0]] + '</span><span>' + x[1] + '<small>' + x[2] + '</small></span></button>';
     }).join('');
   }
   function soon(id, card) {
@@ -453,7 +535,7 @@ const JS = String.raw`(function () {
       : '<div class="empty">Презентаций пока нет.</div>';
   }
   function tests() {
-    soon('soon2', 'soonCard2');
+    soon('soon2', 'soonCard2'); refit();
     $('quizList').innerHTML = D.quizzes.length ? rows(D.quizzes, 'quiz', function (x) {
       return [x.subj, x.n + ' вопросов', x.tries ? 'попыток: ' + x.tries : 'не проходил', days(x.at)].filter(Boolean).map(esc).join(' · ');
     }) : '<div class="empty">Тестов пока нет. Перед СОР/СОЧ нажми «Тест» у контрольной.</div>';
