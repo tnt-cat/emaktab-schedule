@@ -44,12 +44,14 @@ export const uiMethods = {
     return true;
   },
 
-  // «Учёба»: слова (мини-приложение), книги, ИИ, контрольные — одним коротким меню
+  // «Учёба»: слова и окно «Учёба с ИИ» (мини-приложения), книги, ИИ, контрольные — одним коротким меню
   async studyScreen() {
     const base = this.env.APP_URL || (await this.s.get('origin'));
-    const rows = [[...(base ? [{ text: '🔤 Слова', web_app: { url: `${base.replace(/\/$/, '')}/words` } }] : []), btn('📝 СОР / СОЧ', 'sr:')]];
-    if (!this.lite) rows.push([btn('📚 Книги', 'sm:bk'), ...(this.env.AI ? [btn('🤖 ИИ', 'ai:')] : [])]);
-    else if (this.env.AI) rows.push([btn('🤖 ИИ', 'ai:')]);
+    const app = (p, text) => (base ? [{ text, web_app: { url: `${base.replace(/\/$/, '')}/${p}` } }] : []);
+    const rows = [[...app('words', '🔤 Слова'), ...(this.env.AI ? app('study', '🎓 Учёба с ИИ') : [])], [btn('📝 СОР / СОЧ', 'sr:')]];
+    if (!this.lite) rows[1].push(btn('📚 Книги', 'sm:bk'), ...(this.env.AI ? [btn('🤖 ИИ', 'ai:')] : []));
+    else if (this.env.AI) rows[1].push(btn('🤖 ИИ', 'ai:'));
+    if (!rows[0].length) rows.shift();
     return { text: '📚 <b>Учёба</b>', markup: kb(rows) };
   },
 

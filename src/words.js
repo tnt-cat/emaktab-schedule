@@ -2,6 +2,8 @@
 // Упражнения идут в самом окне, бот хранит слова, считает повторения по интервалам (как карточки Лейтнера:
 // знаешь — следующее повторение позже, ошибся — снова завтра), статистику и серию дней (как в Duolingo).
 // Слова живут в ячейке человека (word:<id>), у каждого пользователя свои. Статистика — wstat.
+// Термины (владелец, 04.12: «повторять их надо отдельно от слов») — те же карточки с языком 'tm':
+// термин — определение — предмет (subj). Из параграфа их выбирает ИИ (общий лимит, один запрос).
 import { todayISO, addDays } from './time.js';
 
 // Через сколько дней повторить слово после верного ответа (кривая забывания: без повторов за 1–3 дня забывается
@@ -18,6 +20,8 @@ export function packOf(words, today) {
 const MAX_WORDS = 1000;
 // языки слов (перевод — всегда на русский). Коды — как у переводчика m2m100.
 export const WORD_LANGS = ['en', 'de', 'fr', 'es', 'it', 'tr', 'uz', 'ko', 'zh', 'ja', 'ar'];
+export const TERM = 'tm'; // «язык» терминов
+const LIM = { w: 60, tr: 80 }, TLIM = { w: 80, tr: 300 }; // длина: слово/перевод и термин/определение
 const TR_MODEL = '@cf/meta/m2m100-1.2b'; // запасной переводчик (слова переводит плохо: «set off» → «стойка off»)
 const LLM = '@cf/meta/llama-3.1-8b-instruct-fast'; // словарь и примеры: маленькая быстрая модель, общий лимит ИИ не тратит
 const LLM_DAY = 200; // запросов к ней в день на одного человека
@@ -50,14 +54,18 @@ export function parseExamples(text) {
 }
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 const nrm = (s) => String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
-const langOf = (l) => (WORD_LANGS.includes(l) ? l : 'en');
+const langOf = (l) => (WORD_LANGS.includes(l) || l === TERM ? l : 'en');
 
 // «apple — яблоко», «apple - яблоко», «apple = яблоко», «apple: яблоко»; по строкам или через «;»
-export function parseWordLines(text) {
+// термины (term = true): «Фотосинтез — образование…»; определение длинное, «;» внутри него не режем
+export function parseWordLines(text, term = false) {
+  const L = term ? TLIM : LIM;
   const out = [];
-  for (const line of String(text || '').split(/[\n;]+/)) {
-    const m = line.trim().replace(/^\d+[.)]\s*/, '').replace(/^[•*-]\s*/, '').match(/^(.{1,60}?)\s+[—–=:-]\s+(.{1,80})$/) || line.trim().match(/^(.{1,60}?)\s*[—–=]\s*(.{1,80})$/);
-    if (m && m[1].trim() && m[2].trim()) out.push({ w: m[1].trim().replace(/\*\*/g, ''), tr: m[2].trim().replace(/\*\*/g, '') });
+  const re1 = new RegExp(`^(.{1,${L.w}}?)\\s+[—–=:-]\\s+(.{1,${L.tr}})$`), re2 = new RegExp(`^(.{1,${L.w}}?)\\s*[—–=]\\s*(.{1,${L.tr}})$`);
+  for (const line of String(text || '').split(term ? /\n+/ : /[\n;]+/)) {
+    const t = line.trim().replace(/^\d+[.)]\s*/, '').replace(/^[•*-]\s*/, '').replace(/\*\*/g, '');
+    const m = t.match(re1) || t.match(re2);
+    if (m && m[1].trim() && m[2].trim()) out.push({ w: m[1].trim().replace(/[.:]+$/, ''), tr: m[2].trim() });
   }
   return out.slice(0, 100);
 }
@@ -89,14 +97,18 @@ export const wordMethods = {
     return st;
   },
 
-  async addWords(list, lang = 'en') {
+  // extra: subj — предмет термина, src — откуда пак (например, «Английский · Unit 4»)
+  async addWords(list, lang = 'en', extra = {}) {
     const all = await this.allWords();
     const have = new Set(all.map((w) => `${langOf(w.lang)}:${nrm(w.w)}`));
+    const L = langOf(lang) === TERM ? TLIM : LIM;
+    const subj = String(extra.subj || '').trim().slice(0, 40), src = String(extra.src || '').trim().slice(0, 60);
     let added = 0;
     for (const x of list) {
       const key = `${langOf(lang)}:${nrm(x.w)}`;
-      if (have.has(key) || all.length + added >= MAX_WORDS) continue;
-      const w = { id: newId(), w: x.w.slice(0, 60), tr: x.tr.slice(0, 80), lang: langOf(lang), box: 0, due: todayISO(), at: Date.now(), ok: 0, bad: 0 };
+      if (!String(x.w || '').trim() || !String(x.tr || '').trim() || have.has(key) || all.length + added >= MAX_WORDS) continue;
+      const w = { id: newId(), w: String(x.w).trim().slice(0, L.w), tr: String(x.tr).trim().slice(0, L.tr), lang: langOf(lang), box: 0, due: todayISO(), at: Date.now(), ok: 0, bad: 0,
+        ...(subj || x.subj ? { subj: subj || String(x.subj).slice(0, 40) } : {}), ...(src ? { src } : {}) };
       await this.s.put(`word:${w.id}`, w);
       have.add(key);
       added++;
@@ -111,7 +123,7 @@ export const wordMethods = {
       for (const k of (await this.s.list({ prefix: 'wtr:' })).keys()) await this.s.delete(k);
       await this.s.put('mig:wtr', true);
     }
-    const words = (await this.allWords()).map(({ id, w, tr, lang, box, due, ok, bad, ex }) => ({ id, w, tr, lang: langOf(lang), box, due, ok, bad, ex }))
+    const words = (await this.allWords()).map(({ id, w, tr, lang, box, due, ok, bad, ex, subj, src }) => ({ id, w, tr, lang: langOf(lang), box, due, ok, bad, ex, subj, src }))
       .sort((a, b) => a.w.localeCompare(b.w));
     const st = await this.wordStat();
     const days = Object.entries(st.days).map(([d, v]) => ({ d, ...v })); // все хранимые (до 120 дней) — для календаря серии
@@ -169,6 +181,34 @@ export const wordMethods = {
     return { ok: true, tr: alts[0], alts };
   },
 
+  // Пак слов из другой части бота (книги: vocabulary из учебника) — сразу в «Слова». → сколько добавлено
+  // list: [{ w, tr }], lang: 'en' и т.д., title — откуда («Английский · Unit 4»)
+  async wordsAddPack(list, lang = 'en', title = '') {
+    return this.addWords((Array.isArray(list) ? list : []).slice(0, 200), lang, { src: title });
+  },
+
+  // Термины по теме: «п24 био» — из текста учебника (только у владельца: книги есть только у него),
+  // иначе по названию темы. Один запрос к ИИ (общий лимит). → { ok, list: [{w, tr}], subj, from } | { ok: false, msg }
+  // given — уже готовый источник (конспект), bookId — выбранная книга, если по запросу их несколько
+  async termsFind(text, subjHint = '', given = null, bookId = '') {
+    const t = String(text || '').trim().slice(0, 200);
+    if (!t) return { ok: false, msg: 'Напиши тему или параграф: п24 био' };
+    if (!this.env.AI) return { ok: false, msg: 'ИИ не подключён.' };
+    const src = given || await this.studySource(t, { bookId, subj: subjHint });
+    if (src.ask) return { ok: false, ask: src.ask, msg: 'Из какой книги?' };
+    if (src.error) return { ok: false, msg: src.error };
+    const r = await this.aiAsk(`Выпиши из ${src.text ? 'текста учебника' : 'темы'} основные термины с короткими определениями для школьника (до 15 штук). `
+      + 'Каждый термин — с новой строки строго в виде: Термин — определение (одно предложение, до 25 слов). Без нумерации, без вступления и выводов. '
+      + 'Только термины и понятия этой темы (не имена людей и не даты).'
+      + this.srcPrompt(src, t, subjHint),
+    { max: 900 }).catch((e) => ({ error: e }));
+    if (r.error) return { ok: false, msg: `ИИ не ответил: ${String(r.error.message || r.error).slice(0, 120)}` };
+    if (r.limit) return { ok: false, msg: 'Запросы к ИИ на сегодня закончились.' };
+    const list = parseWordLines(r.text, true).filter((x) => x.w.split(/\s+/).length <= 6);
+    if (!list.length) return { ok: false, msg: 'ИИ не нашёл терминов — попробуй другую тему.' };
+    return { ok: true, list, subj: src.subj || subjHint || '', from: src.title ? `${src.name} · ${src.title}` : t, left: r.left };
+  },
+
   // Примеры «слово в предложении» для упражнения: делаем один раз и храним в слове (ex)
   async wordExamples(ids) {
     const words = [];
@@ -200,17 +240,26 @@ export const wordMethods = {
 
   // Запросы из окна «Слова»: list — всё; add — строками; add1 — одно слово; del — удалить;
   // res — ответ в упражнении; tr — подсказка перевода
-  async wordsApi({ act, text, id, ok, w, tr, lang }) {
+  async wordsApi({ act, text, id, ok, w, tr, lang, subj }) {
+    const term = lang === TERM;
     if (act === 'add') {
-      const list = parseWordLines(text);
-      if (!list.length) return { ok: false, msg: 'Не понял. Пиши так: apple — яблоко (каждое слово с новой строки).' };
-      const added = await this.addWords(list, lang);
+      const list = parseWordLines(text, term);
+      if (!list.length) return { ok: false, msg: term ? 'Не понял. Пиши так: Фотосинтез — образование веществ на свету (каждый термин с новой строки).' : 'Не понял. Пиши так: apple — яблоко (каждое слово с новой строки).' };
+      const added = await this.addWords(list, lang, { subj });
       return { ok: true, added, skipped: list.length - added, ...(await this.wordsList()) };
     }
     if (act === 'add1') {
-      if (!String(w || '').trim() || !String(tr || '').trim()) return { ok: false, msg: 'Нужно и слово, и перевод.' };
-      const added = await this.addWords([{ w: String(w).trim(), tr: String(tr).trim() }], lang);
+      if (!String(w || '').trim() || !String(tr || '').trim()) return { ok: false, msg: term ? 'Нужно и термин, и определение.' : 'Нужно и слово, и перевод.' };
+      const added = await this.addWords([{ w: String(w).trim(), tr: String(tr).trim() }], lang, { subj });
       return { ok: true, added, skipped: 1 - added, ...(await this.wordsList()) };
+    }
+    if (act === 'terms') return this.termsFind(text, subj, null, Array.isArray(id) ? '' : id);
+    if (act === 'addt') { // выбранные термины из найденных ИИ: text — JSON [{w, tr}]
+      let list = [];
+      try { list = JSON.parse(text); } catch (e) { /* пусто */ }
+      if (!Array.isArray(list) || !list.length) return { ok: false, msg: 'Ничего не выбрано.' };
+      const added = await this.addWords(list.slice(0, 30), TERM, { subj });
+      return { ok: true, added, skipped: Math.min(list.length, 30) - added, ...(await this.wordsList()) };
     }
     if (act === 'tr') return this.wordTranslate(text, lang);
     if (act === 'ex') return this.wordExamples(id);

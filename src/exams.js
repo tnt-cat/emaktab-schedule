@@ -76,6 +76,9 @@ export const examMethods = {
         + `${e.note && !e.auto ? `\n   <i>${esc(e.note)}</i>` : ''}${e.auto ? ' 🏫' : ''}`;
     }).join('\n') : 'Пока ничего не нашёл.'}\n\n🏫 — нашёл сам в дневнике. Добавить: <code>хим соч 20.12</code>, <code>лаб физика 5.12</code>`;
     const rows = list.slice(0, 12).map((e) => [btn(`🗑 ${e.kind} · ${subjName(e.subj)} ${e.date.slice(8)}.${e.date.slice(5, 7)}`.slice(0, 40), `sr:x:${e.id}`)]);
+    // тест к контрольной — в окне «Учёба» (вкладка «Тесты»)
+    const base = this.env.APP_URL || (await this.s.get('origin'));
+    if (list.length && base && this.env.AI) rows.push([{ text: '🎯 Тест к контрольной', web_app: { url: `${base.replace(/\/$/, '')}/study?tab=tests` } }]);
     rows.push([btn('➕ Добавить', 'sr:add'), ...(this.nosite ? [] : [btn('🔄 Найти в дневнике', 'sr:scan')])]);
     rows.push([btn('◀ Дела', 'lv:todo')]);
     return { text, markup: kb(rows) };

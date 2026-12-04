@@ -7,6 +7,7 @@ import { APP_HTML, APP_JS, SEC_HEADERS, checkInitData } from './app.js';
 import { WORDS_HTML, WORDS_JS } from './words_app.js';
 import { REVIEW_HTML, REVIEW_JS } from '../books/review_app.js';
 import { reviewTokenOk } from '../books/review.js';
+import { STUDY_HTML, STUDY_JS, STUDY_HEADERS } from './study_app.js';
 
 async function webhookSecret(env, kind = 'webhook') {
   const data = new TextEncoder().encode(`${kind}:${env.BOT_TOKEN}`);
@@ -193,6 +194,7 @@ export class Bot extends DurableObject {
   async gradesCron(minute) { await this.logic.countReq('cron'); await this.logic.gradesCron(minute); await this.logic.fanOut('userGradesCron', minute); }
   async setup(origin, secret) { await this.logic.countReq('deploy'); return this.logic.setup(origin, secret); }
   async bookDone(data) { await this.logic.countReq('books'); return this.logic.bookDone(data); }
+  maint(on) { return on ? this.logic.maintOn() : this.logic.maintOff(); }
   resetPin() { return this.logic.resetOwnerPin(); }
   aiQuota(op, m) { return this.logic.aiQuotaLocal(op, m); }
   // демо-бот (/test)
@@ -237,6 +239,7 @@ export class Bot extends DurableObject {
   async app(uid, body) {
     if (body.m === 'words') return this.wordsApp(uid, body);
     if (body.m === 'review') return this.reviewApp(uid, body);
+    if (body.m === 'study') return this.studyApp(uid, body);
     await this.logic.countReq('app');
     // не больше 10 запросов из окна за 10 минут с одного аккаунта
     const key = `appRate:${uid}`;
@@ -278,6 +281,25 @@ export class Bot extends DurableObject {
     return this.logic.reviewApi(body, this.e.BOT_TOKEN);
   }
   reviewAsset(id) { return this.logic.reviewAsset(id); }
+  // окно «Учёба»: конспекты, презентации, тесты — в ячейке того, кто открыл. op: api | up (фото) | img (показать фото)
+  async studyApp(uid, body, op = 'api', extra) {
+    const key = `studyRate:${uid}`;
+    const r = (await this.c.storage.get(key)) || { n: 0, since: Date.now() };
+    if (Date.now() - r.since > 10 * 60 * 1000) { r.n = 0; r.since = Date.now(); }
+    r.n++;
+    await this.c.storage.put(key, r);
+    if (r.n > 300) return { ok: false, msg: 'Слишком много запросов. Передохни 10 минут.' };
+    await this.logic.countReq('app');
+    if (String(uid) === String(this.e.OWNER_ID)) return this.studyLocal(body, op, extra);
+    const rec = (await this.logic.getUsers())[uid];
+    if (!rec || ((await this.c.storage.get('blocked')) || {})[uid]) return { ok: false, msg: 'Нет доступа.', done: true };
+    return userStub(this.e, uid, rec).userStudy(body, op, extra);
+  }
+  studyLocal(body, op, extra) {
+    if (op === 'up') return this.logic.photoAdd(extra, body);
+    if (op === 'img') return this.logic.photoBytes(body.id);
+    return this.logic.studyApi(body);
+  }
   // генератор записал новый ключ в Cloudflare: будим всех — они перешифруются
   async keyDone() {
     const ki = await this.logic.keyInfo();
@@ -325,6 +347,7 @@ export class Bot extends DurableObject {
   userDump() { return this.profile ? this.logic.rawDump() : null; }
   userRefresh(ownerTables) { return this.profile ? this.logic.refreshUi(ownerTables) : null; }
   userWords(body) { return this.profile ? this.logic.wordsApi(body) : { ok: false, msg: 'Нет доступа.', done: true }; }
+  userStudy(body, op, extra) { return this.profile ? this.studyLocal(body, op, extra) : { ok: false, msg: 'Нет доступа.', done: true }; }
   userApp(body) { return this.profile ? this.logic.appLogin(body) : { ok: false, msg: 'Нет доступа.', done: true }; }
   // отпечаток ключа, которым зашифрован пароль (заодно перешифровывает, если ключ сменился); null — пароля нет
   async userKeyFp() {
@@ -387,6 +410,12 @@ export default {
       if (request.headers.get('X-Books-Secret') !== await webhookSecret(env, 'books')) return new Response('forbidden', { status: 403 });
       return Response.json(await mainStub(env).bookDone(await request.json()));
     }
+    // технические работы на время выкладки — только из GitHub (workflow «Деплой бота»)
+    if (url.pathname === '/maint' && request.method === 'POST') {
+      if (request.headers.get('X-Maint-Secret') !== await webhookSecret(env, 'maint')) return new Response('forbidden', { status: 403 });
+      const b = await request.json().catch(() => ({}));
+      return Response.json(await mainStub(env).maint(b.on === true));
+    }
     // сброс PIN пульта — только из GitHub (workflow «Сброс PIN»)
     if (url.pathname === '/reset-pin' && request.method === 'POST') {
       if (request.headers.get('X-Reset-Secret') !== await webhookSecret(env, 'reset-pin')) return new Response('forbidden', { status: 403 });
@@ -433,6 +462,37 @@ export default {
       return new Response(res.body, { headers: { ...SEC_HEADERS, 'Cache-Control': 'private, no-store', 'Content-Type': 'application/pdf',
         'Content-Disposition': `attachment; filename="book.pdf"; filename*=UTF-8''${encodeURIComponent(a.name)}` } });
     }
+    if (url.pathname === '/study' && request.method === 'GET') {
+      return new Response(STUDY_HTML, { headers: { ...STUDY_HEADERS, 'Content-Type': 'text/html; charset=utf-8' } });
+    }
+    if (url.pathname === '/study.js' && request.method === 'GET') {
+      return new Response(STUDY_JS, { headers: { ...SEC_HEADERS, 'Content-Type': 'application/javascript; charset=utf-8' } });
+    }
+    // окно «Учёба»: фото тетради (тело — сам JPEG, подпись Telegram — в заголовке) и показ фото
+    if ((url.pathname === '/app/up' || url.pathname === '/app/img') && request.method === 'POST') {
+      const json = (o, status = 200) => Response.json(o, { status, headers: SEC_HEADERS });
+      const origin = request.headers.get('Origin');
+      if (origin && origin !== url.origin) return json({ ok: false, msg: 'Запрещено.' }, 403);
+      const who = await checkInitData(request.headers.get('X-Init-Data') || '', env.BOT_TOKEN, 12 * 3600);
+      if (!who) return json({ ok: false, msg: 'Открой окно из Telegram — через кнопку в боте.', done: true }, 403);
+      if (who.expired) return json({ ok: false, msg: 'Окно открыто слишком давно. Закрой его и открой снова.', done: true });
+      try {
+        if (url.pathname === '/app/img') {
+          const img = await mainStub(env).studyApp(who.uid, { id: String(url.searchParams.get('id') || '').slice(0, 20) }, 'img');
+          if (!img?.bytes) return new Response('нет', { status: 404, headers: SEC_HEADERS });
+          return new Response(img.bytes, { headers: { ...SEC_HEADERS, 'Content-Type': img.mime || 'image/jpeg', 'Cache-Control': 'private, max-age=86400' } });
+        }
+        const len = Number(request.headers.get('Content-Length') || 0);
+        if (len > 1600 * 1024) return json({ ok: false, msg: 'Фото слишком большое.' }, 413);
+        const bytes = new Uint8Array(await request.arrayBuffer());
+        if (bytes.length > 1600 * 1024) return json({ ok: false, msg: 'Фото слишком большое.' }, 413);
+        const meta = { note: String(url.searchParams.get('note') || '').slice(0, 20), title: String(url.searchParams.get('title') || '').slice(0, 100), subj: String(url.searchParams.get('subj') || '').slice(0, 40) };
+        return json(await mainStub(env).studyApp(who.uid, meta, 'up', bytes));
+      } catch (e) {
+        console.log('study file failed', e.stack || e);
+        return json({ ok: false, msg: 'Ошибка бота, попробуй ещё раз.' }, 500);
+      }
+    }
     if (url.pathname === '/app.js' && request.method === 'GET') {
       return new Response(APP_JS, { headers: { ...SEC_HEADERS, 'Content-Type': 'application/javascript; charset=utf-8' } });
     }
@@ -444,19 +504,22 @@ export default {
       if (raw.length > 16384) return json({ ok: false, msg: 'Слишком большой запрос.' }, 413);
       let body;
       try { body = JSON.parse(raw); } catch { return json({ ok: false, msg: 'Плохой запрос.' }, 400); }
-      const words = body?.m === 'words', review = body?.m === 'review';
-      if (!words && raw.length > 8192) return json({ ok: false, msg: 'Слишком большой запрос.' }, 413);
-      // окно «Слова» бывает открыто долго — подпись Telegram годится 12 часов; вход и PIN — 10 минут
-      const who = await checkInitData(body?.initData, env.BOT_TOKEN, words || review ? 12 * 3600 : 600);
+      const words = body?.m === 'words', review = body?.m === 'review', study = body?.m === 'study';
+      if (!words && !study && raw.length > 8192) return json({ ok: false, msg: 'Слишком большой запрос.' }, 413);
+      // окна «Слова», «Вырезки» и «Учёба» бывают открыты долго — подпись Telegram годится 12 часов; вход и PIN — 10 минут
+      const who = await checkInitData(body?.initData, env.BOT_TOKEN, words || review || study ? 12 * 3600 : 600);
       if (!who) return json({ ok: false, msg: 'Открой окно из Telegram — через кнопку в боте.', done: true }, 403);
       if (who.expired) return json({ ok: false, msg: 'Окно открыто слишком давно. Закрой его и нажми кнопку в боте снова.', done: true });
       const clean = {
         m: String(body.m || ''), nonce: String(body.n || '').slice(0, 64), pin: String(body.pin || '').slice(0, 12), pin2: String(body.pin2 || '').slice(0, 12),
         login: String(body.login || '').slice(0, 100), password: String(body.password || '').slice(0, 100), remember: body.remember !== false,
         ...(words ? { act: String(body.act || '').slice(0, 10), text: String(body.text || '').slice(0, 12000), id: Array.isArray(body.id) ? body.id.slice(0, 8).map((x) => String(x).slice(0, 20)) : String(body.id || '').slice(0, 20), ok: body.ok === true,
-          w: String(body.w || '').slice(0, 60), tr: String(body.tr || '').slice(0, 80), lang: String(body.lang || '').slice(0, 5) } : {}),
+          w: String(body.w || '').slice(0, 80), tr: String(body.tr || '').slice(0, 300), lang: String(body.lang || '').slice(0, 5), subj: String(body.subj || '').slice(0, 40) } : {}),
         ...(review ? { act: String(body.act || '').slice(0, 10), b: String(body.b || '').slice(0, 40), key: String(body.key || '').slice(0, 60), fd: String(body.fd || '').slice(0, 10),
           t: String(body.t || '').slice(0, 2), p: Number(body.p) || 0, x: Number(body.x) || 0, y: Number(body.y) || 0, name: String(body.name || '').slice(0, 40) } : {}),
+        ...(study ? { act: String(body.act || '').slice(0, 10), text: String(body.text || '').slice(0, 300), id: String(body.id || '').slice(0, 20),
+          bookId: String(body.bookId || '').slice(0, 40), noteId: String(body.noteId || '').slice(0, 20), exam: String(body.exam || '').slice(0, 80),
+          subj: String(body.subj || '').slice(0, 40), title: String(body.title || '').slice(0, 100), n: Number(body.n) || 0, score: Number(body.score) || 0 } : {}),
       };
       try {
         return json(await mainStub(env).app(who.uid, clean));

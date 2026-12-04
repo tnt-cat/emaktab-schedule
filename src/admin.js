@@ -22,6 +22,7 @@ const MEM_LABELS = [
   [/^myhw:/, 'своя домашка'], [/^(hw:|hwstate|hwindex)/, 'отметки домашки'], [/^dop:/, 'допы'], [/^hobby:/, 'хобби'], [/^proj:/, 'проекты'], [/^rem:/, 'напоминания'],
   [/^stats:/, 'статистика запросов'], [/^log:err/, 'журнал ошибок'], [/^log:ev/, 'журнал событий'], [/^log:audit/, 'журнал действий'],
   [/^emojiMap/, 'карта значков'], [/^(kbSig|kbMsg|uiRefreshAt)/, 'нижние кнопки'],
+  [/^note:/, 'конспекты'], [/^nimg:/, 'фото конспектов'], [/^pres:/, 'презентации'], [/^quiz:/, 'тесты'], [/^studyRate/, 'лимит окна «Учёба»'],
   [/^word:/, 'слова'], [/^wstat/, 'серия и статистика слов'], [/^wtr2?:/, 'подсказки перевода (кэш)'], [/^wllm/, 'лимит словаря'],
   [/^aimsgs/, 'последние ответы ИИ'], [/^aiq/, 'лимит ИИ'], [/^vq$/, 'лимит голосовых'], [/^ai/, 'ИИ'],
   [/^(jar|auth)$/, 'вход: сессия'], [/^creds/, 'пароль (зашифрован)'], [/^captcha/, 'капча'], [/^keyHist/, 'история ключей'], [/^appNonce/, 'вход через окно'],
@@ -434,6 +435,7 @@ export const adminMethods = {
 
   async memoryData(dbSize) {
     const groups = [
+      ['🎓 Учёба: конспекты, презентации, тесты', /^(note:|nimg:|pres:|quiz:|studyRate)/],
       ['🔤 Слова', /^(word:|wstat|wtr2?:|wllm|mig:wtr)/],
       ['🤖 ИИ', /^(ai|aimsgs|aiq|vq$)/],
       ['🔎 Поиск по книгам', /^(btx:|bix:|bookSearchQ|bsize:)/],
@@ -453,7 +455,7 @@ export const adminMethods = {
     const add = (k, v) => {
       const g = groups.find(([, re]) => re.test(k));
       const name = g ? g[0] : '⚙️ Настройки и прочее';
-      const bytes = k.length + JSON.stringify(v ?? null).length;
+      const bytes = k.length + (ArrayBuffer.isView(v) || v instanceof ArrayBuffer ? v.byteLength : JSON.stringify(v ?? null).length); // фото — по размеру
       out[name] += bytes;
       put(name, /^book:/.test(k) && v?.name ? `«${String(v.name).slice(0, 40)}»` : memLabel(k), bytes);
     };

@@ -149,6 +149,16 @@ ${THEME_CSS}
   .alts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: 13px; color: var(--muted); }
   .alt { border: 1px dashed var(--line); border-radius: 10px; background: transparent; color: var(--muted); padding: 6px 10px; font: 500 14px system-ui, sans-serif; cursor: pointer; }
   .alt:active { transform: scale(.96); }
+  /* Слова | Термины */
+  .seg { display: flex; background: var(--card); border-radius: 14px; padding: 4px; gap: 4px; }
+  .seg button { flex: 1; border: 0; border-radius: 10px; background: none; color: var(--muted); font: 700 15px system-ui, sans-serif; padding: 9px 0; cursor: pointer; transition: background .2s, color .2s; }
+  .seg button.on { background: var(--accent); color: #fff; }
+  .sbj { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+  .sbj button { border: 2px solid var(--line); border-radius: 12px; background: none; color: var(--text); font: 600 14px system-ui, sans-serif; padding: 6px 12px; white-space: nowrap; cursor: pointer; }
+  .sbj button.on { border-color: var(--accent); background: var(--accent); color: #fff; }
+  .tmr { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .tmr:last-child { border-bottom: 0; } .tmr input { width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--good); flex: none; }
+  .tmr b { display: block; } .tmr span { font-size: 14px; color: var(--muted); }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .chip { background: var(--soft); border-radius: 10px; padding: 6px 10px; font-size: 14px; animation: pop .3s; }
   textarea { width: 100%; min-height: 160px; border: 2px solid var(--line); border-radius: 14px; background: var(--field); color: var(--text); font: 16px/1.5 system-ui, sans-serif; padding: 12px; resize: vertical; outline: none; }
@@ -217,11 +227,13 @@ ${THEME_CSS}
     <button class="fire off" id="fire"><span id="fireIc"></span><span id="fireN">0</span></button>
     <button class="tt ib" type="button" aria-label="Сменить тему">TOGGLE</button>
   </div>
+  <div class="seg" id="seg"><button data-k="w">Слова</button><button data-k="t">Термины</button></div>
+  <div class="sbj hide" id="sbj"></div>
   <button class="lang" id="langBtn"><span class="code" id="langCode">EN</span><span id="langName">Английский</span><span id="langCount"></span></button>
   <div class="card quests" id="quests"></div>
   <button class="go" id="goMix">${I.play}<span id="goTxt">Повторить</span></button>
   <div class="modes" id="modes"></div>
-  <button class="ghost" id="toAdd">${I.plus}Добавить слова</button>
+  <button class="ghost" id="toAdd">${I.plus}<span id="toAddT">Добавить слова</span></button>
   <details class="card" id="wl"><summary><span id="wlTitle">Все слова</span><span>▾</span></summary><div class="list" id="list"></div></details>
 </div>
 <div id="me" class="screen hide">
@@ -239,11 +251,20 @@ ${THEME_CSS}
   <div class="langs" id="lgList"></div>
 </div>
 <div id="add" class="screen hide">
-  <div class="bar"><button class="ib" id="addBack" aria-label="Назад">${I.back}</button><h1>Новое слово</h1><span class="lcode" id="addCode">EN</span></div>
+  <div class="bar"><button class="ib" id="addBack" aria-label="Назад">${I.back}</button><h1 id="addH">Новое слово</h1><span class="lcode" id="addCode">EN</span></div>
+  <div class="card hide" id="tmAi" style="display:flex;flex-direction:column;gap:10px">
+    <b>Из учебника или по теме — ИИ</b>
+    <form id="tmF" class="box"><input id="tmQ" autocomplete="off" maxlength="200" placeholder="п24 био или Фотосинтез"></form>
+    <button class="go" id="tmGo" type="button">${I.plus}Найти термины</button>
+    <div class="list hide" id="tmAsk"></div>
+    <div class="hide" id="tmRes"></div>
+    <button class="go hide" id="tmAdd" type="button">Добавить выбранные</button>
+  </div>
   <form id="one" class="card" style="display:flex;flex-direction:column;gap:12px">
     <div class="fld"><label for="aw" id="awLbl">Слово</label><div class="box"><input id="aw" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="60"></div></div>
-    <div class="fld"><label for="atr">Перевод</label><div class="box"><input id="atr" autocomplete="off" maxlength="80"></div>
+    <div class="fld"><label for="atr" id="atrLbl">Перевод</label><div class="box"><input id="atr" autocomplete="off" maxlength="80"></div>
       <div class="alts hide" id="alts"></div></div>
+    <div class="fld hide" id="asF"><label for="as">Предмет</label><div class="box"><input id="as" autocomplete="off" maxlength="40" list="sbjL"></div><datalist id="sbjL"></datalist></div>
     <button class="go" id="addGo" type="submit">${I.plus}Добавить</button>
   </form>
   <div class="msg" id="addMsg"></div>
@@ -251,7 +272,7 @@ ${THEME_CSS}
   <button class="link" id="bulkToggle">Вставить сразу списком</button>
   <div id="bulk" class="hide" style="display:flex;flex-direction:column;gap:10px">
     <textarea id="addText" placeholder="apple — яблоко&#10;table — стол&#10;cat — кошка"></textarea>
-    <span class="hint">Каждое слово с новой строки: слово, тире, перевод.</span>
+    <span class="hint" id="bulkHint">Каждое слово с новой строки: слово, тире, перевод.</span>
     <button class="go" id="bulkGo">Добавить список</button>
   </div>
 </div>
@@ -327,17 +348,23 @@ export const WORDS_JS = `(function () {
   };
   var lang = 'en';
   try { var sl = localStorage.getItem('wlang'); if (LANGS[sl]) lang = sl; } catch (e) {}
+  // термины (владелец, 04.12: «повторять их надо отдельно от слов») — свой «язык» 'tm', фильтр по предмету
+  var kind = 'w', tsubj = '';
+  try { if (localStorage.getItem('wkind') === 't') kind = 't'; } catch (e) {}
+  if (/[?&](t=1|l=tm)/.test(location.search || '')) kind = 't';
+  var T = function () { return kind === 't'; };
+  var cur = function () { return T() ? 'tm' : lang; };
   var canSpeak = !!(window.speechSynthesis && window.SpeechSynthesisUtterance);
   function speak(text, lg) {
-    if (!canSpeak) return;
+    if (!canSpeak || lg === 'tm') return;
     try { speechSynthesis.cancel(); var u = new SpeechSynthesisUtterance(text); u.lang = (LANGS[lg] || LANGS.en)[2]; u.rate = 0.9; speechSynthesis.speak(u); } catch (e) {}
   }
   // ---- данные ----
   var all = [], stat = { streak: 0, best: 0, day: { n: 0, ok: 0, add: 0 }, days: [], answers: 0, right: 0 }, today = '';
   var user = (tg.initDataUnsafe && tg.initDataUnsafe.user) || {};
   var name = user.first_name || 'Ты';
-  function words() { return all.filter(function (w) { return w.lang === lang; }); }
-  function fit(n) { return n > 24 ? 20 : n > 16 ? 24 : n > 10 ? 28 : 32; }
+  function words() { return all.filter(function (w) { return T() ? w.lang === 'tm' && (!tsubj || w.subj === tsubj) : w.lang === lang; }); }
+  function fit(n) { return n > 140 ? 16 : n > 80 ? 18 : n > 24 ? 20 : n > 16 ? 24 : n > 10 ? 28 : 32; }
   // живой огонёк: lit — горит (сегодня занимался), иначе потух (серый)
   // у каждого огонька свои id градиентов: градиент из скрытого экрана браузер не рисует
   var fid = 0;
@@ -369,25 +396,35 @@ export const WORDS_JS = `(function () {
     ['card', 'Карточки', 'вспомни перевод'], ['quiz', 'Тест', '4 варианта'], ['sent', 'В предложении', 'вставь слово'],
     ['type', 'Написать', 'по переводу'], ['build', 'Собери', 'из букв'], ['ear', 'На слух', 'голос телефона'],
   ];
+  var TMODES = { card: 'вспомни определение', quiz: '4 определения', type: 'по определению', build: 'из букв' };
   function home() {
+    var subs = {}; all.forEach(function (w) { if (w.lang === 'tm' && w.subj) subs[w.subj] = (subs[w.subj] || 0) + 1; });
+    if (tsubj && !subs[tsubj]) tsubj = '';
     var ws = words(), due = ws.filter(function (w) { return w.due <= today; }).length;
+    [].forEach.call($('seg').children, function (b) { b.classList.toggle('on', b.getAttribute('data-k') === kind); });
+    $('langBtn').classList.toggle('hide', T());
+    var sk = Object.keys(subs).sort();
+    $('sbj').classList.toggle('hide', !T() || !sk.length);
+    $('sbj').innerHTML = T() && sk.length ? '<button data-s="" class="' + (tsubj ? '' : 'on') + '">Все</button>' + sk.map(function (k) { return '<button data-s="' + esc(k) + '" class="' + (k === tsubj ? 'on' : '') + '">' + esc(k) + ' · ' + subs[k] + '</button>'; }).join('') : '';
+    $('sbjL').innerHTML = sk.map(function (k) { return '<option value="' + esc(k) + '">'; }).join('');
+    $('toAddT').textContent = T() ? 'Добавить термины' : 'Добавить слова';
     $('ava').textContent = name.charAt(0).toUpperCase(); $('myName').textContent = name;
     $('fireN').textContent = stat.streak; $('fire').classList.toggle('off', !doneToday());
     $('fireIc').innerHTML = flame(doneToday(), false);
     $('langCode').textContent = lang.toUpperCase(); $('langName').textContent = LANGS[lang][0];
     $('langCount').textContent = ws.length + ' сл.';
     $('quests').innerHTML = questsHtml();
-    $('goTxt').textContent = !ws.length ? 'Сначала добавь слова' : due ? 'Пак на сегодня · ' + Math.min(due, 15) : 'Повторить';
+    $('goTxt').textContent = !ws.length ? (T() ? 'Сначала добавь термины' : 'Сначала добавь слова') : due ? 'Пак на сегодня · ' + Math.min(due, 15) : 'Повторить';
     $('goMix').disabled = !ws.length;
-    $('modes').innerHTML = MODES.filter(function (m) { return m[0] !== 'ear' || canSpeak; }).map(function (m) {
-      return '<button class="mode" data-m="' + m[0] + '"' + (ws.length ? '' : ' disabled') + '><span class="ico">' + I[m[0]] + '</span><span>' + m[1] + '<small>' + m[2] + '</small></span></button>';
+    $('modes').innerHTML = MODES.filter(function (m) { return T() ? TMODES[m[0]] : m[0] !== 'ear' || canSpeak; }).map(function (m) {
+      return '<button class="mode" data-m="' + m[0] + '"' + (ws.length ? '' : ' disabled') + '><span class="ico">' + I[m[0]] + '</span><span>' + m[1] + '<small>' + (T() ? TMODES[m[0]] : m[2]) + '</small></span></button>';
     }).join('');
-    $('wlTitle').textContent = 'Все слова (' + ws.length + ')';
+    $('wlTitle').textContent = (T() ? 'Все термины (' : 'Все слова (') + ws.length + ')';
     $('list').innerHTML = ws.length ? ws.map(function (w) {
       var lv = ''; for (var i = 1; i <= 5; i++) lv += '<u class="' + (w.box >= i ? 'on' : '') + '"></u>';
-      return '<div class="item"><div><b>' + esc(w.w) + '</b><span>' + esc(w.tr) + '</span></div><span class="lvl" title="как хорошо знаешь">' + lv + '</span>'
+      return '<div class="item"><div><b>' + esc(w.w) + '</b><span>' + esc(w.tr) + (T() && w.subj && !tsubj ? ' · ' + esc(w.subj) : '') + '</span></div><span class="lvl" title="как хорошо знаешь">' + lv + '</span>'
         + '<button class="del" data-id="' + w.id + '" aria-label="Удалить">' + I.del + '</button></div>';
-    }).join('') : '<span class="hint">Пока пусто — нажми «Добавить слова».</span>';
+    }).join('') : '<span class="hint">Пока пусто — нажми «' + (T() ? 'Добавить термины' : 'Добавить слова') + '».</span>';
     show('home');
   }
   var calMonth = null; // какой месяц показывает календарь серии ('2026-11')
@@ -412,7 +449,7 @@ export const WORDS_JS = `(function () {
     $('quests2').innerHTML = questsHtml();
     var by = {}; all.forEach(function (w) { by[w.lang] = (by[w.lang] || 0) + 1; });
     var ls = Object.keys(by);
-    $('langStat').innerHTML = ls.length ? ls.map(function (l) { return '<div class="lrow"><span class="lcode">' + l.toUpperCase() + '</span><span>' + LANGS[l][0] + '</span><b>' + by[l] + '</b></div>'; }).join('') : '<span class="hint">Слов пока нет</span>';
+    $('langStat').innerHTML = ls.length ? ls.map(function (l) { return '<div class="lrow"><span class="lcode">' + (l === 'tm' ? 'ТЕР' : l.toUpperCase()) + '</span><span>' + (l === 'tm' ? 'Термины' : LANGS[l][0]) + '</span><b>' + by[l] + '</b></div>'; }).join('') : '<span class="hint">Слов пока нет</span>';
     show('me');
   }
   function countUp(el, to) {
@@ -467,7 +504,7 @@ export const WORDS_JS = `(function () {
       if (/[?&]pack=1/.test(q) && !window.__packed) {
         window.__packed = true;
         var ql = (q.match(/[?&]l=([a-z]{2})/) || [])[1];
-        if (ql && LANGS[ql]) { lang = ql; try { localStorage.setItem('wlang', lang); } catch (er) {} home(); }
+        if (ql && LANGS[ql]) { lang = ql; kind = 'w'; try { localStorage.setItem('wlang', lang); localStorage.setItem('wkind', 'w'); } catch (er) {} home(); }
         if (words().length) start('mix', words().some(function (w) { return w.due <= today; }));
       }
     });
@@ -475,6 +512,11 @@ export const WORDS_JS = `(function () {
   $('calPrev').addEventListener('click', function () { shiftMonth(-1); }); $('calNext').addEventListener('click', function () { shiftMonth(1); });
   $('toMe').addEventListener('click', profile); $('fire').addEventListener('click', profile); $('meBack').addEventListener('click', home);
   $('langBtn').addEventListener('click', langs); $('lgBack').addEventListener('click', home);
+  $('seg').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b || b.getAttribute('data-k') === kind) return;
+    kind = b.getAttribute('data-k'); tap(); try { localStorage.setItem('wkind', kind); } catch (er) {} home();
+  });
+  $('sbj').addEventListener('click', function (e) { var b = e.target.closest('button'); if (!b) return; tsubj = b.getAttribute('data-s'); tap(); home(); });
   $('lgList').addEventListener('click', function (e) {
     var b = e.target.closest('button'); if (!b) return;
     lang = b.getAttribute('data-l'); try { localStorage.setItem('wlang', lang); } catch (er) {}
@@ -494,7 +536,14 @@ export const WORDS_JS = `(function () {
   var sugTimer = null, lastAsk = '', sugg = '';
   function clearSugg() { sugg = ''; $('atr').value = ''; $('atr').placeholder = ''; $('alts').classList.add('hide'); $('alts').innerHTML = ''; }
   function openAdd() {
-    $('addCode').textContent = lang.toUpperCase(); $('awLbl').textContent = 'Слово (' + LANGS[lang][0].toLowerCase() + ')';
+    $('addH').textContent = T() ? 'Новый термин' : 'Новое слово';
+    $('addCode').textContent = T() ? 'ТЕР' : lang.toUpperCase(); $('awLbl').textContent = T() ? 'Термин' : 'Слово (' + LANGS[lang][0].toLowerCase() + ')';
+    $('atrLbl').textContent = T() ? 'Определение' : 'Перевод';
+    $('aw').maxLength = T() ? 80 : 60; $('atr').maxLength = T() ? 300 : 80;
+    $('asF').classList.toggle('hide', !T()); $('as').value = tsubj;
+    $('tmAi').classList.toggle('hide', !T()); $('tmRes').classList.add('hide'); $('tmAdd').classList.add('hide'); $('tmAsk').classList.add('hide'); $('tmQ').value = '';
+    $('addText').placeholder = T() ? 'Фотосинтез — образование органических веществ на свету\\nХлорофилл — зелёный пигмент растений' : 'apple — яблоко\\ntable — стол\\ncat — кошка';
+    $('bulkHint').textContent = T() ? 'Каждый термин с новой строки: термин, тире, определение.' : 'Каждое слово с новой строки: слово, тире, перевод.';
     $('aw').value = ''; clearSugg(); $('addMsg').textContent = ''; $('justAdded').innerHTML = '';
     show('add'); setTimeout(function () { $('aw').focus(); }, 50);
   }
@@ -504,7 +553,7 @@ export const WORDS_JS = `(function () {
     clearTimeout(sugTimer);
     var t = $('aw').value.trim();
     sugg = ''; $('atr').placeholder = ''; $('alts').classList.add('hide');
-    if (t.length < 2) return;
+    if (t.length < 2 || T()) return;
     sugTimer = setTimeout(function () {
       lastAsk = t; $('atr').placeholder = 'ищу перевод…';
       api({ act: 'tr', text: t, lang: lang }, function (d) {
@@ -523,14 +572,14 @@ export const WORDS_JS = `(function () {
     e.preventDefault();
     var w = $('aw').value.trim(), t = $('atr').value.trim() || sugg;
     if (!w) return $('aw').focus();
-    if (!t) { $('addMsg').className = 'msg'; $('addMsg').textContent = 'Напиши перевод'; return $('atr').focus(); }
+    if (!t) { $('addMsg').className = 'msg'; $('addMsg').textContent = T() ? 'Напиши определение' : 'Напиши перевод'; return $('atr').focus(); }
     $('addGo').disabled = true;
-    api({ act: 'add1', w: w, tr: t, lang: lang }, function (d) {
+    api({ act: 'add1', w: w, tr: t, lang: cur(), subj: T() ? $('as').value.trim() : '' }, function (d) {
       $('addGo').disabled = false;
       if (!d.ok) { $('addMsg').className = 'msg bad'; $('addMsg').textContent = d.msg || 'Ошибка'; hap('error'); return; }
       apply(d);
       $('addMsg').className = 'msg ' + (d.added ? 'good' : '');
-      $('addMsg').textContent = d.added ? 'Добавлено!' : 'Это слово уже есть';
+      $('addMsg').textContent = d.added ? 'Добавлено!' : (T() ? 'Этот термин уже есть' : 'Это слово уже есть');
       if (d.added) { hap('success'); $('justAdded').insertAdjacentHTML('afterbegin', '<span class="chip"><b>' + esc(w) + '</b> — ' + esc(t) + '</span>'); }
       $('aw').value = ''; clearSugg(); $('aw').focus();
     });
@@ -539,11 +588,43 @@ export const WORDS_JS = `(function () {
   $('bulkGo').addEventListener('click', function () {
     var t = $('addText').value.trim(); if (!t) return;
     $('bulkGo').disabled = true;
-    api({ act: 'add', text: t, lang: lang }, function (d) {
+    api({ act: 'add', text: t, lang: cur(), subj: T() ? $('as').value.trim() : '' }, function (d) {
       $('bulkGo').disabled = false;
       if (!d.ok) { $('addMsg').className = 'msg bad'; $('addMsg').textContent = d.msg || 'Ошибка'; hap('error'); return; }
       apply(d); $('addText').value = ''; hap('success');
       $('addMsg').className = 'msg good'; $('addMsg').textContent = 'Добавлено: ' + d.added + (d.skipped ? ' (повторы пропустил: ' + d.skipped + ')' : '');
+    });
+  });
+  // ---- термины из учебника или по теме: ИИ находит, ты отмечаешь нужные ----
+  var found = [];
+  function findTerms(bookId) {
+    var q = $('tmQ').value.trim(); if (!q) return $('tmQ').focus();
+    $('tmGo').disabled = true; $('tmAsk').classList.add('hide'); $('addMsg').className = 'msg'; $('addMsg').textContent = 'ИИ ищет термины… 10–30 секунд';
+    api({ act: 'terms', text: q, subj: $('as').value.trim(), id: bookId || '' }, function (d) {
+      $('tmGo').disabled = false; $('addMsg').textContent = '';
+      if (d.ask) {
+        $('tmAsk').innerHTML = '<span class="hint">Из какой книги?</span>' + d.ask.map(function (b) { return '<button class="ghost" data-b="' + esc(b.id) + '">' + esc(b.name) + '</button>'; }).join('');
+        return $('tmAsk').classList.remove('hide');
+      }
+      if (!d.ok) { $('addMsg').className = 'msg bad'; $('addMsg').textContent = d.msg || 'Ошибка'; hap('error'); return; }
+      found = d.list; if (d.subj && !$('as').value.trim()) $('as').value = d.subj;
+      $('tmRes').innerHTML = (d.from ? '<span class="hint">Из: ' + esc(d.from) + '</span>' : '') + found.map(function (t, i) {
+        return '<label class="tmr"><input type="checkbox" checked data-i="' + i + '"><div><b>' + esc(t.w) + '</b><span>' + esc(t.tr) + '</span></div></label>';
+      }).join('');
+      $('tmRes').classList.remove('hide'); $('tmAdd').classList.remove('hide'); $('tmAdd').disabled = false; hap('success');
+    });
+  }
+  $('tmGo').addEventListener('click', function () { findTerms(); });
+  $('tmF').addEventListener('submit', function (e) { e.preventDefault(); findTerms(); });
+  $('tmAsk').addEventListener('click', function (e) { var b = e.target.closest('[data-b]'); if (b) findTerms(b.getAttribute('data-b')); });
+  $('tmAdd').addEventListener('click', function () {
+    var pick = [].filter.call($('tmRes').querySelectorAll('input'), function (x) { return x.checked; }).map(function (x) { return found[+x.getAttribute('data-i')]; });
+    if (!pick.length) return;
+    $('tmAdd').disabled = true;
+    api({ act: 'addt', text: JSON.stringify(pick), lang: 'tm', subj: $('as').value.trim() }, function (d) {
+      if (!d.ok) { $('tmAdd').disabled = false; $('addMsg').className = 'msg bad'; $('addMsg').textContent = d.msg || 'Ошибка'; return; }
+      apply(d); hap('success'); $('tmRes').classList.add('hide'); $('tmAdd').classList.add('hide'); $('tmQ').value = '';
+      $('addMsg').className = 'msg good'; $('addMsg').textContent = 'Добавлено: ' + d.added + (d.skipped ? ' (уже были: ' + d.skipped + ')' : '');
     });
   });
   // ---- занятие ----
@@ -586,8 +667,9 @@ export const WORDS_JS = `(function () {
   function gapAt(w) { return w.ex && w.ex.s ? w.ex.s.toLowerCase().indexOf(w.w.toLowerCase()) : -1; }
   function gapOk(w) { return gapAt(w) >= 0; }
   function pick(w) {
-    if (ses.mode !== 'mix') return ses.mode;
+    if (ses.mode !== 'mix') return ses.mode === 'build' && w.lang === 'tm' && w.w.length > 22 ? 'type' : ses.mode;
     var can = w.box === 0 ? ['card', 'quiz'] : w.box === 1 ? ['quiz', 'build'] : ['type', 'build', 'quiz'];
+    if (w.lang === 'tm') return w.w.length > 22 ? (w.box ? ['quiz', 'type'] : ['card', 'quiz'])[Math.floor(Math.random() * 2)] : can[Math.floor(Math.random() * can.length)];
     if (canSpeak && w.box >= 1) can.push('ear');
     if (w.box >= 1 && gapOk(w)) can.push('sent');
     return can[Math.floor(Math.random() * can.length)];
@@ -618,7 +700,7 @@ export const WORDS_JS = `(function () {
     var others = function (field) { return shuffle(pool).slice(0, 3).map(function (x) { return x[field]; }); };
     var big = function (t) { return '<div class="card big" style="font-size:' + fit(t.length) + 'px">' + esc(t) + '</div>'; };
     if (kind === 'card') {
-      st.innerHTML = '<div class="task">Вспомни перевод — нажми на карточку</div>'
+      st.innerHTML = '<div class="task">' + (w.lang === 'tm' ? 'Вспомни определение' : 'Вспомни перевод') + ' — нажми на карточку</div>'
         + '<div class="flip3d" id="fl"><div class="inner"><div class="face"><div class="big" style="font-size:' + fit(w.w.length) + 'px">' + esc(w.w) + '</div><span class="hint">нажми, чтобы перевернуть</span></div>'
         + '<div class="face back"><div class="big" style="font-size:' + fit(w.tr.length) + 'px">' + esc(w.tr) + '</div></div></div></div>'
         + '<div class="two" id="cb" style="visibility:hidden"><button class="go no" id="cn">Не помню</button><button class="go" id="cy">Помню</button></div>';
@@ -628,7 +710,7 @@ export const WORDS_JS = `(function () {
       $('cy').addEventListener('click', function () { answer(w, true); go(); });
     } else if (kind === 'quiz' || kind === 'ear') {
       var opts = shuffle([w.tr].concat(others('tr')));
-      st.innerHTML = '<div class="task">' + (kind === 'ear' ? 'Послушай и выбери перевод' : 'Выбери перевод') + '</div>'
+      st.innerHTML = '<div class="task">' + (kind === 'ear' ? 'Послушай и выбери перевод' : w.lang === 'tm' ? 'Выбери определение' : 'Выбери перевод') + '</div>'
         + (kind === 'ear' ? '<button class="say" id="say" aria-label="Послушать ещё раз">' + I.speaker + '</button>' : big(w.w))
         + '<div class="opts">' + opts.map(function (o) { return '<button class="opt">' + esc(o) + '</button>'; }).join('') + '</div>';
       if (kind === 'ear') { speak(w.w, w.lang); $('say').addEventListener('click', function () { speak(w.w, w.lang); }); }
@@ -664,8 +746,8 @@ export const WORDS_JS = `(function () {
         });
       });
     } else if (kind === 'type') {
-      st.innerHTML = '<div class="task">Напиши по-' + (LANGS[w.lang] || LANGS.en)[3] + '</div>' + big(w.tr)
-        + '<form id="tf" class="box"><input id="ti" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="слово"></form>'
+      st.innerHTML = '<div class="task">' + (w.lang === 'tm' ? 'Напиши термин' : 'Напиши по-' + (LANGS[w.lang] || LANGS.en)[3]) + '</div>' + big(w.tr)
+        + '<form id="tf" class="box"><input id="ti" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="' + (w.lang === 'tm' ? 'термин' : 'слово') + '"></form>'
         + '<div class="msg" id="tm"></div><button class="go" id="tgo">Проверить</button>';
       var inp = $('ti'), checked = false; setTimeout(function () { inp.focus(); }, 60);
       var check = function (e) {
@@ -681,7 +763,7 @@ export const WORDS_JS = `(function () {
       $('tf').addEventListener('submit', check); $('tgo').addEventListener('click', check);
     } else { // build: буквы слова; клетки — всегда в одну строку (размер подгоняется под длину)
       var letters = Array.from(w.w), need = 0, missed = false;
-      st.innerHTML = '<div class="task">Собери слово</div>' + big(w.tr) + '<div class="slots" id="sl"></div>'
+      st.innerHTML = '<div class="task">' + (w.lang === 'tm' ? 'Собери термин' : 'Собери слово') + '</div>' + big(w.tr) + '<div class="slots" id="sl"></div>'
         + '<div class="tiles" id="tl">' + shuffle(letters.filter(function (c) { return c !== ' '; }))
           .map(function (c) { return '<button class="tile">' + esc(c.toLowerCase()) + '</button>'; }).join('') + '</div>';
       var avail = Math.min(st.clientWidth || 340, 440), n = letters.length;

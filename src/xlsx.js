@@ -71,7 +71,7 @@ const CRC = (() => {
 })();
 const crc32 = (u8) => { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
 
-function zip(entries) {
+export function zip(entries) {
   const parts = [];
   const central = [];
   let offset = 0;

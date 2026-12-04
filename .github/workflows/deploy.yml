@@ -44,6 +44,16 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Технические работы — включить
+        # пока идёт выкладка, бот отвечает «🛠 обновляется»; выключает /setup в конце (и шаг ниже, если что-то упало)
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          URL=$(grep -oP 'APP_URL = "\K[^"]+' wrangler.toml)
+          SECRET=$(printf 'maint:%s' "$BOT_TOKEN" | sha256sum | cut -c1-48)
+          curl -sS --max-time 20 -X POST "$URL/maint" -H "X-Maint-Secret: $SECRET" -H 'Content-Type: application/json' -d '{"on":true}' || true
+
       - name: Создание бота в Cloudflare
         if: steps.secrets.outputs.ready == 'true'
         uses: cloudflare/wrangler-action@v3
@@ -114,3 +124,12 @@ jobs:
           RESULT=$(curl -sS --max-time 90 "$URL/setup")
           echo "Результат: $RESULT"
           echo "$RESULT" | grep -q '"webhook":true' || { echo "::error::Telegram не подключился"; exit 1; }
+
+      - name: Технические работы — выключить
+        if: always() && steps.secrets.outputs.ready == 'true'
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          URL=$(grep -oP 'APP_URL = "\K[^"]+' wrangler.toml)
+          SECRET=$(printf 'maint:%s' "$BOT_TOKEN" | sha256sum | cut -c1-48)
+          curl -sS --max-time 20 -X POST "$URL/maint" -H "X-Maint-Secret: $SECRET" -H 'Content-Type: application/json' -d '{"on":false}' || true

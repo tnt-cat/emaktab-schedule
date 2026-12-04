@@ -9,6 +9,7 @@ import { findMethods } from '../books/find.js';
 import { reviewMethods } from '../books/review.js';
 import { searchMethods } from './search.js';
 import { wordMethods } from './words.js';
+import { studyMethods } from './study.js';
 import { uiMethods, NEW_BTN } from './ui.js';
 import { adminMethods } from './admin.js';
 import { aiMethods } from './ai.js';
@@ -781,8 +782,10 @@ export class BotLogic {
       if (await this.isAdminUpdate(u, chatId)) return this.onAdmin(u, chatId);
       // любая кнопка или команда не из пульта — пульт закрывается
       await this.closePanelIfOpen(chatId);
+      if (chatId === this.owner && await this.maintCheck(u, chatId)) return;
       if (chatId !== this.owner) {
         const users = (await this.s.get('users')) || {};
+        if (users[chatId] && await this.maintCheck(u, chatId)) return;
         if (users[chatId]) return void await this.users(chatId, users[chatId]).userUpdate(u);
         await this.onStranger(u, chatId);
         return;
@@ -1406,6 +1409,41 @@ export class BotLogic {
     if (prev && prev !== id) await this.tg.deleteMany(chat, [prev]);
   }
 
+  // ---- технические работы: только пока идёт выкладка ----
+  // GitHub включает перед деплоем (/maint), выключает /setup в конце. Забыли выключить — гаснет сам через 15 минут.
+  async maintOn() {
+    const m = await this.s.get('maint');
+    await this.s.put('maint', { until: Date.now() + 15 * 60 * 1000, told: m?.told || [] });
+    return { ok: true };
+  }
+
+  // Выключить: сообщения «🛠 обновляется» превращаются в «✅ закончено» (новых сообщений не шлём)
+  async maintOff() {
+    const m = await this.s.get('maint');
+    if (!m) return { ok: true, told: 0 };
+    await this.s.delete('maint');
+    for (const t of m.told || []) {
+      await this.tg.call('editMessageText', { chat_id: t.chat, message_id: t.id, text: '✅ Обновление закончено — можно писать.' }).catch(() => {});
+    }
+    return { ok: true, told: (m.told || []).length };
+  }
+
+  // Идёт выкладка → отвечаем «🛠» (один раз на человека), запрос не выполняем. → true, если работы идут
+  async maintCheck(u, chatId) {
+    const m = await this.s.get('maint');
+    if (!m) return false;
+    if (Date.now() > m.until) { await this.s.delete('maint'); return false; }
+    if (u.callback_query) {
+      await this.tg.call('answerCallbackQuery', { callback_query_id: u.callback_query.id, text: '🛠 Бот обновляется — минутку' }).catch(() => {});
+      return true;
+    }
+    if (!u.message || (m.told || []).some((t) => t.chat === chatId)) return true;
+    const r = await this.tg.send(chatId, '🛠 Бот обновляется — это минута-две. Как закончу, это сообщение изменится.').catch(() => null);
+    const id = r?.result?.message_id;
+    if (id) await this.s.put('maint', { ...m, told: [...(m.told || []), { chat: chatId, id }].slice(-50) });
+    return true;
+  }
+
   async setup(origin, secret) {
     await this.s.put('origin', origin);
     // после обновления бота — новая попытка входа без ожидания паузы (но не когда ждём капчу)
@@ -1429,6 +1467,7 @@ export class BotLogic {
     // книги: новая версия обработки (BOOK_V в books/books.js) — бот сам перечитывает все книги. НЕ УБИРАТЬ (книжный чат)
     await this.bookAutoUpdate().catch((e) => console.log('bookAutoUpdate', e));
     await this.announceChecks().catch(() => {});
+    await this.maintOff().catch(() => {}); // выкладка закончилась — технические работы выключаем
     // /pult — скрытая команда: ни в одном меню её нет (убираем старые личные меню с ней)
     await this.setAdminCommands(this.owner);
     for (const id of Object.keys(await this.getAdmins())) await this.setAdminCommands(id);
@@ -1459,4 +1498,4 @@ export class BotLogic {
   }
 }
 
-Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, findMethods, reviewMethods, adminMethods, searchMethods, uiMethods, aiMethods, wordMethods, examMethods, testMethods, sandboxMethods);
+Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, findMethods, reviewMethods, adminMethods, searchMethods, uiMethods, aiMethods, wordMethods, studyMethods, examMethods, testMethods, sandboxMethods);

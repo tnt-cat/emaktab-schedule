@@ -15,6 +15,8 @@ export const AI_MODELS = {
   fast: { id: '@cf/qwen/qwen3.8-27b', name: 'Быстрая', limit: 40, extra: { chat_template_kwargs: { enable_thinking: false } } },
   smart: { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', name: 'Умная', limit: 20 },
 };
+// распознавание фото тетради (окно «Учёба»): своя модель с картинками и свой дневной лимит (общий на всех)
+export const PHOTO_LIMIT = 20;
 // «сделай домашку по русскому» → «русский»: предмет из дательного падежа в обычную форму
 export function nomSubj(t) {
   return String(t).trim().toLowerCase().split(/\s+/).map((w) => w
@@ -34,7 +36,7 @@ const utcDay = () => new Date().toISOString().slice(0, 10);
 const CHAT_KEEP = 12; // чат помнит последние 6 вопросов и 6 ответов (ответы в памяти — укороченные, чтобы беречь лимит)
 const KEEP_ANSWER = 600;
 // слова запроса, которые не название предмета («расскажи 11 тему по огп коротко» → только «огп»)
-const STOP = new Set(['расскажи', 'расскажите', 'коротко', 'кратко', 'подробно', 'объясни', 'ответь', 'ответить', 'вопросы', 'вопрос', 'реши', 'решить', 'тему', 'тема', 'темы', 'про', 'что', 'это', 'как', 'для', 'мне', 'нам', 'из', 'по', 'на', 'в', 'и', 'о', 'об']);
+export const STOP = new Set(['расскажи', 'расскажите', 'коротко', 'кратко', 'подробно', 'объясни', 'ответь', 'ответить', 'вопросы', 'вопрос', 'реши', 'решить', 'тему', 'тема', 'темы', 'про', 'что', 'это', 'как', 'для', 'мне', 'нам', 'из', 'по', 'на', 'в', 'и', 'о', 'об']);
 const CHAT_IDLE = 30 * 60 * 1000; // через 30 минут тишины чат сам заканчивается
 const END_CHAT = () => kb([[btn('⏹ Закончить чат', 'ai:end')]]);
 const SYSTEM = 'Ты — помощник школьника из Узбекистана. Отвечай по-русски, просто и по делу, без воды. '
@@ -64,16 +66,18 @@ export const aiMethods = {
   async aiQuotaLocal(op, m) {
     let q = (await this.s.get('aiq')) || {};
     if (q.day !== utcDay()) q = { day: utcDay(), fast: 0, smart: 0 };
-    const left = (x) => Math.max(0, AI_MODELS[x].limit - (q[x] || 0));
+    const lim = (x) => (x === 'photo' ? PHOTO_LIMIT : AI_MODELS[x]?.limit || 0);
+    const left = (x) => Math.max(0, lim(x) - (q[x] || 0));
+    const all = () => ({ fast: left('fast'), smart: left('smart'), photo: left('photo') });
     if (op === 'take') {
-      if (!AI_MODELS[m] || left(m) <= 0) return { ok: false, fast: left('fast'), smart: left('smart') };
+      if (!lim(m) || left(m) <= 0) return { ok: false, ...all() };
       q[m] = (q[m] || 0) + 1;
       await this.s.put('aiq', q);
-    } else if (op === 'give' && AI_MODELS[m]) {
+    } else if (op === 'give' && lim(m)) {
       q[m] = Math.max(0, (q[m] || 0) - 1);
       await this.s.put('aiq', q);
     }
-    return { ok: true, fast: left('fast'), smart: left('smart') };
+    return { ok: true, ...all() };
   },
 
   async aiQuota(op, m) { return this.aiHook ? this.aiHook(op, m) : this.aiQuotaLocal(op, m); },
