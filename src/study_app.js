@@ -8,6 +8,9 @@ import { THEME_CSS, TOGGLE_SVG, SEC_HEADERS } from './app.js';
 // фото конспектов показываются через blob: — разрешаем их в окне «Учёба»
 export const STUDY_HEADERS = { ...SEC_HEADERS, 'Content-Security-Policy': SEC_HEADERS['Content-Security-Policy'].replace("img-src 'self' data:", "img-src 'self' data: blob:") };
 
+// карандаш, который выводит строчку (ИИ «печатает»)
+const PEN = '<svg viewBox="0 0 58 26"><path class="scrib" d="M2 20c4-9 7-9 9 0s6 9 9 0 6-9 9 0 6 9 9 0 6-9 9 0" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round"/>'
+  + '<g class="pen"><g transform="translate(2 20) rotate(-45)"><rect x="0" y="-3" width="20" height="6" rx="1.5" fill="var(--warn)"/><rect x="16" y="-3" width="4" height="6" rx="1" fill="var(--bad)"/><path d="M0 -3L-6 0L0 3z" fill="var(--text)"/></g></g></svg>';
 const I = {
   ai: '<svg viewBox="0 0 32 32"><path d="M14 4l2.4 6.6L23 13l-6.6 2.4L14 22l-2.4-6.6L5 13l6.6-2.4z" fill="var(--accent)"/><path d="M24 18l1.2 3.3 3.3 1.2-3.3 1.2L24 27l-1.2-3.3-3.3-1.2 3.3-1.2z" fill="var(--accent)" opacity=".6"/></svg>',
   note: '<svg viewBox="0 0 32 32"><rect x="6" y="3" width="20" height="26" rx="4" fill="var(--accent)"/><path d="M11 10h10M11 15h10M11 20h6" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>',
@@ -24,6 +27,7 @@ const I = {
   send: '<svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-6z" fill="currentColor"/></svg>',
   read: '<svg viewBox="0 0 24 24"><path d="M4 5h11M4 9h16M4 13h16M4 17h9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
   sum: '<svg viewBox="0 0 24 24"><path d="M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z" fill="currentColor"/></svg>',
+  compose: '<svg viewBox="0 0 24 24"><path d="M11 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M17.6 3.4a2 2 0 0 1 2.9 2.9L12 14.8l-3.6.8.8-3.6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
   gear: '<svg viewBox="0 0 24 24"><path d="M12 8.6a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.5A7.6 7.6 0 0 0 7 6.5l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.6 7.6 0 0 0 2.6-1.5l2.4 1 2-3.4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
   down: '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   check: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="var(--good)"/><path d="M7.5 12.5l3 3 6-6" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -115,12 +119,28 @@ ${THEME_CSS}
 ${TABS_CSS}  /* ожидание ИИ */
   .wait { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 20; padding: 30px; }
   .wait .card { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 320px; animation: pop .3s; }
-  .orb { width: 64px; height: 64px; animation: spin 2.4s linear infinite; } .orb svg { width: 64px; height: 64px; }
+  .typing.big { padding: 4px 0; } .typing.big svg { width: 116px; height: 52px; }
   @keyframes spin { 50% { transform: rotate(180deg) scale(1.12); } 100% { transform: rotate(360deg); } }
   @keyframes pop { 0% { transform: scale(.85); opacity: 0; } 70% { transform: scale(1.04); } 100% { transform: scale(1); opacity: 1; } }
   @keyframes rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
   @keyframes shake { 20%,60% { transform: translateX(-8px); } 40%,80% { transform: translateX(8px); } }
   .screen > * { animation: rise .25s ease both; }
+  /* вкладка «Тесты»: итоги, работа над ошибками, что повторить */
+  .stats3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .st3 { background: var(--card); border-radius: 16px; padding: 12px 10px; text-align: center; }
+  .st3 b { display: block; font-size: 24px; line-height: 1.1; } .st3 span { font-size: 12px; color: var(--muted); }
+  .st3.warn b { color: var(--bad); }
+  .go.fix { background: linear-gradient(135deg, var(--bad), var(--warn)); height: auto; min-height: 58px; padding: 8px 16px; text-align: left; justify-content: flex-start; gap: 12px; line-height: 1.25; }
+  .go.fix svg { width: 28px; height: 28px; flex: none; }
+  .go.fix small { font-weight: 500; opacity: .85; font-size: 13px; }
+  .grp { margin: 6px 2px 8px; font: 700 13px system-ui, sans-serif; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; display: flex; justify-content: space-between; }
+  .qrow { display: block; width: 100%; text-align: left; background: var(--card); border: 0; border-radius: 16px; padding: 12px 14px; color: var(--text); cursor: pointer; margin-bottom: 8px; font: 15px system-ui, sans-serif; transition: transform .1s; }
+  .qrow:active { transform: scale(.98); }
+  .qrow .t { display: flex; align-items: center; gap: 8px; } .qrow .t b { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .qrow .pc { font-weight: 800; font-size: 15px; } .qrow .sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .pbar { height: 8px; border-radius: 4px; background: var(--line); margin-top: 8px; overflow: hidden; }
+  .pbar i { display: block; height: 100%; border-radius: 4px; transition: width .6s ease; }
+  .chipx { font: 800 10.5px system-ui, sans-serif; padding: 3px 7px; border-radius: 7px; background: var(--soft); color: var(--muted); white-space: nowrap; }
   /* контрольные: видно 5, остальные — листать внутри карточки */
   .soonList { position: relative; overflow-y: auto; overscroll-behavior: contain; }
   .soonList.fade { -webkit-mask-image: linear-gradient(to bottom, #000 82%, transparent); mask-image: linear-gradient(to bottom, #000 82%, transparent); }
@@ -155,8 +175,16 @@ ${TABS_CSS}  /* ожидание ИИ */
   .bub small { display: block; margin-top: 6px; color: var(--muted); font-size: 11px; }
   .bub.a .bk { display: block; color: var(--muted); font-size: 12px; font-style: italic; margin-bottom: 4px; }
   .bub.err { background: transparent; border: 2px dashed var(--line); color: var(--bad); }
-  .typing { display: flex; gap: 4px; padding: 14px 16px; } .typing i { width: 7px; height: 7px; border-radius: 4px; background: var(--muted); animation: blink 1.2s infinite; }
-  .typing i:nth-child(2) { animation-delay: .2s; } .typing i:nth-child(3) { animation-delay: .4s; }
+  /* ИИ думает — как в старых мессенджерах: карандаш пишет строчку, рядом «ИИ печатает...» */
+  .typing { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
+  .typing svg { width: 58px; height: 26px; overflow: visible; }
+  .typing .scrib { stroke-dasharray: 64; stroke-dashoffset: 64; animation: scrib 1.6s ease-in-out infinite; }
+  .typing .pen { animation: pen 1.6s ease-in-out infinite; transform-origin: 0 0; }
+  @keyframes scrib { 0% { stroke-dashoffset: 64; opacity: 1; } 75% { stroke-dashoffset: 0; opacity: 1; } 100% { stroke-dashoffset: 0; opacity: 0; } }
+  @keyframes pen { 0% { transform: translate(0, 0); } 12% { transform: translate(6px, -4px); } 25% { transform: translate(12px, 0); } 37% { transform: translate(18px, -4px); }
+    50% { transform: translate(24px, 0); } 62% { transform: translate(30px, -4px); } 75% { transform: translate(36px, 0); } 100% { transform: translate(0, 0); } }
+  .typing span { font-size: 13px; color: var(--muted); font-style: italic; white-space: nowrap; }
+  .typing span i { font-style: normal; animation: blink 1.2s infinite; } .typing span i:nth-child(2) { animation-delay: .2s; } .typing span i:nth-child(3) { animation-delay: .4s; }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
   .hello { text-align: center; color: var(--muted); font-size: 14px; padding: 24px 10px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
   .hello svg { width: 54px; height: 54px; }
@@ -239,12 +267,13 @@ ${TABS_CSS}  /* ожидание ИИ */
 </div>
 <div id="tests" class="screen hide">
   <div class="bar"><h1>Тесты</h1><button class="tt ib" type="button" aria-label="Сменить тему">TOGGLE</button></div>
-  <div class="card hide" id="soonCard2"><h3>Ближайшие контрольные</h3><div class="soonList" id="soon2"></div><button class="more hide" id="soonMore2" data-more="soon2"></button></div>
-  <button class="ghost" data-make="quiz">${I.plus}Тест по теме</button>
-  <div class="list" id="quizList"></div>
+  <div class="stats3" id="tStats"></div>
+  <button class="go fix hide" id="tFix"></button>
+  <button class="ghost" data-make="quiz">${I.plus}Новый тест по теме</button>
+  <div id="quizList"></div>
 </div>
 <div id="chat" class="screen hide">
-  <div class="bar"><button class="ib" id="chBack" aria-label="Назад">${I.back}</button><div class="ttl"><h1>Чат с ИИ</h1><button class="msel" id="mSel" type="button"></button></div><button class="ib" id="chNew" aria-label="Новый чат">${I.plus}</button><button class="tt ib" type="button" aria-label="Сменить тему">TOGGLE</button></div>
+  <div class="bar"><button class="ib" id="chBack" aria-label="Назад">${I.back}</button><div class="ttl"><h1>Чат с ИИ</h1><button class="msel" id="mSel" type="button"></button></div><button class="ib" id="chNew" aria-label="Новый чат">${I.compose}</button><button class="tt ib" type="button" aria-label="Сменить тему">TOGGLE</button></div>
   <div class="msgs" id="msgs"></div>
   <div class="composer hide" id="composer"><form id="chForm"><textarea id="chIn" rows="1" maxlength="1500" placeholder="Спроси что-нибудь…"></textarea><button id="chGo" aria-label="Отправить">${I.send}</button></form></div>
 </div>
@@ -302,7 +331,7 @@ ${TABS_CSS}  /* ожидание ИИ */
 ${tabsHtml('home')}
 <div class="sheet hide" id="sheet"><div class="card" id="sheetBox"></div></div>
 <div class="mmenu hide" id="mMenu"></div>
-<div class="wait hide" id="wait"><div class="card"><div class="orb">${I.ai}</div><b id="waitT">ИИ думает…</b><span class="hint" id="waitS">обычно 10–40 секунд</span></div></div>
+<div class="wait hide" id="wait"><div class="card"><div class="typing big">${PEN}</div><b id="waitT">ИИ думает…</b><span class="hint" id="waitS">обычно 10–40 секунд</span></div></div>
 <div class="viewer hide" id="viewer"><img id="vImg" alt=""><button class="ib" id="vClose" aria-label="Закрыть">${I.close}</button></div>
 <input type="file" id="file" accept="image/*" multiple class="hide">
 <datalist id="subjList"></datalist>
@@ -312,7 +341,7 @@ ${tabsHtml('home')}
 
 // Скрипт окна. Пишется без шаблонных строк JS (весь текст — String.raw), подставляется только набор значков.
 const JS = String.raw`(function () {
-  var I = __ICONS__;
+  var I = __ICONS__, PEN = __PEN__;
   var tg = window.Telegram && window.Telegram.WebApp;
   var $ = function (id) { return document.getElementById(id); };
   var body = document.body;
@@ -348,7 +377,7 @@ const JS = String.raw`(function () {
     $('composer').classList.toggle('hide', id !== 'chat');
     [].forEach.call(document.querySelectorAll('.tab'), function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === tab); });
     window.scrollTo(0, 0);
-    if (D && (id === 'home' || id === 'tests')) setTimeout(function () { fitSoon(id === 'home' ? 'soon' : 'soon2'); }, 0);
+    if (D && id === 'home') setTimeout(function () { fitSoon('soon'); }, 0);
   }
   function fail(t) { show('out'); $('tabs').classList.add('hide'); $('outMsg').textContent = t; }
   if (!tg || !tg.initData) return fail('Это окно открывается только из Telegram — кнопкой «Учёба» в боте.');
@@ -398,7 +427,7 @@ const JS = String.raw`(function () {
     if (!CH.m.length) html = '<div class="hello">' + I.ai + '<b style="color:var(--text);font-size:17px">Спроси что-нибудь</b>Я помню последние 6 вопросов и ответов.'
       + (D && !D.lite ? ' Могу по учебнику: «расскажи 11 тему по огп».' : '') + '<div class="chips">'
       + SAMPLES.filter(function (q) { return !(D && D.lite) || !/огп/.test(q); }).map(function (q) { return '<button class="chip q" data-q="' + esc(q) + '">' + esc(q) + '</button>'; }).join('') + '</div></div>';
-    if (chBusy) html += '<div class="bub a typing"><i></i><i></i><i></i></div>';
+    if (chBusy) html += '<div class="bub a typing">' + PEN + '<span>ИИ печатает<i>.</i><i>.</i><i>.</i></span></div>';
     $('msgs').innerHTML = html;
     if (scroll !== false) setTimeout(function () { window.scrollTo(0, document.body.scrollHeight); }, 30);
   }
@@ -443,7 +472,7 @@ const JS = String.raw`(function () {
     $('subjList').innerHTML = Object.keys(seen).map(function (s) { return '<option value="' + esc(s) + '">'; }).join('');
   }
   function render() { home(); notes(); press(); tests(); }
-  function refit() { if (cur === 'home' || cur === 'tests') setTimeout(function () { fitSoon(cur === 'home' ? 'soon' : 'soon2'); }, 0); }
+  function refit() { if (cur === 'home') setTimeout(function () { fitSoon('soon'); }, 0); }
   var MODEL = { fast: 'Быстрая', smart: 'Умная' };
   // вид вкладки ИИ (шестерёнка): всё здесь — или кнопки разошлись по своим вкладкам, тут только чат и контрольные
   var layout = 'all';
@@ -479,7 +508,7 @@ const JS = String.raw`(function () {
   document.addEventListener('click', function (e) { if (!e.target.closest('#mMenu')) $('mMenu').classList.add('hide'); });
   // контрольные: видно 5, остальные листаются внутри карточки
   function fitSoon(id) {
-    var el = $(id), more = $(id === 'soon' ? 'soonMore' : 'soonMore2'), rs = el.children;
+    var el = $(id), more = $('soonMore'), rs = el.children;
     el.style.maxHeight = ''; el.classList.remove('fade');
     if (rs.length <= 5 || !el.offsetParent) { more.classList.add('hide'); return; }
     el.style.maxHeight = (rs[5].offsetTop - rs[0].offsetTop) + 'px';
@@ -534,12 +563,34 @@ const JS = String.raw`(function () {
     $('presList').innerHTML = D.pres.length ? rows(D.pres, 'pres', function (p) { return [p.subj, p.n + ' слайдов', days(p.at)].filter(Boolean).map(esc).join(' · '); })
       : '<div class="empty">Презентаций пока нет.</div>';
   }
+  // «Тесты» (владелец, 05.12: «сделай по-другому, а то контрольные и на главной есть») — итоги, работа над ошибками,
+  // тесты разделены: «Повторить» (меньше 70% или не проходил) и «Готов» (лучший результат от 70%)
   function tests() {
-    soon('soon2', 'soonCard2'); refit();
-    $('quizList').innerHTML = D.quizzes.length ? rows(D.quizzes, 'quiz', function (x) {
-      return [x.subj, x.n + ' вопросов', x.tries ? 'попыток: ' + x.tries : 'не проходил', days(x.at)].filter(Boolean).map(esc).join(' · ');
-    }) : '<div class="empty">Тестов пока нет. Перед СОР/СОЧ нажми «Тест» у контрольной.</div>';
+    var Q = D.quizzes, done = Q.filter(function (x) { return x.tries; });
+    var pct = function (x) { return x.best >= 0 && x.n ? Math.round(x.best / x.n * 100) : -1; };
+    var avg = done.length ? Math.round(done.reduce(function (a, x) { return a + pct(x); }, 0) / done.length) : 0;
+    var miss = Q.reduce(function (a, x) { return a + (x.miss || 0); }, 0);
+    $('tStats').innerHTML = '<div class="st3"><b>' + Q.length + '</b><span>тестов</span></div><div class="st3"><b>' + (done.length ? avg + '%' : '—') + '</b><span>средний лучший</span></div>'
+      + '<div class="st3' + (miss ? ' warn' : '') + '"><b>' + miss + '</b><span>ошибок к разбору</span></div>';
+    $('tFix').classList.toggle('hide', !miss);
+    $('tFix').innerHTML = I.check.replace('var(--good)', 'rgba(255,255,255,.25)') + '<span>Работа над ошибками · ' + miss + '<br><small>только вопросы, где ошибся, — без ИИ</small></span>';
+    var row = function (x) {
+      var p = pct(x), col = p >= 90 ? 'var(--good)' : p >= 70 ? 'var(--accent)' : p >= 0 ? 'var(--warn)' : 'var(--line)';
+      var ex = (D.exams || []).filter(function (e) { return e.id === x.exam; })[0];
+      return '<button class="qrow" data-quiz="' + x.id + '"><div class="t"><b>' + esc(x.title) + '</b>' + (ex ? '<span class="chipx">' + esc(ex.kind) + ' ' + esc(ex.date.slice(8) + '.' + ex.date.slice(5, 7)) + '</span>' : '')
+        + '<span class="pc" style="color:' + col + '">' + (p >= 0 ? p + '%' : 'новый') + '</span></div>'
+        + '<div class="sub">' + [x.subj, x.n + ' вопросов', x.tries ? 'попыток: ' + x.tries : 'ещё не проходил', x.miss ? 'ошибок: ' + x.miss : ''].filter(Boolean).map(esc).join(' · ') + '</div>'
+        + '<div class="pbar"><i style="width:' + Math.max(0, p) + '%;background:' + col + '"></i></div></button>';
+    };
+    var todo = Q.filter(function (x) { return pct(x) < 70; }), ok = Q.filter(function (x) { return pct(x) >= 70; });
+    $('quizList').innerHTML = !Q.length ? '<div class="empty">Тестов пока нет. На вкладке ИИ у ближайших контрольных есть кнопка «Тест» — ИИ составит вопросы по теме.</div>'
+      : (todo.length ? '<div class="grp"><span>Повторить</span><span>' + todo.length + '</span></div>' + todo.map(row).join('') : '')
+        + (ok.length ? '<div class="grp"><span>Готов к контрольной</span><span>' + ok.length + '</span></div>' + ok.map(row).join('') : '');
   }
+  $('tFix').addEventListener('click', function () {
+    if (waiting) return;
+    api({ act: 'mist' }, function (d) { if (d.ok && d.quiz.qs.length) startQuiz(d.quiz); });
+  });
   // ---- создать (конспект, презентация, тест, термины) ----
   var MK = {
     note: ['Конспект от ИИ', 'Создать конспект', 'ИИ пишет конспект…'], pres: ['Презентация', 'Создать презентацию', 'ИИ делает слайды…'],
@@ -739,19 +790,20 @@ const JS = String.raw`(function () {
   // ---- тест ----
   var Q = null, qi = 0, good = 0, miss = [];
   function loadQuiz(id) { api({ act: 'quiz', id: id }, function (d) { if (d.ok) startQuiz(d.quiz); }); }
-  function startQuiz(x) { Q = x; qi = 0; good = 0; miss = []; show('play'); qNext(); }
+  var missIdx = [], fixed = [];
+  function startQuiz(x) { Q = x; qi = 0; good = 0; miss = []; missIdx = []; fixed = []; show('play'); qNext(); }
   function qNext() {
     if (qi >= Q.qs.length) return qDone();
     var q = Q.qs[qi], st = $('stage');
     $('qBar').style.width = (qi / Q.qs.length * 100) + '%'; $('qTxt').textContent = (qi + 1) + '/' + Q.qs.length;
-    st.innerHTML = '<div class="hint">' + esc(Q.title) + '</div><div class="q">' + esc(q.q) + '</div><div class="opts">'
+    st.innerHTML = '<div class="hint">' + esc(q.title ? 'Ошибка из теста · ' + q.title : Q.title) + '</div><div class="q">' + esc(q.q) + '</div><div class="opts">'
       + q.o.map(function (o, i) { return '<button class="opt" data-i="' + i + '">' + esc(o) + '</button>'; }).join('') + '</div>';
     var answered = false;
     st.querySelector('.opts').addEventListener('click', function (e) {
       var b = e.target.closest('.opt'); if (!b || answered) return; answered = true;
       var i = +b.getAttribute('data-i'), ok = i === q.a;
       b.classList.add(ok ? 'right' : 'wrong'); hap(ok ? 'success' : 'error');
-      if (!ok) { st.querySelectorAll('.opt')[q.a].classList.add('right'); miss.push(q); } else good++;
+      if (!ok) { st.querySelectorAll('.opt')[q.a].classList.add('right'); miss.push(q); missIdx.push(qi); } else { good++; if (q.from) fixed.push(q.from); }
       st.insertAdjacentHTML('beforeend', (q.e ? '<div class="why">' + esc(q.e) + '</div>' : '') + '<button class="go" id="qNx">' + (qi + 1 < Q.qs.length ? 'Дальше' : 'Итог') + '</button>');
       $('qNx').addEventListener('click', function () { qi++; qNext(); });
     });
@@ -767,10 +819,11 @@ const JS = String.raw`(function () {
     $('resMiss').classList.toggle('hide', !miss.length);
     $('resMiss').innerHTML = miss.length ? '<b>Ошибки — повтори</b>' + miss.map(function (q) { return '<div class="miss"><b>' + esc(q.q) + '</b>Правильно: <span>' + esc(q.o[q.a]) + '</span></div>'; }).join('') : '';
     show('done'); hap(p >= 0.7 ? 'success' : 'warning');
-    api({ act: 'qres', id: Q.id, score: good }, function () { load(function () {}); });
+    if (Q.id === 'mist') api({ act: 'qfix', list: JSON.stringify(fixed) }, function (d) { if (d.ok) { apply(d); render(); } });
+    else api({ act: 'qres', id: Q.id, score: good, list: JSON.stringify(missIdx) }, function () { load(function () {}); });
   }
   $('qStop').addEventListener('click', function () { ask('Закончить тест? Результат не сохранится.', function () { show('tests'); }); });
-  $('qAgain').addEventListener('click', function () { startQuiz(Q); });
+  $('qAgain').addEventListener('click', function () { if (Q.id === 'mist') api({ act: 'mist' }, function (d) { if (d.ok && d.quiz.qs.length) startQuiz(d.quiz); else show('tests'); }); else startQuiz(Q); });
   $('qHome').addEventListener('click', function () { show('tests'); });
   // ---- термины → «Слова» ----
   var TM = null;
@@ -800,4 +853,4 @@ const JS = String.raw`(function () {
   load(function () { if (startTab === 'chat') openChat(); else show(startTab); });
 })();`;
 
-export const STUDY_JS = JS.replace('__ICONS__', JSON.stringify(I)).replace('__TABS_GO__', TABS_GO);
+export const STUDY_JS = JS.replace('__ICONS__', JSON.stringify(I)).replace('__PEN__', JSON.stringify(PEN)).replace('__TABS_GO__', TABS_GO);

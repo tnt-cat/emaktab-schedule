@@ -78,7 +78,7 @@ export const examMethods = {
     const rows = list.slice(0, 12).map((e) => [btn(`🗑 ${e.kind} · ${subjName(e.subj)} ${e.date.slice(8)}.${e.date.slice(5, 7)}`.slice(0, 40), `sr:x:${e.id}`)]);
     // тест к контрольной — в окне «Учёба» (вкладка «Тесты»)
     const base = this.env.APP_URL || (await this.s.get('origin'));
-    if (list.length && base && this.env.AI) rows.push([{ text: '🎯 Тест к контрольной', web_app: { url: `${base.replace(/\/$/, '')}/study?tab=tests` } }]);
+    if (list.length && base && this.env.AI) rows.push([{ text: '🎯 Тест к контрольной', web_app: { url: `${base.replace(/\/$/, '')}/study` } }]); // контрольные — на вкладке ИИ
     rows.push([btn('➕ Добавить', 'sr:add'), ...(this.nosite ? [] : [btn('🔄 Найти в дневнике', 'sr:scan')])]);
     rows.push([btn('◀ Домашка', 'lv:todo')]);
     return { text, markup: kb(rows) };

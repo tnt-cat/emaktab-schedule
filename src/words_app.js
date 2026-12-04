@@ -176,6 +176,7 @@ ${TABS_CSS}
   /* профиль */
   .hero { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 0; }
   .hero .ava { width: 76px; height: 76px; border-radius: 38px; font-size: 32px; }
+  .ava { overflow: hidden; } .ava img { width: 100%; height: 100%; object-fit: cover; display: block; animation: pop .3s; }
   .hero b { font-size: 20px; }
   .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .tile2 { background: var(--card); border-radius: 16px; padding: 12px; display: flex; gap: 10px; align-items: center; }
@@ -370,6 +371,23 @@ export const WORDS_JS = `(function () {
   var all = [], stat = { streak: 0, best: 0, day: { n: 0, ok: 0, add: 0 }, days: [], answers: 0, right: 0 }, today = '';
   var user = (tg.initDataUnsafe && tg.initDataUnsafe.user) || {};
   var name = user.first_name || 'Ты';
+  // аватарка: фото профиля Telegram (бот берёт его сам и отдаёт окну), нет фото — первая буква имени. Держим сутки.
+  var avaUrl = null;
+  try { var av = JSON.parse(localStorage.getItem('ava') || 'null'); if (av && av.u === String(user.id) && Date.now() - av.at < 864e5) avaUrl = av.d; } catch (e) {}
+  function setAva(id) { $(id).innerHTML = avaUrl ? '<img src="' + avaUrl + '" alt="">' : esc(name.charAt(0).toUpperCase()); }
+  function loadAva() {
+    if (avaUrl) return;
+    fetch('/app/ava', { method: 'POST', headers: { 'X-Init-Data': tg.initData }, credentials: 'omit' })
+      .then(function (r) { if (!r.ok) throw 0; return r.blob(); })
+      .then(function (b) {
+        var fr = new FileReader();
+        fr.onload = function () {
+          avaUrl = fr.result; setAva('ava'); setAva('ava2');
+          try { localStorage.setItem('ava', JSON.stringify({ u: String(user.id), at: Date.now(), d: avaUrl })); } catch (e) {}
+        };
+        fr.readAsDataURL(b);
+      }).catch(function () {});
+  }
   function words() { return all.filter(function (w) { return T() ? w.lang === 'tm' && (!tsubj || w.subj === tsubj) : w.lang === lang; }); }
   function fit(n) { return n > 140 ? 16 : n > 80 ? 18 : n > 24 ? 20 : n > 16 ? 24 : n > 10 ? 28 : 32; }
   // живой огонёк: lit — горит (сегодня занимался), иначе потух (серый)
@@ -415,7 +433,7 @@ export const WORDS_JS = `(function () {
     $('sbj').innerHTML = T() && sk.length ? '<button data-s="" class="' + (tsubj ? '' : 'on') + '">Все</button>' + sk.map(function (k) { return '<button data-s="' + esc(k) + '" class="' + (k === tsubj ? 'on' : '') + '">' + esc(k) + ' · ' + subs[k] + '</button>'; }).join('') : '';
     $('sbjL').innerHTML = sk.map(function (k) { return '<option value="' + esc(k) + '">'; }).join('');
     $('toAddT').textContent = T() ? 'Добавить термины' : 'Добавить слова';
-    $('ava').textContent = name.charAt(0).toUpperCase(); $('myName').textContent = name;
+    setAva('ava'); $('myName').textContent = name;
     $('fireN').textContent = stat.streak; $('fire').classList.toggle('off', !doneToday());
     $('fireIc').innerHTML = flame(doneToday(), false);
     $('langCode').textContent = lang.toUpperCase(); $('langName').textContent = LANGS[lang][0];
@@ -436,7 +454,7 @@ export const WORDS_JS = `(function () {
   }
   var calMonth = null; // какой месяц показывает календарь серии ('2026-11')
   function profile() {
-    $('ava2').textContent = name.charAt(0).toUpperCase(); $('myName2').textContent = name;
+    setAva('ava2'); $('myName2').textContent = name;
     var learned = all.filter(function (w) { return w.box >= 5; }).length;
     var acc = stat.answers ? Math.round(stat.right / stat.answers * 100) : 0;
     // серия: огонь горит, если сегодня занимался; число «накручивается»
@@ -505,7 +523,7 @@ export const WORDS_JS = `(function () {
   function load() {
     api({ act: 'list' }, function (d) {
       if (!d.ok) return fail(d.msg || 'Не получилось загрузить слова.');
-      apply(d); home();
+      apply(d); home(); loadAva();
       // из сводки «🔤 Повторить слова» — сразу пак на сегодня (язык, где больше всего пора повторить)
       var q = location.search || '';
       if (/[?&]pack=1/.test(q) && !window.__packed) {

@@ -132,7 +132,8 @@ export const studyMethods = {
       .map((n) => ({ id: n.id, title: n.title, subj: n.subj, at: n.at, kind: n.kind, photos: (n.photos || []).length, hasText: !!(n.text || n.ocr) }));
     const pres = (await this.listPrefix('pres:')).sort((a, b) => b.at - a.at).map((p) => ({ id: p.id, title: p.title, subj: p.subj, at: p.at, n: p.slides.length }));
     const quizzes = (await this.listPrefix('quiz:')).sort((a, b) => b.at - a.at)
-      .map((x) => ({ id: x.id, title: x.title, subj: x.subj, at: x.at, n: x.qs.length, exam: x.exam || null, best: (x.tries || []).reduce((m, t) => Math.max(m, t.ok), -1), tries: (x.tries || []).length }));
+      .map((x) => ({ id: x.id, title: x.title, subj: x.subj, at: x.at, n: x.qs.length, exam: x.exam || null, best: (x.tries || []).reduce((m, t) => Math.max(m, t.ok), -1),
+        tries: (x.tries || []).length, last: x.tries?.at(-1)?.ok ?? -1, miss: (x.miss || []).length }));
     let exams = [];
     try { exams = (await this.exams()).filter((e) => ['СОР', 'СОЧ', 'Контрольная'].includes(e.kind)).slice(0, 10); } catch (e) { /* без контрольных */ }
     return {
@@ -330,12 +331,39 @@ export const studyMethods = {
     return { ok: true, quiz: x, left: r.left };
   },
 
-  async quizResult(id, ok) {
+  // miss — номера вопросов с ошибкой в этой попытке (для «Работы над ошибками»)
+  async quizResult(id, ok, miss) {
     const x = await this.s.get(`quiz:${String(id).slice(0, 20)}`);
     if (!x) return { ok: false };
     x.tries = [...(x.tries || []), { at: Date.now(), ok: Math.max(0, Math.min(x.qs.length, Number(ok) || 0)) }].slice(-20);
+    let m = [];
+    try { m = JSON.parse(miss || '[]'); } catch (e) { /* нет */ }
+    x.miss = [...new Set((Array.isArray(m) ? m : []).map(Number).filter((i) => Number.isInteger(i) && i >= 0 && i < x.qs.length))];
     await this.s.put(`quiz:${x.id}`, x);
     return { ok: true, quiz: x };
+  },
+
+  // «Работа над ошибками» — вопросы, где ошибся в последней попытке каждого теста (ИИ не нужен). → до 15 вопросов
+  async quizMistakes() {
+    const all = (await this.listPrefix('quiz:')).sort((a, b) => a.at - b.at);
+    const qs = [];
+    for (const x of all) for (const i of x.miss || []) if (x.qs[i]) qs.push({ ...x.qs[i], from: { id: x.id, i }, title: x.title });
+    return { ok: true, quiz: { id: 'mist', title: 'Работа над ошибками', qs: qs.slice(0, 15), total: qs.length } };
+  },
+
+  // ответил верно на ошибку — она уходит из «Работы над ошибками». fixed: JSON [{ id, i }]
+  async quizFix(fixed) {
+    let list = [];
+    try { list = JSON.parse(fixed || '[]'); } catch (e) { /* нет */ }
+    const by = {};
+    for (const f of Array.isArray(list) ? list.slice(0, 30) : []) (by[String(f?.id).slice(0, 20)] ||= new Set()).add(Number(f?.i));
+    for (const [id, set] of Object.entries(by)) {
+      const x = await this.s.get(`quiz:${id}`);
+      if (!x?.miss) continue;
+      x.miss = x.miss.filter((i) => !set.has(i));
+      await this.s.put(`quiz:${id}`, x);
+    }
+    return this.studyHome();
   },
 
   // ---------- чат с ИИ (владелец, 05.12: чат — в окне, в боте только разовые вопросы) ----------
@@ -379,7 +407,9 @@ export const studyMethods = {
       case 'pdel': await this.studyDelete('pres:', id); return this.studyHome();
       case 'quiz': { const x = await get('quiz:'); return x ? { ok: true, quiz: x } : { ok: false, msg: 'Тест не найден.' }; }
       case 'qmake': return this.quizMake(b);
-      case 'qres': return this.quizResult(id, b.score);
+      case 'qres': return this.quizResult(id, b.score, b.list);
+      case 'mist': return this.quizMistakes();
+      case 'qfix': return this.quizFix(b.list);
       case 'qdel': await this.studyDelete('quiz:', id); return this.studyHome();
       case 'terms': { // термины для «Слов»: из темы/параграфа или из конспекта
         if (b.noteId) {

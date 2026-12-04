@@ -497,7 +497,7 @@ await bot.handleUpdate(cb('hc')); take();
 // ---------- интерфейс ----------
 await bot.handleUpdate(msg('/start')); c = take();
 const keys = c[0].payload.reply_markup.keyboard.map((r) => r.map((b) => b.text).join('|'));
-check('Клавиатура: Сегодня|Неделя / Профиль|Учёба / Домашка|Настройки', keys.join(' / ') === '📆 Сегодня|🗓 Неделя / 🏫 Профиль|📚 Учёба / 📖 Домашка|⚙️ Настройки');
+check('Клавиатура: Сегодня|Неделя / Профиль / Домашка|Настройки', keys.join(' / ') === '📆 Сегодня|🗓 Неделя / 🏫 Профиль / 📖 Домашка|⚙️ Настройки');
 await bot.handleUpdate(msg('сегодня')); c = take();
 check('Кнопки дней: полное название без даты', kbOf(c[0]).some((b) => b.text === '◀ Суббота') && kbOf(c[0]).some((b) => b.text === 'Вторник ▶'));
 check('Домашка с сайта подписана 🏫', /🏫/.test(text(c[0])));
@@ -2334,8 +2334,12 @@ check('Без сайта: можно записать своё задание', 
   {
     const uiWas = (await bot.settings()).ui;
     await storage.put('settings', { ...(await bot.settings()), ui: 'old' });
-    take(); await bot.handleUpdate(msg('📚 Учёба')); c = take();
-    check('Старые кнопки: есть «📚 Учёба» — открывает меню с окнами', c.some((x) => kbOf(x).some((b) => b.web_app?.url.endsWith('/study'))));
+    const sm = await bot.settingsMenu();
+    check('Старые кнопки: «📚 Учёба» — в ⚙️ Настройках', sm.markup.inline_keyboard.flat().some((b) => b.callback_data === 'lv:study'));
+    take(); await bot.handleUpdate(cb('lv:study')); c = take();
+    check('Старые кнопки: «📚 Учёба» из Настроек открывает меню с окнами', c.some((x) => kbOf(x).some((b) => b.web_app?.url.endsWith('/study'))));
+    await storage.put('settings', { ...(await bot.settings()), ui: 'new' });
+    check('Новые кнопки: в Настройках «Учёбы» нет (она внизу)', !(await bot.settingsMenu()).markup.inline_keyboard.flat().some((b) => b.callback_data === 'lv:study'));
     await storage.put('settings', { ...(await bot.settings()), ui: uiWas });
   }
   // учебник ОГП: «п11 огп» → текст темы
@@ -2350,8 +2354,12 @@ check('Без сайта: можно записать своё задание', 
   r = await bot.studyApi({ act: 'qmake', text: 'п11 огп' });
   check('Учёба: тест к контрольной — вопросы с 4 вариантами из текста учебника', r.ok && r.quiz.qs.length === 3 && r.quiz.qs.every((q) => q.o.length === 4 && q.a >= 0) && /тест из 10/.test(seen.at(-1).q));
   const quizId = r.quiz.id;
-  r = await bot.studyApi({ act: 'qres', id: quizId, score: 2 });
-  check('Учёба: результат теста сохраняется', r.ok && r.quiz.tries.at(-1).ok === 2);
+  r = await bot.studyApi({ act: 'qres', id: quizId, score: 1, list: '[0,2,99]' });
+  check('Учёба: результат теста сохраняется, ошибки запоминаются (лишние номера отброшены)', r.ok && r.quiz.tries.at(-1).ok === 1 && r.quiz.miss.join() === '0,2');
+  let mi = await bot.studyApi({ act: 'mist' });
+  check('Тесты: «Работа над ошибками» — только вопросы с ошибками, без ИИ', mi.ok && mi.quiz.qs.length === 2 && mi.quiz.qs[0].from.id === quizId && mi.quiz.qs[0].o.length === 4);
+  const hm = await bot.studyApi({ act: 'qfix', list: JSON.stringify([{ id: quizId, i: 0 }]) });
+  check('Тесты: ответил верно — ошибка уходит из разбора; на главной у теста видно число ошибок', hm.ok && hm.quizzes.find((x) => x.id === quizId).miss === 1 && (await bot.studyApi({ act: 'mist' })).quiz.qs.length === 1);
   r = await bot.studyApi({ act: 'pmake', text: 'Конституция', n: 6 });
   check('Учёба: презентация — слайды из ответа ИИ, просили 6 слайдов', r.ok && r.pres.slides.length === 2 && /на 6 слайдов/.test(seen.at(-1).q));
   take();
@@ -2426,7 +2434,10 @@ check('Без сайта: можно записать своё задание', 
   check('Окно «Учёба»: шестерёнка (вид вкладки ИИ), выбор модели в чате, контрольные — 5 и листать', /id="gear"/.test(STUDY_HTML) && /id="mSel"/.test(STUDY_HTML) && /aiLayout/.test(STUDY_JS) && /fitSoon/.test(STUDY_JS)
     && STUDY_HTML.indexOf('id="limCard"') < STUDY_HTML.indexOf('data-act="chat"') && STUDY_HTML.indexOf('data-act="chat"') < STUDY_HTML.indexOf('id="acts"') && STUDY_HTML.indexOf('id="acts"') < STUDY_HTML.indexOf('id="soonCard"'));
   check('Окно «Учёба»: метки СОР/СОЧ — мягкие цвета под обе темы, «Контрольная» короче', /\.t-light \.ex \.k \{/.test(STUDY_HTML) && /Контр\./.test(STUDY_JS));
+  check('Окно «Учёба»: ИИ «печатает» карандашом (чат и ожидание), новая кнопка нового чата, «Тесты» — итоги и работа над ошибками без контрольных',
+    /ИИ печатает/.test(STUDY_JS) && /class="scrib"/.test(STUDY_HTML) && /id="chNew"[^>]*>[^]*?M17\.6 3\.4/.test(STUDY_HTML) && /id="tStats"/.test(STUDY_HTML) && /id="tFix"/.test(STUDY_HTML) && !/id="soon2"/.test(STUDY_HTML));
   const { WORDS_HTML, WORDS_JS } = await import('../src/words_app.js');
+  check('Окно «Слова»: аватарка из Telegram (/app/ava), нет фото — буква', /\/app\/ava/.test(WORDS_JS) && /setAva/.test(WORDS_JS));
   check('Окно «Слова»: те же нижние вкладки (Слова выбраны), переход в «Учёбу»', /class="tab on" data-tab="words"/.test(WORDS_HTML) && /location\.replace\('\/study'/.test(WORDS_JS));
   try { new Function(WORDS_JS); check('Окно «Слова»: переключатель «Слова | Термины» и скрипт без ошибок', /id="seg"/.test(WORDS_HTML) && /Термины/.test(WORDS_HTML)); } catch (e) { check(`Окно «Слова»: скрипт (${e.message})`, false); }
 }

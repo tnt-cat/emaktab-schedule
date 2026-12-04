@@ -37,7 +37,7 @@ const BTN = {
 const MAIN_KEYBOARD = {
   keyboard: [
     [{ text: BTN.today }, { text: BTN.week }],
-    [{ text: BTN.profile }, { text: BTN.study }],
+    [{ text: BTN.profile }],
     [{ text: BTN.hw }, { text: BTN.settings }],
   ],
   resize_keyboard: true,
@@ -1000,7 +1000,7 @@ export class BotLogic {
     if (cmd === '/profile' || text === BTN.profile) {
       return void await rich(await this.profileScreen(), this.profileMarkup());
     }
-    if (text === BTN.study) { // «Учёба» в старых кнопках (владелец, 05.12: «в старых кнопках учёбы нету»)
+    if (text === BTN.study) { // старая кнопка «Учёба» (была в старых кнопках 05.12, теперь «Учёба» — в ⚙️ Настройках)
       const sc = await this.studyScreen();
       return void await this.reply(sc.text, sc.markup);
     }

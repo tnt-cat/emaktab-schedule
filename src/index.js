@@ -469,6 +469,21 @@ export default {
       return new Response(STUDY_JS, { headers: { ...SEC_HEADERS, 'Content-Type': 'application/javascript; charset=utf-8' } });
     }
     // окно «Учёба»: фото тетради (тело — сам JPEG, подпись Telegram — в заголовке) и показ фото
+    // аватарка для окон: фото профиля Telegram (ссылка на файл содержит токен бота — отдаём сами байты)
+    if (url.pathname === '/app/ava' && request.method === 'POST') {
+      const who = await checkInitData(request.headers.get('X-Init-Data') || '', env.BOT_TOKEN, 12 * 3600);
+      if (!who || who.expired) return new Response('нет', { status: 403, headers: SEC_HEADERS });
+      const api = env.TG_API || 'https://api.telegram.org';
+      const ph = await fetch(`${api}/bot${env.BOT_TOKEN}/getUserProfilePhotos?user_id=${encodeURIComponent(who.uid)}&limit=1`).then((x) => x.json()).catch(() => null);
+      const sizes = ph?.ok && ph.result?.photos?.[0];
+      if (!sizes?.length) return new Response('нет фото', { status: 404, headers: SEC_HEADERS });
+      const pick = sizes.find((x) => x.width >= 160) || sizes.at(-1);
+      const f = await fetch(`${api}/bot${env.BOT_TOKEN}/getFile?file_id=${encodeURIComponent(pick.file_id)}`).then((x) => x.json()).catch(() => null);
+      if (!f?.ok || !f.result?.file_path) return new Response('нет фото', { status: 404, headers: SEC_HEADERS });
+      const res = await fetch(`${api}/file/bot${env.BOT_TOKEN}/${f.result.file_path}`);
+      if (!res.ok) return new Response('нет фото', { status: 404, headers: SEC_HEADERS });
+      return new Response(res.body, { headers: { ...SEC_HEADERS, 'Content-Type': 'image/jpeg' } });
+    }
     if ((url.pathname === '/app/up' || url.pathname === '/app/img') && request.method === 'POST') {
       const json = (o, status = 200) => Response.json(o, { status, headers: SEC_HEADERS });
       const origin = request.headers.get('Origin');
@@ -519,7 +534,7 @@ export default {
           t: String(body.t || '').slice(0, 2), p: Number(body.p) || 0, x: Number(body.x) || 0, y: Number(body.y) || 0, name: body.name === undefined ? undefined : String(body.name).slice(0, 40),
           keys: Array.isArray(body.keys) ? body.keys.slice(0, 200).map((k) => String(k).slice(0, 60)) : undefined,
           note: body.note === undefined ? undefined : String(body.note).slice(0, 1000), color: String(body.color || '').slice(0, 10), on: !!body.on } : {}),
-        ...(study ? { act: String(body.act || '').slice(0, 10), text: String(body.text || '').slice(0, 1500), id: String(body.id || '').slice(0, 20), hist: String(body.hist || '').slice(0, 12000),
+        ...(study ? { act: String(body.act || '').slice(0, 10), text: String(body.text || '').slice(0, 1500), id: String(body.id || '').slice(0, 20), hist: String(body.hist || '').slice(0, 12000), list: String(body.list || '').slice(0, 3000),
           bookId: String(body.bookId || '').slice(0, 40), noteId: String(body.noteId || '').slice(0, 20), exam: String(body.exam || '').slice(0, 80),
           subj: String(body.subj || '').slice(0, 40), title: String(body.title || '').slice(0, 100), n: Number(body.n) || 0, score: Number(body.score) || 0 } : {}),
       };
