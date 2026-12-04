@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -695,9 +696,9 @@ def chapter_num(t):
 
 
 # начало темы в строке («65-§. Логарифмические уравнения», «§ 12. …», «Тема 3») — конец задания (02.12, Усманов)
-PARA_START = [re.compile(r"^\W{0,2}\d{1,3}\s*(?:[-–]?\s*[§$]\.?|[-–]\s*[$8S53]\.?)\s+(?:[‚,'`’]\s*)?[А-ЯЁA-Z][а-яё]"), re.compile(r"^§\s*\d{1,3}\.?\s+[А-ЯЁA-Z]"),
+PARA_START = [re.compile(r"^\W{0,2}\d{1,3}\s*(?:[-–]?\s*[§$]\.?|[-–]\s*[$8S53]\.?)(?:\s+|(?<=\.))(?:[‚,'`’]\s*)?[А-ЯЁA-Z][а-яё]"), re.compile(r"^§\s*\d{1,3}\.?\s+[А-ЯЁA-Z]"),
               re.compile(r"^(?:ТЕМА|Тема|MAVZU|Mavzu)\s+\d{1,3}\b"),
-              re.compile(r"(?i)^(?:\S{1,3}\s+)?[\W_]{0,8}(?:повторение|вариант|bapuanm|bариант)\s*(?:№|N[oоe]?[sS5]?)?\s*\d{0,3}\W{0,3}$")]  # «Повторение №3», «Вариант №17» (Усманов)
+              re.compile(r"(?i)^(?:\S{1,3}\s+)?[\W_]{0,8}(?:повторение|вари\S{2,4}|bapu\S{2,4}|bари\S{2,4})\s*(?:№|N[oоe]?[sS5]?)?\s*[\dМMО]{0,3}\W{0,3}$")]  # «Повторение №3», «Вариант №17» (Усманов)
 
 
 def find_paras(lines, n):
@@ -852,6 +853,53 @@ def v_rule(im, xa, xb, ya, yb):
     return (a + float(hit.mean())) / W if len(hit) else False  # x черты (доля ширины) или False
 
 
+_HR = {}
+
+
+def h_rules(im):
+    """Длинные горизонтальные черты (≥ 40% ширины): у скана Усманова так кончается тест «Вариант №…» перед новой темой
+    (стр. 13: последнее задание теста забирало заголовок и задания темы под чертой). → [y доли высоты]"""
+    import numpy as np
+    key = (getattr(im, "filename", "") or id(im), im.size)
+    if key in _HR:
+        return _HR[key]
+    g = np.asarray(im.convert("L")) < 140
+    H, W = g.shape
+    out = []
+    for y in range(int(0.03 * H), int(0.97 * H)):
+        row = g[y]
+        if row.mean() < 0.35:
+            continue
+        # самый длинный сплошной (с разрывами ≤ 3 пикселя) отрезок
+        idx = np.nonzero(row)[0]
+        gaps = np.diff(idx) > 4
+        starts = np.concatenate(([0], np.nonzero(gaps)[0] + 1))
+        ends = np.concatenate((np.nonzero(gaps)[0], [len(idx) - 1]))
+        if max(idx[e] - idx[b] for b, e in zip(starts, ends)) >= 0.4 * W and not (out and y / H - out[-1] < 0.004):
+            out.append(y / H)
+    _HR[key] = out
+    return out
+
+
+def rule_top(im, x, y):
+    """Верх вертикальной черты между колонками (x) над y: поднимаемся, пока в столбце (±9 пикселей) есть чернила
+    (разрывы до 3% страницы терпим: скан с пропусками). → y верха"""
+    import numpy as np
+    W, H = im.size
+    k = int(x * W)
+    g = np.asarray(im.convert("L").crop((max(0, k - 9), 0, k + 10, int(y * H) + 1))) < 150  # черта скана косая
+    d = g.any(axis=1)
+    r, gap = len(d) - 1, 0
+    top = r
+    while r >= 0 and gap <= 0.03 * H:
+        if d[r]:
+            top, gap = r, 0
+        else:
+            gap += 1
+        r -= 1
+    return top / H
+
+
 def col_rule(im, ya, yb):
     """Черта между колонками теста (x доли ширины) в полосе ya…yb или False. Длинных вертикальных линий 3 и больше —
     это таблица (Усманов, стр. 11: «12. Используя признаки делимости…»), а не две колонки."""
@@ -863,7 +911,13 @@ def col_rule(im, ya, yb):
     g = np.asarray(im.convert("L").crop((int(0.05 * W), int(ya * H), int(0.95 * W), int(yb * H)))) < 150
     dark = np.nonzero(g.mean(axis=0) >= 0.7)[0]
     groups = 1 + int((np.diff(dark) > 3).sum()) if len(dark) else 0
-    return x if groups <= 2 else False
+    if groups > 2:
+        return False
+    # черта сплошная (с допуском на наклон скана ±2 пикселя) — почти на всю высоту; скобки систем «{» двух пунктов
+    # друг под другом тоже дают «черту», но с разрывом между ними (стр. 68, задание 3: правая часть отрезалась)
+    k = int(x * W) - int(0.05 * W)
+    d = g[:, max(0, k - 2):k + 3].any(axis=1)
+    return x if d.mean() >= 0.88 else False
 
 
 def left_ink(row):
@@ -902,9 +956,14 @@ def ink_down(im, y, col, limit, num_x):
     return (a + end + 2) / H if end else y
 
 
-def ink_up(im, y, col, num_x, right=1.0, gap=0.012):
+def ink_up(im, y, col, num_x, right=1.0, gap=0.012, mine0=True):
     """Скан: над верхом задания (через пустоту ≤ 1,2% страницы) — чернила правее номера на 10% страницы и больше
-    (числитель, степень)? Берём их. Строка, которая начинается у номера, — конец прошлого задания, не наше. → новый верх"""
+    (числитель, степень)? Берём их. Строка, которая начинается у номера, — конец прошлого задания, не наше. → новый верх
+
+    Куски над нами делятся пустыми полосами (≥ 2 строки пикселей). Кусок, который без такой полосы переходит в строку
+    прошлого задания (её начало левее), — знаменатель/индекс той строки (Усманов, стр. 213, 288, 291), не наш числитель;
+    берём только куски ниже последней пустой полосы (стр. 225: «49. Вычислите (1/343)…» — числитель отделён от
+    «E) 0,9<a<1,4» двумя пустыми строками). Одиночная строка «левее» внутри куска (скобка, крапинка) — не начало строки."""
     import numpy as np
     W, H = im.size
     a = max(0, int((y - 0.04) * H))
@@ -915,23 +974,68 @@ def ink_up(im, y, col, num_x, right=1.0, gap=0.012):
     g = np.asarray(im.convert("L").crop((xa, a, xb, b))) < 150
     quiet = max(6, int(0.012 * g.shape[1]))
     own = num_x * W + 0.1 * W - xa
-    top, blank, seen, mine = None, 0, False, True
+    far = right * W + 0.05 * W - xa  # числитель — над своей строкой; правее её конца — чужое (пункты прошлого задания)
+    ink = [g[r].sum() > quiet for r in range(len(g))]
+
+    def lefty(r):  # строка начинается у номера или левее (или уходит правее своей строки)
+        nz = np.nonzero(g[r])[0]
+        return left_ink(g[r]) < own or (len(nz) and nz[-1] > far)
+
+    def line_start(r):  # начало чужой строки: «левее» 3 строки пикселей подряд (не скобка и не крапинка)
+        return all(r - k >= 0 and ink[r - k] and lefty(r - k) for k in range(3))
+
+    first_gap, seg_lo, mixed, pend = 0, 0, 0, 0  # пустых строк до первого куска; его низ; «левых» строк внутри куска
+    top = None  # верх принятых кусков (ниже последней пустой полосы)
+    seg = None  # верх текущего куска
+    blank, mine = 0, mine0
     for r in range(len(g) - 1, -1, -1):
-        if g[r].sum() <= quiet:
+        if not ink[r]:
             blank += 1
             mine = False
-            if (not seen and blank > gap * H) or (seen and blank > 0.006 * H):
+            if seg is not None and blank >= 2:
+                top, seg, mixed, pend = seg, None, 0, 0  # кусок закончился пустой полосой — он наш
+            if (top is None and seg is None and blank > gap * H) or (top is not None and blank > 0.006 * H):
                 break
             continue
-        left = left_ink(g[r])
-        far = right * W + 0.05 * W - xa  # числитель — над своей строкой; правее её конца — чужое (пункты прошлого задания)
-        if left < own or (left >= own and len(np.nonzero(g[r])[0]) and np.nonzero(g[r])[0][-1] > far and not mine):
-            if mine and left < own and abs(left + xa - num_x * W) < 0.04 * W:
-                top = r  # верх своей же строки с номером (её буквы выше, чем говорит распознавание)
+        if lefty(r) and (line_start(r) or seg is None and top is None):
+            # верх своей же строки с номером: её буквы выше, чем говорит распознавание (mine0), или чуть выше цифр
+            # номера («В» в «9. Вычислите» на пару пикселей выше «9») — вплотную к началу, не дальше 0,4% страницы
+            if (mine or (seg is None and top is None and blank == 0 and len(g) - 1 - r < 0.004 * H)) \
+                    and abs(left_ink(g[r]) + xa - num_x * W) < 0.06 * W:
                 continue
-            return y if not seen else (a + top) / H
-        seen, blank, top, mine = True, 0, r, False
-    return (a + top - 2) / H if seen else y
+            if seg is not None and top is None and first_gap <= 0.002 * H and seg_lo - seg >= 0.006 * H and mixed < 2:
+                top = seg  # кусок прямо над цифрами номера (без промежутка) — наш числитель, даже если сверху вплотную
+                # прошлая строка (стр. 152: «9. Вычислите ∛45…» под «E) 2−√2»); знаменатель прошлой строки отделён
+                # от нашей строки промежутком (стр. 213, 288)
+            break  # строка прошлого задания: текущий кусок (без пустой полосы до неё) — её, не наш
+        if lefty(r):
+            pend += 1
+            continue  # одиночная «левая» строка (скобка, крапинка, низ прошлой строки) — верх по ней не двигаем
+        if seg is None and top is None:
+            first_gap, seg_lo = blank, r
+        if seg is not None:  # «левые» строки вперемешку с «правыми» — это строка текста (хвосты букв), не числитель
+            mixed += pend
+        pend = 0
+        blank, mine = 0, False
+        seg = r
+    if top is not None and len(g) - top > 0.006 * H:
+        # числитель — над чертой дроби в своей строке: под куском (по его ширине) в строке номера должна быть черта.
+        # Нет черты — это низ прошлого задания («4) …5 1/3» над «✓9. Сравните:», стр. 25)
+        blk = g[top:]
+        cs = np.nonzero(blk.sum(axis=0) > 0)[0]
+        if len(cs):
+            c0, c1 = int(cs[0]), int(cs[-1])
+            low = np.asarray(im.convert("L").crop((xa + c0, b, xa + c1 + 1, min(H, b + int(0.03 * H))))) < 150
+            best = 0
+            for row in low:
+                run = cur = 0
+                for v in row:
+                    cur = cur + 1 if v else 0
+                    run = max(run, cur)
+                best = max(best, run)
+            if best < max(0.02 * W, 0.4 * (c1 - c0)):
+                return y
+    return (a + top - 2) / H if top is not None else y
 
 
 def num_glyph_top(im, y0, y1, x):
@@ -949,7 +1053,7 @@ def num_glyph_top(im, y0, y1, x):
         xa = xa + int(rule.max()) + 5
         g = np.asarray(im.convert("L").crop((xa, a, xa + int(0.026 * W), b))) < 150
     ink = g.sum(axis=1) >= 2
-    r = 0
+    r, first = 0, None
     while r < len(ink):
         if not ink[r]:
             r += 1
@@ -959,9 +1063,13 @@ def num_glyph_top(im, y0, y1, x):
             gap = 0 if ink[e + 1] else gap + 1
             e += 1
         if e - r + 1 >= 0.006 * H and (a + e) / H > y0 + 0.002:
-            return (a + r) / H
+            if r > 0:
+                return (a + r) / H
+            # чернила начались ещё выше окна — это строка над номером («D) 5  E) ∅» вплотную над «17.», стр. 105):
+            # берём следующие, если есть
+            first = first if first is not None else (a + r) / H
         r = e + 1
-    return None
+    return first
 
 
 def blank_above(im, y, col, lo):
@@ -977,7 +1085,10 @@ def blank_above(im, y, col, lo):
     for r in range(len(ink) - 1, -1, -1):
         if ink[r] <= quiet:
             return (a + r) / H
-    return y
+    # пустой нет (строки вплотную: «E) нет верного ответа.» прямо над «10.», стр. 152) — самая светлая строка,
+    # а не y посреди букв
+    r = len(ink) - 1 - int(np.argmin(ink[::-1]))
+    return (a + r) / H if ink[r] < 0.5 * ink.max() else y
 
 
 def snap_row(im, y, x0=0.0, x1=1.0, reach=0.012, lo=None, hi=None):
@@ -1374,13 +1485,14 @@ def fit_box(im, box, pad=None, mask=None, num_x=None, up=None):
     quiet = max(2, int(0.004 * (x1 - x0)))
     rowink = m[y0:y1, x0:x1].sum(axis=1)
     tot = float(rowink.sum()) or 1.0
-    if y1 < H and m[y1:y1 + 3, x0:x1].sum() >= 2:
+    heavy = 0.1 * float(rowink.max() or 1)  # за рамкой настоящая строка, а не крапинки/хвосты букв (стр. 114: «корня.» срезалось)
+    if y1 < H and m[y1:y1 + 3, x0:x1].sum(axis=1).max(initial=0) >= heavy:
         for k in range(1, min(int(0.015 * H), len(rowink) - 1)):
             if rowink[-k] <= quiet:
                 if rowink[-k:].sum() < 0.15 * tot:
                     y1 -= k - 1
                 break
-    if y0 > 0 and m[max(0, y0 - 3):y0, x0:x1].sum() >= 2:
+    if y0 > 0 and m[max(0, y0 - 3):y0, x0:x1].sum(axis=1).max(initial=0) >= heavy:
         rowink = m[y0:y1, x0:x1].sum(axis=1)
         for k in range(0, min(int(0.015 * H), len(rowink) - 1)):
             if rowink[k] <= quiet:
@@ -1394,6 +1506,12 @@ def fit_box(im, box, pad=None, mask=None, num_x=None, up=None):
     rs = span(reg.sum(axis=1), 0.01 * H, 0.004 * H, 0.007 * H, out(m[max(0, y0 - 4):y0, x0:x1]), out(m[y1:y1 + 4, x0:x1]), 0.01 * H)  # снизу рамка бывает уже своего текста — не трогаем
     if not cs or not rs:
         return box
+    if num_x is not None and rs[0] > 0:  # сверху «отрезанный кусок соседа», а в нём номер задания (стр. 236, «46.» —
+        # строка вплотную под ответами 45) — это начало самого задания
+        a0, a1 = max(0, int(num_x - 0.004 * W)), int(num_x + 0.025 * W)
+        top = m[y0:y0 + rs[0], a0:a1]
+        if top.sum() >= 30:
+            rs = (int(np.nonzero(m[y0:y0 + rs[0], x0:x1].sum(axis=1) >= 2)[0][0]), rs[1])
     bx0, bx1, by0, by1 = x0 + cs[0], x0 + cs[1], y0 + rs[0], y0 + rs[1]
     # номер задания слева — маленький кусок отдельно от текста («1.   Найдите…»), его не считаем крапинкой (Усманов, стр. 266)
     if num_x is not None and x0 <= num_x < bx0:
@@ -2018,6 +2136,539 @@ def gap_x(im, y0, y1, est):
     return (a + best[1]) / W
 
 
+TRAIL = {}  # страница → номера без цифр после последнего номера: [(последний номер, который по счёту после него, x, y)]
+PAGE_FILES = []  # картинки страниц (для find_tasks у сканов: номер, который распознавание не прочитало вовсе)
+
+
+def digit_blob(i, x, y0, y1, w, hmin=0.007):
+    """На странице i в полосе x…x+w между y0 и y1 — чернила размером с номер задания (≥ 0,7% высоты, ≥ 0,8% ширины)?"""
+    import numpy as np
+    from PIL import Image
+    im = Image.open(PAGE_FILES[i - 1]).convert("L")
+    W, H = im.size
+    g = np.asarray(im.crop((int(max(0.0, x) * W), int(y0 * H), int((x + w) * W), int(y1 * H)))) < 150
+    rows = np.nonzero(g.sum(axis=1) >= 2)[0]
+    cols = np.nonzero(g.sum(axis=0) >= 2)[0]
+    ok = len(rows) and len(cols) and rows[-1] - rows[0] >= hmin * H and cols[-1] - cols[0] >= 0.008 * W \
+        and g.sum() >= 0.00004 * W * H
+    return int(g.sum()) if ok else 0  # сколько чернил (больше — вернее номер)
+
+
+def infer_numbers(i, ls, seq, extra=()):
+    """Скан: номер задания не распознан совсем («7.» жирным — на странице только текст «Найдите сумму всех…»;
+    Усманов, стр. 29: задания 1–4 пропали, 6 и 7 — одной вырезкой). Строка с большой буквы там, где у соседних
+    заданий начинается текст после номера, а левее неё, где стоят номера, — чернила высотой с цифру: это задание.
+    Номер — по соседям в порядке чтения (между 6 и 8 одно такое — это 7; перед 5 четыре — 1…4)."""
+    import numpy as np
+    from PIL import Image
+    if not seq or i - 1 >= len(PAGE_FILES):
+        return seq
+    # номера, которые распознаны, но не прошли проверку «подряд» (одинокое «1.»), — опора для счёта, если стоят по порядку
+    base = sorted(seq, key=lambda it: (it[1] >= 0.45, it[2]))
+    for it in sorted(extra, key=lambda it: (it[1] >= 0.45, it[2])):
+        before = [b for b in base if (b[1] >= 0.45, b[2]) < (it[1] >= 0.45, it[2]) and b[0].isdigit()]
+        after = [b for b in base if (b[1] >= 0.45, b[2]) > (it[1] >= 0.45, it[2]) and b[0].isdigit()]
+        n = int(it[0]) if it[0].isdigit() else None
+        near = [b[1] for b in base if (b[1] >= 0.45) == (it[1] >= 0.45)]
+        if n and (not before or int(before[-1][0]) < n) and (not after or n < int(after[0][0])) \
+                and (not near or min(abs(x - it[1]) for x in near) < 0.03):  # у края номеров своей колонки
+            base.append(it[:3])
+            base.sort(key=lambda it: (it[1] >= 0.45, it[2]))
+    anchors = {id(b) for b in base} - {id(b) for b in seq}
+    im = None
+    found, score = [], {}
+    for right in (False, True):
+        mine = [it for it in base if (it[1] >= 0.45) == right and it[0].isdigit()]
+        if len(mine) < 2:
+            continue
+        c = sorted(it[1] for it in mine)[len(mine) // 2]  # край номеров колонки
+        ind = [l[0] - it[1] for it in mine for l in ls if abs(l[1] - it[2]) < 0.008 and 0.02 < l[0] - it[1] < 0.08]
+        if not ind:  # номер и текст распознаны одной строкой — отступ текста по строкам-продолжениям (стр. 75)
+            from collections import Counter
+            cnt = Counter(round((l[0] - c) / 0.005) * 0.005 for l in ls if 0.02 < l[0] - c < 0.08 and (l[0] >= 0.45) == right)
+            if cnt and cnt.most_common(1)[0][1] >= 3:
+                ind = [cnt.most_common(1)[0][0]]
+        indent = sorted(ind)[len(ind) // 2] if ind else None  # где после номера начинается текст
+        for l in ls:
+            if abs(l[0] - c) < 0.045 and re.match(r"^(?:\S{1,3}[.,]|[^\w\s(\[])\s+[А-ЯЁ][а-яё]{2}", l[4].strip()) \
+                    and not re.match(r"^\W{0,2}\d{1,3}[.,]", l[4].strip()) \
+                    and not any(abs(it[2] - l[1]) < 0.015 and abs(it[1] - c) < 0.06 for it in base) \
+                    and digit_blob(i, l[0], l[1], l[3], 0.03, 0.005):
+                found.append((None, c, l[1]))
+                # номер распознан буквами («и. Найдите значение…» вместо «11.», стр. 29) — у такой строки есть и точка,
+                # и слово с большой буквы: она «номернее» строки формулы с чернилами слева («$53» под ней)
+                score[l[1]] = 3 * digit_blob(i, l[0], l[1], l[3], 0.03, 0.005)
+                continue
+            # текст строки распознан как угодно («ычислите (6 33)» — буква съедена), но это не ответ «A)…» и не пункт
+            if indent is None or abs(l[0] - (c + indent)) > 0.02 or re.match(r"^\W{0,2}(?:[A-EА-Е]|\d{1,2})\s?\)", l[4].strip()) or l[3] > 0.95 \
+                    or l[3] - l[1] > 0.04:
+                continue
+            if any(abs(it[2] - l[1]) < 0.015 and abs(it[1] - c) < 0.06 for it in base):
+                continue  # у строки уже есть номер
+            if any(abs((m[1] + m[3]) / 2 - (l[1] + l[3]) / 2) < 0.008 and c - 0.02 < m[0] < l[0] - 0.005
+                   and len(m[4].strip()) > 3 for m in ls):
+                continue  # левее на строке распознан текст — это не место номера («У» вместо «7.» — номер, стр. 49)
+            sc = digit_blob(i, c - 0.006, l[1], l[3], indent - 0.002)
+            if sc:
+                found.append((None, c, l[1]))
+                score[l[1]] = sc
+    def keep(res):  # опорный номер остаётся, только если рядом с ним по счёту есть соседний (n±1)
+        nums = {it[0] for it in res}
+        return [it for it in res if id(it) not in anchors or str(int(it[0]) - 1) in nums or str(int(it[0]) + 1) in nums]
+    if not found:
+        return keep(base)
+    order = sorted(base + found, key=lambda it: (it[1] >= 0.45, it[2]))
+    # между двумя номерами кандидатов больше, чем пропущено (строка с формулой слева тоже дала «чернила»): оставляем
+    # самые «номерные» по количеству чернил (стр. 77: между 43 и 48 — пять кандидатов на четыре номера)
+    kn = [k for k, it in enumerate(order) if it[0] is not None]
+    drop = set()
+    for p, q in zip(kn, kn[1:]):
+        gap = [k for k in range(p + 1, q)]
+        need = int(order[q][0]) - int(order[p][0]) - 1
+        if gap and 1 <= need < len(gap):
+            drop |= set(sorted(gap, key=lambda k: score.get(order[k][2], 0))[:len(gap) - need])
+    order = [it for k, it in enumerate(order) if k not in drop]
+    known = [k for k, it in enumerate(order) if it[0] is not None]
+    out = list(order)
+    for k, it in enumerate(order):
+        if it[0] is not None:
+            continue
+        prev = max((j for j in known if j < k), default=None)
+        nxt = min((j for j in known if j > k), default=None)
+        a = int(order[prev][0]) if prev is not None else 0  # до первого номера страницы — счёт с 1
+        if nxt is None:
+            if prev is not None:  # после последнего номера — решит следующая страница (её первый номер)
+                TRAIL.setdefault(i, []).append((a, k - prev, it[1], it[2]))
+            continue
+        b = int(order[nxt][0])
+        if b > a and b - a - 1 == nxt - (prev if prev is not None else -1) - 1:
+            out[k] = (str(a + k - (prev if prev is not None else -1)), it[1], it[2])  # пропусков ровно столько, сколько номеров
+    return keep([it for it in out if it[0] is not None])
+
+
+def margin_ocr(i, c):
+    """Скан: полоска страницы там, где стоят номера заданий колонки (край c), распознаётся отдельно — без текста рядом
+    номера читаются почти без ошибок (Усманов: «18.», «20.» на стр. 83, «53.» на стр. 78 в общем распознавании
+    пропали или стали «49.», «220.»). → [(цифры, y верха)]"""
+    return _margin_ocr(PAGE_FILES[i - 1], round(c, 3))
+
+
+@lru_cache(maxsize=None)
+def _margin_ocr(img, c):
+    """Две полоски разной ширины (распознавание капризное: в одной «1.» пропало, в другой — «2.»), находки вместе."""
+    from PIL import Image
+    im = Image.open(img).convert("L")
+    W, H = im.size
+    out = []
+    for a, b in ((0.025, 0.05), (0.015, 0.07), (0.035, 0.06), (0.05, 0.05), (0.06, 0.04)):  # разные полоски читают по-разному
+        s = im.crop((max(0, int((c - a) * W)), 0, min(W, int((c + b) * W)), H))
+        s = s.resize((s.width * 2, s.height * 2))
+        path = os.path.join(WORK, f"margin-{os.getpid()}-{threading.get_ident()}.png")
+        os.makedirs(WORK, exist_ok=True)
+        s.save(path)
+        r = subprocess.run(["tesseract", path, "stdout", "--psm", "6", "-l", "eng", "tsv"], capture_output=True, text=True)
+        os.remove(path)
+        for row in r.stdout.splitlines()[1:]:
+            f = row.split("\t")
+            if len(f) < 12 or not f[11].strip():
+                continue
+            # «36.245 …» — номер и сразу формула без пробела: цифры после точки — уже текст задания (стр. 176)
+            m = re.match(r"^[^\w$]{0,2}([\d$SBlI|]{1,4})(?:\.|,(?!\d))", f[11].strip())  # «2,9 см» — дробь, не номер
+            if m and re.search(r"\d", m.group(1)):
+                y = int(f[7]) / 2 / H
+                if not any(abs(y - o[1]) < 0.008 and o[0] == m.group(1) for o in out):
+                    out.append((m.group(1), y))
+    return sorted(out, key=lambda o: o[1])
+
+
+def margin_fits(d, n):
+    """Распознанные в полоске цифры d — это номер n? Точно; с лишним знаком спереди («133.» — 33, «220.» — 20);
+    или одна цифра спутана («49.» — 19, «$7.» — 57). Решает и порядок: номер должен вставать между соседями."""
+    n = str(n)
+    if re.fullmatch(ocr_digits(n), d) or (len(d) == len(n) + 1 and re.fullmatch(ocr_digits(n), d[1:])):
+        return True
+    return len(d) == len(n) >= 2 and sum(a != b for a, b in zip(d, n)) == 1 and d[-1] == n[-1]
+
+
+def margin_pass(out, lines):
+    """Последний проход для сканов: где по счёту номеров не хватает (между 17 и 21; страница без номеров между 102
+    и 17 следующей; после темы задания начались с 3), полоску номеров распознаём отдельно (margin_ocr) и добавляем
+    найденные номера, которые встают по порядку (Усманов, 04.12: 140 страниц с пропусками)."""
+    from PIL import Image
+    pages = sorted(i for i in lines if i - 1 < len(PAGE_FILES))
+    order = lambda it: (it[1] >= 0.45, it[2])  # noqa: E731
+    nums = lambda i: [int(it[0]) for it in sorted(out.get(i, []), key=order) if it[0].isdigit()]  # noqa: E731
+    def last_before(i):  # последний номер прошлой страницы — самый нижний: правая колонка теста бывает над темой
+        for j in range(i - 1, max(0, i - 3), -1):  # на всю ширину (стр. 153: справа «19.», а внизу слева «7.»)
+            its = [it for it in out.get(j, []) if it[0].isdigit()]
+            if its:
+                L = max((it for it in its if it[1] < 0.45), key=lambda it: it[2], default=None)
+                R = max((it for it in its if it[1] >= 0.45), key=lambda it: it[2], default=None)
+                last = R if R and (not L or R[2] >= L[2] - 0.1) else L
+                return int(last[0])
+        return None
+    def first_after(i):
+        for j in range(i + 1, i + 3):
+            if nums(j):
+                return nums(j)[0]
+        return None
+    PR = {}
+    def page_rule(i):  # черта между колонками теста; скан бывает косой — проверяем по кускам высоты
+        if i not in PR:
+            im = Image.open(PAGE_FILES[i - 1])
+            xs = [col_rule(im, a, a + 0.2) for a in (0.1, 0.3, 0.5, 0.7)]
+            xs = [x for x in xs if x]
+            if not xs:  # короткий тест (вариант внизу страницы, стр. 170): два куска по 0,1 подряд
+                ys = [col_rule(im, a / 20, a / 20 + 0.1) for a in range(1, 18)]
+                xs = [x for x, y in zip(ys, ys[1:]) if x and y and abs(x - y) < 0.01]
+            PR[i] = sum(xs) / len(xs) if xs else False
+        return PR[i]
+    RULES = {}
+    def rule_at(i, y):  # черта между колонками на этой высоте (куски по 0,1 страницы; черта бывает косой и с разрывами)
+        if i not in RULES:
+            im = Image.open(PAGE_FILES[i - 1])
+            RULES[i] = [bool(col_rule(im, a / 20, a / 20 + 0.1)) for a in range(20)]
+        k = min(19, max(0, int(y * 20)))
+        return RULES[i][k] or RULES[i][max(0, k - 1)]
+    need = []
+    for i in pages:
+        ns = nums(i)
+        seq = ([last_before(i)] if last_before(i) else []) + ns + ([first_after(i)] if first_after(i) else [])
+        head = any(any(r.match(l[4].strip()) for r in PARA_START) or (len(l[4].strip()) < 60 and block_kind(cyr(l[4].strip()))[0])
+                   for l in lines[i])  # после темы счёт заново —
+        if (not ns and len(lines[i]) >= 12) or head or any(b != a + 1 and b != 1 for a, b in zip(seq, seq[1:])):
+            need.append(i)
+        elif page_rule(i) and not any(it[1] > page_rule(i) for it in out.get(i, [])):
+            need.append(i)  # тест с чертой, а справа от неё ни одного номера (стр. 153: «19.» склеено со строкой слева)  # а номера могли продолжить прошлую тему (стр. 74: «1.»…«9.» после 24-§ стали 35…43)
+    EDGES = {}
+    def edges(i):
+        if i in EDGES:
+            return EDGES[i]
+        its = out.get(i, [])
+        res = []
+        L = [it[1] for it in its if it[1] < 0.45]
+        if L:
+            res.append(min(L))
+        else:
+            xs = [l[0] for l in lines[i] if l[0] < 0.45 and len(l[4].strip()) > 5 and 0.05 < l[1] < 0.95]
+            if xs:
+                res.append(min(xs))
+        R = sorted(it[1] for it in its if it[1] >= 0.45)
+        rl = page_rule(i)
+        if R and not (rl and abs(R[len(R) // 2] - (rl + 0.02)) > 0.04):
+            res.append(R[len(R) // 2])  # не самый левый: номер из склейки строк левее края колонки (стр. 162, 178)
+        elif rl:  # тест с чертой: номера правой колонки стоят сразу за чертой (найденные — мимо, стр. 170)
+            res.append(rl + 0.02)
+        EDGES[i] = res
+        return res
+    for i in need:  # рамка «| 29.» начинается с черты колонок (x 0,43 при черте 0,47) — номер правой колонки (стр. 363)
+        rl = page_rule(i)
+        if rl:
+            out[i] = [(it[0], rl + 0.008) + tuple(it[2:]) if rl - 0.06 <= it[1] < rl else it for it in out.get(i, [])]
+            EDGES.pop(i, None)
+    for i in pages:  # число посреди строки («…её членов равна 18. Найдите…», стр. 209), повторяющее номер страницы, — не номер
+        its = out.get(i, [])
+        out[i] = [it for it in its if not (it[0].isdigit() and not page_rule(i)
+                                          and not any(o is not it and abs(o[1] - it[1]) < 0.03 for o in its)  # одинокий по x
+                                          and any(o is not it and o[0] == it[0] and o[1] < it[1] - 0.1 for o in its)
+                                          and any(l[0] < it[1] - 0.1 and l[2] > it[1] - 0.03 and abs(l[1] - it[2]) < 0.012 for l in lines[i]))]
+    for i in need:  # номер посреди строки двух колонок (склейка «7. Чему было 2,5… 34. Сколько…»): не у края колонки,
+        es = edges(i)  # а повторяет номер с края или ломает порядок своей колонки — ложный (Усманов, стр. 31, 121, 447)
+        its = sorted(out.get(i, []), key=order)
+        if not its:
+            continue
+        keep = []
+        for k, it in enumerate(its):
+            off = it[0].isdigit() and all(abs(it[1] - c) > 0.05 for c in es)
+            if len(es) < 2:  # одна колонка: только номер посреди текста, повторяющий номер с края (стр. 209 «…равна 18.»)
+                if off and it[1] > es[0] + 0.08 and any(o[0] == it[0] for o in its if o is not it):
+                    continue
+                keep.append(it)
+                continue
+            if off:
+                cx = page_rule(i) - 0.06 if page_rule(i) else 0.45  # колонку — по черте («29.» правой колонки на x 0,43, стр. 363)
+                same = [o for o in its if o is not it and (o[1] >= cx) == (it[1] >= cx) and o[0].isdigit()]
+                pv = [int(o[0]) for o in same if o[2] < it[2]]
+                nx = [int(o[0]) for o in same if o[2] > it[2]]
+                n = int(it[0])
+                dup = any(o[0] == it[0] for o in its if o is not it)
+                bad = (pv and nx and not pv[-1] < n < nx[0]) or (pv and not nx and n < pv[-1]) or (nx and not pv and n > nx[0])
+                if dup or bad:
+                    continue
+            keep.append(it)
+        out[i] = keep
+    jobs = [(i, c) for i in need for c in edges(i)]
+    got = dict(zip(jobs, pmap(lambda j: margin_ocr(*j), jobs)))
+    # заголовки, после которых счёт заданий начинается заново: тема, «Вариант №…», и блоки заданий
+    # («Творческая деятельность», «Активизирующие вопросы и задания» — Воспитание 10: там «1. 2. 3.» под каждым блоком)
+    def is_head(t):
+        t = t.strip()
+        return any(r.match(t) for r in PARA_START) or (len(t) < 60 and (block_kind(cyr(t))[0] or re.search(r"(?i)вопросы\s+и\s+задания", t)))
+    HEADS = {i: [l for l in lines[i] if is_head(l[4])] for i in need}
+    def head_after_last(j):  # заголовок варианта/темы внизу прошлой страницы, после её последнего задания (стр. 338)
+        its = sorted(out.get(j, []), key=order)
+        last = order(its[-1]) if its else (False, -1.0)
+        return any(is_head(l[4]) and
+                   ((l[0] >= 0.45) and len(EDGES.get(j, [0])) > 1, l[1]) > last for l in lines.get(j, []))
+    def head_between(i, lo, hi):  # заголовок темы/варианта между двумя местами страницы (в порядке чтения);
+        for l in HEADS.get(i, []):  # заголовок посередине («Вариант №14» над обеими колонками) — для обеих
+            spots = [(False, l[1]), (True, l[1])] if l[0] < 0.5 < l[2] or l[1] < 0.06 or len(edges(i)) < 2 else [(l[0] >= 0.45, l[1])]
+            if any(lo < h < hi for h in spots):
+                return True
+        return False
+    for i in need:  # после темы/варианта полоска читает «1.», «2.», «3.» подряд — так и есть, а найденное раньше
+        if not HEADS.get(i):  # (продолжение прошлых номеров 35…43, лишние 18, 19 из мусора распознавания) заменяем
+            continue  # (Усманов, стр. 74, 274, 352)
+        end = None
+        for c in sorted(edges(i)):
+            col = c >= 0.45
+            hy = [l[1] for l in HEADS[i] if (l[0] < 0.5 < l[2] or l[1] < 0.06 or len(edges(i)) < 2 or (l[0] >= 0.45) == col)]
+            if not hy and end is None:
+                continue
+            y0 = min(hy) if hy else -1
+            low = lambda y: any(re.match(r"^[\W_]{0,3}\S{1,4}[.,]\s*[а-яёa-z]{2}", l[4].strip())  # noqa: E731
+                                for l in lines[i] if abs(l[1] - y) < 0.012 and abs(l[0] - c) < 0.03)  # «5, то значение…» — не номер
+            rd = [(int(d), y) for d, y in got.get((i, c), []) if d.isdigit() and y > y0 + 0.005 and not low(y)]
+            start = 1 if hy else end + 1
+            run = []
+            for n, y in rd:  # повтор («8.» дважды) и мусор («1.» рядом с «11.») пропускаем; новое «1.» — конец
+                if n == (run[-1][0] + 1 if run else start):
+                    run.append((n, y))
+                elif run and n == start:
+                    break
+            if len(run) < 2 or (run[0][1] - y0 > 0.15 and hy):
+                end = None
+                continue
+            # тот же номер рядом уже найден (рамка строки точнее одной из прочтений полоски) — берём его место
+            near = lambda n, y: [it for it in out.get(i, []) if (it[1] >= 0.45) == col and it[0] == str(n) and abs(it[2] - y) < 0.06]  # noqa: E731
+            run = [(n, near(n, y)[0][2] if near(n, y) else y) for n, y in run]
+            lo, hi = min(y for _, y in run) - 0.02, max(y for _, y in run) + 0.02
+            keep = [it for it in out.get(i, []) if (it[1] >= 0.45) != col or not lo <= it[2] <= hi]
+            out[i] = sorted(keep + [(str(n), c, y) for n, y in run], key=order)
+            end = run[-1][0]
+    for i in need:  # номер стоит не на своей строке (рамка строки распознавания неточная): полоска видит его ниже/выше
+        for c in edges(i):  # на 1–5% — переносим туда, иначе вырезка прошлого задания обрывается раньше (стр. 182, 183)
+            rd = [(d, y) for d, y in got.get((i, c), []) if d.isdigit()]
+            its = out.get(i, [])
+            for k, it in enumerate(its):
+                if (it[1] >= 0.45) != (c >= 0.45):
+                    continue
+                at = [y for d, y in rd if d == it[0] and 0.012 < abs(y - it[2]) < 0.05
+                      and not any(re.match(r"^\W{0,2}" + it[0] + r"\s*[.,]\s*\d", l[4].strip())  # «2,1 и 3,3 равно…» — дробь
+                                  for l in lines[i] if abs(l[1] - y) < 0.012 and abs(l[0] - c) < 0.06)]
+                if at and max(at) - min(at) < 0.01 and not any(abs(o[2] - at[0]) < 0.012 for o in its if o is not it):
+                    its[k] = (it[0], c if abs(it[1] - c) > 0.03 else it[1], at[0]) + tuple(it[3:])
+    for i in need:  # номер распознан без первой цифры («6.» вместо «16.», стр. 107), а полоска читает 15., 16., 17. подряд
+        for c in edges(i):
+            rd = [(d, y) for d, y in got.get((i, c), []) if d.isdigit()]
+            its = out.get(i, [])
+            for k, it in enumerate(its):
+                if not it[0].isdigit() or (it[1] >= 0.45) != (c >= 0.45):
+                    continue
+                at = [j for j, (d, y) in enumerate(rd) if abs(y - it[2]) < 0.02 and len(d) > len(it[0]) and d.endswith(it[0])]
+                if len({rd[j][0] for j in at}) != 1:  # три полоски могли прочитать одно и то же
+                    continue
+                j, n = at[0], int(rd[at[0]][0])
+                same = [int(o[0]) for o in its if o is not it and o[0].isdigit() and (o[1] >= 0.45) == (it[1] >= 0.45)]
+                pv = [m for o, m in zip([o for o in its if o is not it and o[0].isdigit() and (o[1] >= 0.45) == (it[1] >= 0.45)], same) if o[2] < it[2]]
+                nx = [m for o, m in zip([o for o in its if o is not it and o[0].isdigit() and (o[1] >= 0.45) == (it[1] >= 0.45)], same) if o[2] > it[2]]
+                if (pv and pv[-1] >= n) or (nx and nx[0] <= n):  # «145.» вместо «45.» (мусор перед номером) — не по порядку
+                    continue
+                if (j > 0 and rd[j - 1][0] == str(n - 1)) or (j + 1 < len(rd) and rd[j + 1][0] == str(n + 1)):
+                    its[k] = (str(n),) + tuple(it[1:])
+    for i in need:
+        cand = []
+        for c in edges(i):
+            for d, y in got.get((i, c), []):
+                if 0.01 < y < 0.96 and not any((it[1] >= 0.45) == (c >= 0.45) and abs(it[2] - y) < 0.02 for it in out.get(i, [])):
+                    # строка-пункт («1) …», «A) …») на этой высоте — не номер задания
+                    row = [l for l in lines[i] if abs(l[1] - y) < 0.012 and abs(l[0] - c) < 0.06]
+                    if row and all(re.match(r"^\W{0,2}(?:[A-EА-Е]|\d{1,2})\s?\)", l[4].strip()) for l in row):
+                        continue
+                    # в строке только формулы (пункты «1) …» с номером, срезанным краем скана, стр. 119) — не задание
+                    near = [l for l in lines[i] if abs(l[1] - y) < 0.012 and c - 0.03 <= l[0] < c + 0.12]
+                    if c < 0.012 and near and not any(re.search(r"[А-Яа-яЁё]{3,}", l[4]) for l in near):
+                        continue
+                    # после номера — слово со строчной («5, то значение…» — продолжение, а не задание)
+                    if any(re.match(r"^[\W_]{0,3}\S{1,4}[.,]\s*[а-яёa-z]{2}", l[4].strip()) for l in row if abs(l[0] - c) < 0.03):
+                        continue
+                    # правая колонка, а строка левой идёт через неё — тут колонок нет (под темой на всю ширину)
+                    # правая колонка — только там, где рядом черта между колонками (под темой на всю ширину колонок нет,
+                    # а строки левой и правой колонки распознавание склеивает — стр. 31, 121)
+                    if c >= 0.45 and not (rule_at(i, y) or rule_at(i, y + 0.06)):  # черта начинается чуть ниже номера
+                        continue
+                    cand.append((d, c, y))
+        if not cand:
+            continue
+        cur = sorted(out.get(i, []), key=order)
+        added = []
+        # тест в две колонки над темой на всю ширину, справа номеров не было: правая колонка продолжает левую
+        # (стр. 153: слева 17, 18, справа «19.»), а не идёт после заданий темы внизу страницы
+        rl = page_rule(i)
+        if rl and not any(it[1] > rl for it in cur):
+            rc = sorted([x for x in cand if x[1] > rl], key=lambda x: x[2])
+            if rc:
+                ends = [l[1] for l in HEADS.get(i, []) if l[0] < 0.5 < l[2] and l[1] > rc[0][2]] + [1.0]
+                left = [it for it in cur if it[0].isdigit() and it[1] < rl and it[2] < min(ends)]
+                n = int(left[-1][0]) + 1 if left else None
+                for d, c, y in rc:
+                    if n is None or y > min(ends):
+                        break
+                    if d == str(n) or margin_fits(d, n):
+                        added.append((str(n), c, y))
+                        n += 1
+                cand = [x for x in cand if not any(abs(x[2] - a[2]) < 0.02 and (x[1] >= 0.45) == (a[1] >= 0.45) for a in added)]
+        # промежутки между известными номерами (и краями страницы: последний номер прошлой, первый следующей)
+        known = [(order(it), int(it[0])) for it in cur if it[0].isdigit()]
+        marks = [((False, -1.0), last_before(i))] + known + [((True, 2.0), first_after(i))]
+        for (ka, a), (kb, b) in zip(marks, marks[1:]):
+            cs = sorted([x for x in cand if ka < order(x) < kb], key=order)
+            if not cs:
+                continue
+            # заголовок темы/варианта в промежутке: до него — продолжение (a+1, a+2…), после — счёт с 1 до b−1
+            hk = [h for h in [(False, l[1]) for l in HEADS.get(i, [])] + [(True, l[1]) for l in HEADS.get(i, [])]
+                  if ka < h < kb and head_between(i, ka, (h[0], h[1] + 0.001))]
+            restart = b is not None and (a is None or b <= a) and (hk or (ka[1] < 0 and head_after_last(i - 1)))
+            hy = (min(hk) if hk else (False, -1.0)) if restart else None  # без нового счёта заголовок не делит
+            parts = []
+            if a is not None and not (b == a + 1 and not restart):  # a и b подряд — пропусков нет
+                before = [x for x in cs if hy is None or order(x) < hy]
+                hi = b if (b is not None and b > a + 1 and not restart) else a + 12
+                parts.append((before, range(a + 1, hi), b is None or b <= a or restart))
+            if restart:
+                parts.append(([x for x in cs if order(x) > hy], range(1, b), False))
+            for xs, rng, tight in parts:
+                if not rng or not xs:
+                    continue
+                # лучшая цепочка: номера растут сверху вниз, у каждого места — свой; больше номеров, потом больше точных;
+                # «открытый» конец (за ним номеров нет) — только подряд от первого (a+1, a+2…)
+                vals = [[(n, d == str(n)) for n in rng if d == str(n) or margin_fits(d, n)] for d, c, y in xs]
+                dp = {}  # (j, n) → (длина, точных, откуда)
+                for j, (d, c, y) in enumerate(xs):
+                    for n, ex in vals[j]:
+                        if tight and n != rng[0]:
+                            cand0 = None
+                        else:
+                            cand0 = (1, int(ex), None)
+                        bestv = cand0
+                        for k in range(j):
+                            if abs(xs[k][2] - y) < 0.02 and (xs[k][1] >= 0.45) == (c >= 0.45):
+                                continue
+                            for m, _ in vals[k]:
+                                if (k, m) in dp and m < n and (not tight or m == n - 1):
+                                    L, E, _f = dp[(k, m)]
+                                    v = (L + 1, E + int(ex), (k, m))
+                                    if bestv is None or v[:2] > bestv[:2]:
+                                        bestv = v
+                        if bestv:
+                            dp[(j, n)] = bestv
+                if dp:
+                    key = max(dp, key=lambda z: dp[z][:2])
+                    while key:
+                        j, n = key
+                        added.append((str(n), xs[j][1], xs[j][2]))
+                        key = dp[key][2]
+        if added:
+            out[i] = sorted(cur + added, key=order)
+    for i in need:  # тема на всю ширину под тестом в две колонки (стр. 13: «3-§… 1. Сократите дроби»): номера под ней
+        if not edges(i):  # по порядку чтения идут после правой колонки — отдельный проход: 1, 2, … до первого номера
+            continue  # следующей страницы
+        for h in HEADS.get(i, []):
+            row = [l for l in lines[i] if abs(l[1] - h[1]) < 0.01]  # название темы распознано двумя кусками
+            if not (min(l[0] for l in row) < 0.5 < max(l[2] for l in row)) or h[1] < 0.06 or any(it[2] > h[1] for it in out.get(i, [])):
+                continue
+            q = first_after(i)
+            c = edges(i)[0]
+            rd = [(d, y) for d, y in got.get((i, c), []) if y > h[1] + 0.005]
+            chain = []
+            for d, y in rd:
+                n = len(chain) + 1
+                if q is not None and n >= q:
+                    break
+                if (d == str(n) or margin_fits(d, n)) and not (chain and y - chain[-1][2] < 0.02):
+                    chain.append((str(n), c, y))
+            out[i] = sorted(out.get(i, []) + chain, key=order)
+    for i in need:
+        struct_fill(i, out, lines[i], edges(i), last_before(i), first_after(i))
+    for i in pages:  # последний номер страницы = первый следующей, а на его строке — пункт «5) 0,55…» (стр. 27): пункт
+        its = sorted(out.get(i, []), key=order)
+        if its and its[-1][0].isdigit() and first_after(i) == int(its[-1][0]) and i + 1 in out:
+            it = its[-1]
+            row = [l for l in lines[i] if abs(l[1] - it[2]) < 0.012 and l[0] < it[1] + 0.1]
+            if row and all(re.match(r"^\W{0,2}\d{1,2}\s?\)", l[4].strip()) for l in row):
+                out[i] = its[:-1]
+    return out
+
+
+def struct_fill(i, out, ls, es, p0, q0):
+    """Скан, номеров не прочитать вовсе (край страницы срезан при сканировании, номер в кружке — Усманов, стр. 89, 97,
+    101): между известными номерами a и b задания — абзацы у края колонки, которые начинаются со слова с большой буквы
+    после конца прошлого абзаца. Берём, только если их ровно столько, сколько не хватает номеров (после темы — 1…b−1)."""
+    if not es:
+        return
+    order = lambda it: (it[1] >= 0.45, it[2])  # noqa: E731
+    item = re.compile(r"^\W{0,2}(?:[A-EА-Еа-еa-e]|\d{1,2})\s?\)")
+    def col(l):
+        c = min(es, key=lambda c: abs(l[0] - c))
+        return c if c - 0.03 <= l[0] <= c + 0.05 else None
+    body = sorted(ls, key=lambda l: (l[0] >= 0.45 and len(es) > 1, l[1]))
+    cands, heads = [], []
+    for k, l in enumerate(body):
+        t = l[4].strip()
+        if any(r.match(t) for r in PARA_START) or (len(t) < 60 and block_kind(cyr(t))[0]):
+            heads.append((l[0] >= 0.45 and len(es) > 1, l[1]))
+            continue
+        c = col(l)
+        if c is None or item.match(t) or l[1] > 0.95:
+            continue
+        word = re.match(r"^[^А-ЯЁа-яёA-Za-z]{0,5}(?:[А-ЯЁ][.,]?\s+)?(?:[А-ЯЁ]{1,2}[а-яё]{2,}|[А-ЯЁ][а-яё]?\s+[а-яё]{2,})", t)
+        # или указание с двоеточием, под которым пункты («(6, Pemure систему неравенств:» — номер в кружке, слово испорчено)
+        task = re.search(r":\W{0,3}(?:\S\W{0,2})?$", t) and not re.search(r"\d\s?\)", t) and re.search(r"[А-Яа-яЁёA-Za-z]{4,}", t) \
+            and re.match(r"^[^A-Za-zА-Яа-яЁё]{0,5}(?:\d|[A-ZА-ЯЁ(])", t)  # «множители:» — хвост прошлой строки
+        if not (word or task):
+            continue
+        if not task and any(item.match(m[4].strip()) and abs(m[0] - l[0]) < 0.006 and 0 < abs(m[1] - l[1]) < 0.06 for m in body):
+            continue  # на одной линии с пунктами «1)…», «2)…» — это пункт «3)если…» («Здесли», стр. 93), не задание
+        prev = [m for m in body[:k] if (m[0] >= 0.45) == (l[0] >= 0.45) and m[1] < l[1] - 0.008]
+        if prev and not task:  # над указанием «…:» часто формулы прошлого задания — их конец не проверить
+            pt = prev[-1][4].strip()
+            if not (re.search(r"[.?:;!)]\W{0,3}$", pt) or item.match(pt) or any(r.match(pt) for r in PARA_START)
+                    or not re.search(r"[А-Яа-яЁё]{3,}", pt)):  # над ним формула — конец прошлого задания
+                continue
+        if any(abs(it[2] - l[1]) < 0.03 and (it[1] >= 0.45) == (c >= 0.45) for it in out.get(i, [])):
+            continue
+        cands.append((c, l[1]))
+    known = [(order(it), int(it[0])) for it in out.get(i, []) if it[0].isdigit()]
+    marks = sorted(known)
+    if p0 is not None:
+        marks = [((False, -1.0), p0)] + marks
+    if q0 is not None:
+        marks = marks + [((True, 2.0), q0)]
+    add = []
+    for (ka, a), (kb, b) in zip(marks, marks[1:]):
+        cs = sorted([c for c in cands if ka < (c[0] >= 0.45, c[1]) < kb], key=lambda c: (c[0] >= 0.45, c[1]))
+        hs = [h for h in heads if ka < h < kb]
+        if not cs:
+            continue
+        if not hs and b > a + 1 and len(cs) == b - a - 1:
+            add += [(str(a + 1 + k), c, y) for k, (c, y) in enumerate(cs)]
+        elif hs:
+            after = [c for c in cs if (c[0] >= 0.45, c[1]) > hs[-1]]
+            before = [c for c in cs if (c[0] >= 0.45, c[1]) < hs[0]]
+            if after and len(after) == b - 1:
+                add += [(str(1 + k), c, y) for k, (c, y) in enumerate(after)]
+                if before and len(hs) == 1 and len(before) <= 5:  # до темы — продолжение прошлых номеров
+                    add += [(str(a + 1 + k), c, y) for k, (c, y) in enumerate(before)]
+    if add:
+        out[i] = sorted(out.get(i, []) + add, key=order)
+
+
+def ocr_digits(n):
+    """Номер для поиска в распознанном тексте скана: «11.» распознаётся как «1f.», «1I.», «l1.» (Усманов, стр. 22)."""
+    alt = {"1": "[1lIi|!fт]", "0": "[0OoОо9]", "5": "[5S$]", "8": "[8B]", "3": "[3З]", "6": "[6б]"}  # «19.» вместо «10.» (стр. 63)
+    return "".join(alt.get(c, c) for c in str(n))
+
+
 def fill_gaps(seq, ls):
     """Скан: номер задания не распознался как задание («27. рт выражения» — слово испорчено, «32.» жирным крупно) —
     между 26 и 28 в той же колонке ищем строку, которая начинается с «27.» / «27,» у края номеров (Усманов, 03.12:
@@ -2028,8 +2679,11 @@ def fill_gaps(seq, ls):
             continue
         lo = a[2]
         for n in range(int(a[0]) + 1, int(b[0])):
+            # первая цифра номера потерялась («5. Число 2400…» вместо «25.», стр. 83): строка чуть правее края номеров
+            short = lambda l: n >= 10 and 0.005 < l[0] - min(a[1], b[1]) < 0.03 and re.match(
+                r"^" + ocr_digits(str(n)[1:]) + r"\s*[.,]\s*[А-ЯЁ][а-яё]{2}", l[4].strip())
             hit = sorted((l for l in ls if lo + 0.008 < l[1] < b[2] - 0.008 and min(abs(l[0] - a[1]), abs(l[0] - b[1])) < 0.045
-                          and re.match(r"^(?:\d\s+)?[^0-9A-Za-zА-Яа-яЁё]{0,3}" + str(n) + r"(?:\s*[.,:;](?:\s*[^\s\d)]|$)|\s+[А-ЯЁA-Z][а-яёa-z]{2})", l[4].strip())), key=lambda l: l[1])
+                          and (short(l) or re.match(r"^(?:\d\s+)?[^0-9A-Za-zА-Яа-яЁё]{0,3}" + ocr_digits(n) + r"(?:\s*[.,:;](?:\s*[^\s\d)]|$)|\s+[А-ЯЁA-Z][а-яёa-z]{2})", l[4].strip()))), key=lambda l: l[1])
             if hit:
                 out.append((str(n), hit[0][0], hit[0][1]))
                 lo = hit[0][1]
@@ -2039,15 +2693,17 @@ def fill_gaps(seq, ls):
         if not mine:
             continue
         a = max(mine, key=lambda it: it[2])
-        n, y = int(a[0]) + 1, a[2]
-        while True:
+        n, y, miss = int(a[0]) + 1, a[2], 0
+        while miss < 2:
+            # перед номером — пометки ученика и мусор распознавания («я 10.», «_W°11.», стр. 25), но не цифра
             hit = sorted((l for l in ls if l[1] > y + 0.008 and abs(l[0] - a[1]) < 0.045
-                          and re.match(r"^[^0-9A-Za-zА-Яа-яЁё]{0,3}" + str(n) + r"\s*[.,:;]\s*[А-ЯЁA-Z][а-яёa-z]", l[4].strip())),
+                          and re.match(r"^(?:\S{0,2}[^\d\s])?\s*" + ocr_digits(n) + r"\s*[.,:;]\s*[А-ЯЁA-Z][а-яёa-z]", l[4].strip())),
                          key=lambda l: l[1])
             if not hit:
-                break
+                n, miss = n + 1, miss + 1  # один номер мог не распознаться вовсе — ищем следующий (его найдёт infer_numbers)
+                continue
             out.append((str(n), hit[0][0], hit[0][1]))
-            n, y = n + 1, hit[0][1]
+            n, y, miss = n + 1, hit[0][1], 0
     out.sort(key=lambda it: (it[1] >= 0.45, it[2]))
     return out
 
@@ -2055,6 +2711,7 @@ def fill_gaps(seq, ls):
 def find_tasks(lines):
     """Начала заданий на страницах: {страница: [(номер, x0, y0)]}."""
     explicit, bare, boxed = {}, {}, {}
+    TRAIL.clear()
     scanned = len(OCR_PAGES & set(lines)) >= 0.8 * max(1, len(lines))
     if scanned:  # скан: склеенные строки двух колонок — на две
         for i in list(lines):  # (те же строки потом берёт crop_tasks)
@@ -2091,6 +2748,15 @@ def find_tasks(lines):
                     row = [l for l in ls if abs((l[1] + l[3]) / 2 - cy) < 0.008 and l[0] > x1]
                     if row and not any(BODY.search(l[4]) for l in row):
                         m = re.fullmatch(r"(\d{1,3})\.", t)
+                if not m and scanned and re.fullmatch(r"\d{1,3}[.,]?", t) and x1 - x0 < 0.05:
+                    # скан: жирный номер распознан отдельным куском («30.», «29» без точки), текст задания — правее
+                    # на той же строке с большой буквы (Усманов, стр. 415: 29–35 были одной вырезкой). Таблицы отсеет
+                    # проверка «номера идут подряд»
+                    cy = (y0 + y1) / 2
+                    nxt = sorted((l for l in ls if abs((l[1] + l[3]) / 2 - cy) < 0.01 and 0 <= l[0] - x1 < 0.06), key=lambda l: l[0])
+                    if nxt and re.match(r"^[А-ЯЁA-Z][а-яёa-z]", nxt[0][4].strip()):
+                        m = re.match(r"(\d{1,3})", t)
+                        t = m.group(1) + ". " + nxt[0][4].strip()
                 if m and re.fullmatch(r"0+(?:\.\d+)?", m.group(1)):
                     m = None  # «0 решим…» — кусок формулы, а не номер
                 # «5 класс», «12 лет» без точки — не задание; без точки берём только номера вида 4.17
@@ -2181,8 +2847,61 @@ def find_tasks(lines):
         seq.sort(key=lambda it: (it[1] >= 0.45, it[2]))  # порядок чтения: левая колонка, потом правая
         if scan:
             seq = fill_gaps(seq, lines[i])
+            seq = infer_numbers(i, lines[i], seq, [it for it in good if id(it) not in ok_ids])
         if len(seq) >= 2 or (len(seq) == 1 and explicit.get(i)):
             out[i] = seq
+    if scan:  # нераспознанные номера в конце страницы: их ровно столько, сколько не хватает до первого номера следующей
+        for i, rest in TRAIL.items():
+            nxt = sorted(out.get(i + 1, []), key=lambda it: (it[1] >= 0.45, it[2]))
+            if not nxt or not nxt[0][0].isdigit() or i not in out:
+                continue
+            a = rest[0][0]
+            # следующая страница начинает счёт заново («1.» новой темы) — после последнего номера идут a+1, a+2…
+            if (int(nxt[0][0]) - a - 1 == len(rest) or int(nxt[0][0]) <= a) and all(r[0] == a for r in rest):
+                out[i] += [(str(a + r[1]), r[2], r[3]) for r in rest]
+                out[i].sort(key=lambda it: (it[1] >= 0.45, it[2]))
+        TRAIL.clear()
+    if scan:  # номер продолжает прошлую страницу («28.» внизу стр. 23 → «29.» вверху стр. 24, дальше новая тема с «1.»):
+        # одиночный номер на странице проверку «подряд» не проходит — сверяем с последним заданием прошлой страницы
+        for i in sorted(lines):
+            prev = [it for it in out.get(i - 1, []) if it[0].isdigit()]
+            if not prev:
+                continue
+            n = int(max(prev, key=lambda it: (it[1] >= 0.45, it[2]))[0]) + 1
+            have = out.get(i, [])
+            # выше первого задания своей колонки (справа «22.» может стоять выше «17.» слева — стр. 30)
+            first = {side: min([it[2] for it in have if (it[1] >= 0.45) == side] + [0.95]) for side in (False, True)}
+            y, added = 0.0, False
+            while True:
+                xs = [it[1] for it in have] + [it[1] for it in prev]  # у края номеров (не «11 ; Lo…» посреди строки, стр. 82)
+                hit = sorted((l for l in lines[i] if y <= l[1] < first[l[0] >= 0.45] - 0.005 and l[0] < 0.6
+                              and min(abs(l[0] - x) for x in xs) < 0.05
+                              and re.match(r"^(?:\S{0,2}[^\d\s])?\s*" + ocr_digits(n) + r"\s*[.,:;/]\s*[А-ЯЁA-Z][а-яёa-z]", l[4].strip())),
+                             key=lambda l: (l[0] >= 0.45, l[1]))
+                if not hit:
+                    break
+                if not any(it[0] == str(n) and abs(it[2] - hit[0][1]) < 0.01 for it in have):  # уже найден — идём дальше
+                    out.setdefault(i, []).append((str(n), hit[0][0], hit[0][1]))
+                    have, added = out[i], True
+                n, y = n + 1, hit[0][1] + 0.005
+            if added:  # дальше по странице — те же поиски, что для обычной (пропущенные, нераспознанные номера)
+                out[i] = infer_numbers(i, lines[i], fill_gaps(sorted(out[i], key=lambda it: (it[1] >= 0.45, it[2])), lines[i]))
+            if i in out:
+                out[i].sort(key=lambda it: (it[1] >= 0.45, it[2]))
+    if scan:  # после всех проходов ещё раз — пропуски между найденными номерами (стр. 83: 24, 26 → «5. Число 2400» — 25)
+        for i in list(out):
+            out[i] = fill_gaps(sorted(out[i], key=lambda it: (it[1] >= 0.45, it[2])), lines[i])
+        # полоски номеров — только у задачников (заданий много на странице, как у Усманова); у учебников с вопросами
+        # в блоках («Воспитание») найденное по полоскам — цифры с карт и пункты текста
+        per = sorted(len(v) for v in out.values() if v)
+        if PAGE_FILES and per and per[len(per) // 2] >= 6:
+            out = margin_pass(out, lines)
+    for i in list(out):  # один номер на одном месте дважды (нашли разные проверки) — одно задание
+        seen = []
+        for it in out[i]:
+            if not any(s[0] == it[0] and abs(s[2] - it[2]) < 0.01 and abs(s[1] - it[1]) < 0.05 for s in seen):
+                seen.append(it)
+        out[i] = seen
     for i, v in explicit.items():
         out.setdefault(i, []).extend(v)
     if sum(len(v) for v in boxed.values()) >= 10:
@@ -2379,6 +3098,78 @@ def pixel_side(im, col, x0, top, bottom):
     return col
 
 
+TASK_HEAD = re.compile(r"^\W{0,2}\d{1,3}\s*[.,]\s*\S")  # строка начинается с номера задания «44. …»
+ITEM_HEAD = re.compile(r"^\W{0,2}(?:\d{1,2}|[A-EА-Еa-zа-я])\s?\)")  # пункт «1)», «A)», «а)»
+
+
+def cont_part(im, ls, items, col, scan, y_from, strict=False):
+    """Продолжение задания в начале колонки/страницы: строки от y_from до первого задания или заголовка в этой
+    колонке («7. Докажите тождество:» внизу страницы, а сами тождества — вверху следующей; Усманов, 04.12).
+    → (y0, y1, первая строка) или None"""
+    def mine(l):  # строка начинается в своей колонке («93.» на x 0,489 при колонке до 0,511 — уже правая, стр. 228)
+        return min(l[2], col[1]) - max(l[0], col[0]) > 0.02 and l[0] < col[1] - 0.04
+    cand = sorted((l for l in ls if l[1] >= y_from and mine(l) and l[3] < 0.93), key=lambda l: l[1])
+    nxt = [t for t in items if col[0] - 0.02 <= t[1] < col[1] - 0.05 and t[2] >= y_from]
+    stop = min([t[2] for t in nxt] + [0.93])
+    if scan and nxt:  # рамка строки «66.» у скана выше цифр — граница по самим цифрам (знаменатели «395 1/6» над ней — наши)
+        t = min(nxt, key=lambda t: t[2])
+        g = num_glyph_top(im, t[2], t[2] + 0.04, t[1])
+        stop = max(stop, g - 0.002) if g else stop
+    for l in cand:
+        t = cyr(l[4].strip())
+        if l[0] < col[0] - 0.03 and not strict and scan and not (l[0] < 0.5 < l[2] and l[0] > 0.1):
+            continue  # скан: строка склеена с левой колонкой — её начало («17. Упростите…») не про эту колонку
+        if any(rx.match(t) for rx in PARA_START) or SECTION.match(t) or re.match(r"^\W{0,3}\d{1,3}\s*[.,;/]\s*[А-ЯЁA-Z][а-яё]", t) or (
+                len(re.sub(r"[^A-Za-zА-Яа-яЁё]", "", t)) >= 6 and re.sub(r"[^A-Za-zА-Яа-яЁё]", "", t).isupper()):
+            stop = min(stop, l[1])
+            break
+    part = [l for l in cand if l[1] < stop - 0.004]
+    # числитель дроби следующего задания прямо над его строкой (стр. 171→172: «0,215 − 1,6·0,215» над «29.») — не наше
+    while scan and part and stop < 0.93 and stop - part[-1][3] < 0.008 and not re.search(r"[А-Яа-яЁё]{3,}", part[-1][4]) \
+            and part[-1][2] - max(part[-1][0], col[0]) < 0.25 and not re.search(r"[A-EА-Е]\s?\)", part[-1][4]):
+        part.pop()
+    # (строка, склеенная распознаванием с левой колонкой, начинается чужим «1. Если…» — по ней не судим)
+    if not part or (TASK_HEAD.match(part[0][4].strip()) and not (scan and part[0][0] < col[0] - 0.03)) or part[-1][3] - part[0][1] > (0.6 if scan else 0.45):
+        return None
+    if strict and any(l[0] < col[0] - 0.02 for l in part):
+        return None  # правая колонка: строка во всю ширину сверху — это не продолжение левой колонки (стр. 29)
+    lim = blank_above(im, min(stop, 0.95), col, part[-1][1] + 0.7 * (part[-1][3] - part[-1][1]))
+    y1 = min(lim, part[-1][3] + 0.006)
+    if scan:  # формулы без строк распознавания — по чернилам, до следующего задания
+        y1 = ink_down(im, y1, col, lim, col[0])
+    y0 = blank_above(im, part[0][1], col, max(0.0, part[0][1] - 0.012))
+    return (y0, y1, part[0]) if y1 - y0 > 0.01 else None
+
+
+def unfinished(own_text, first, scan=False):
+    """Задание оборвано краем колонки/страницы, а first — его продолжение? Последняя строка задания кончается
+    на «:», «?», «,» (или вовсе без знака у скана), а продолжение начинается с пункта «1)»/«A)», с маленькой буквы
+    или с формулы (без слов)."""
+    t = first[4].strip()
+    head = own_text[-1].strip() if own_text else ""
+    if ITEM_HEAD.match(t) or re.match(r"^[^А-ЯЁA-Z\d]*[а-яёa-z]", t) or not BODY.search(t):
+        return True
+    if re.match(r"^\W{0,2}\d{1,2}\s?[а-яёa-z’'`]{1,2}[’'`]?\s", t):  # пункт «1)» у скана распознан как «1a’» (стр. 212)
+        return True
+    if scan and own_text and not re.search(r"[.?!)»]\W{0,3}$", head) and not re.search(r"\d\s*\)", head) \
+            and re.search(r"[А-Яа-яЁё]{3,}\W{0,3}$", head):
+        return True  # скан: последняя строка — оборванная фраза («…если будут», стр. 227)
+    return bool(re.search(r"[:?,]\W{0,3}$", head))  # «выражений: |» — хвост мусора скана
+
+
+def stack(path, im2, box2, up=None):
+    """К вырезке path снизу — кусок box2 со страницы im2 (продолжение задания)."""
+    from PIL import Image
+    box2 = fit_box(im2, box2, up=up)
+    a = Image.open(path).convert("RGB")
+    b = im2.convert("RGB").crop(box2)
+    gap = max(8, a.height // 40)
+    c = Image.new("RGB", (max(a.width, b.width), a.height + gap + b.height), "white")
+    c.paste(a, (0, 0))
+    c.paste(b, (0, a.height + gap))
+    c.save(path, quality=88)
+
+
 def crop_tasks(pages, lines, tasks):
     """Вырезает каждое задание (от его начала до следующего в той же колонке). → [(страница, номер, файл)]"""
     from PIL import Image
@@ -2429,8 +3220,7 @@ def crop_tasks(pages, lines, tasks):
                     gtop[id(it)] = (g, blank_above(im, g - 0.002, c, g - 0.012))
                     # числитель дроби над строкой номера («3. Вычислите: ∛−16+…/∛−250», стр. 152) — тоже это задание:
                     # конец прошлого — над ним
-                    # (только вплотную: знаменатель прошлого задания отделён промежутком — стр. 213, 288, 291)
-                    ftop[id(it)] = ink_up(im, gtop[id(it)][1], c, it[1], it[1] + 0.45, gap=0.003)
+                    ftop[id(it)] = ink_up(im, gtop[id(it)][1], c, it[1], it[1] + 0.45, mine0=False)
         for it in items:
             n, x0, y0 = it[0], it[1], it[2]
             typ = it[3] if len(it) > 3 else None
@@ -2443,11 +3233,17 @@ def crop_tasks(pages, lines, tasks):
             nxt_any = min([t[2] for t in items if t[2] > y0 + 0.005] + [0.93])
             span = [l for l in ls if y0 - 0.002 <= l[1] < nxt_any and (l[0] < split) == (x0 < split)]
             in_col = cols and not any(l[0] < split - 0.03 and l[2] > split + 0.03 for l in own + span)
+            if scan and in_col:  # скан: «две колонки» — только если в другой колонке рядом есть свои задания, иначе это
+                # пункты сеткой («1) {…  2) {…  3) {…», стр. 69 — правые пункты отрезались)
+                in_col = any((t[1] >= split - 0.01) != (x0 >= split - 0.01) and y0 - 0.2 < t[2] < nxt_any + 0.05 for t in items)
             split = page_split
             if scan:  # тест в две колонки с чертой между ними: распознавание склеивает строки колонок — делим по черте
                 # (черта длинная — на 20% страницы; скобки систем «{», стоящие друг под другом, — короче)
                 ra = max(0.03, min(y0 + 0.005, 0.75))
-                rule = col_rule(im, ra, ra + 0.2) or col_rule(im, max(0.03, y0 - 0.1), max(0.03, y0 - 0.1) + 0.2)
+                rule = col_rule(im, ra, ra + 0.2) or col_rule(im, max(0.03, y0 - 0.1), max(0.03, y0 - 0.1) + 0.2) \
+                    or (y0 > 0.2 and col_rule(im, y0 - 0.18, y0 + 0.012)) \
+                    or next((x for x in (col_rule(im, a, a + 0.1) for a in [y0 - 0.095 + 0.015 * k for k in range(7)] if 0.02 <= a <= 0.87) if x), None)
+                # (последнее задание теста над темой — стр. 153; короткий тест внизу страницы — стр. 170)
                 if rule and x0 - 0.01 <= rule < x0 + 0.03:  # рамка строки начинается с самой черты («_| 21.») — номер правее
                     x0 = rule + 0.006
                 if not (rule and abs(rule - x0) > 0.005):
@@ -2463,11 +3259,16 @@ def crop_tasks(pages, lines, tasks):
                 col = (rule + 0.006, 1.0)  # правее черты — без неё и без хвостов левой колонки
             side = lambda x: (not in_col) or ((x >= thr) == right_side)  # noqa: E731
             col_ls = [l for l in ls if side(l[0])]
+            if scan and rule and right_side:  # строки левой и правой колонки распознавание склеивает в одну (стр. 31:
+                # «A)-9 B)8 C)9 … A)9 B)4 C)6») — для правого задания такая строка тоже своя
+                col_ls += [(rule + 0.006,) + tuple(l[1:]) for l in ls if l[0] < rule < l[2] - 0.03 and l not in col_ls]
             # задание другой колонки, строка которого идёт через всю ширину (алгебра 10, стр. 103: «30. Найдите сумму…»
             # под колонками) — тоже конец этого задания
             wide = [t for t in items if not side(t[1]) and t[2] > y0 + 0.005 and any(
-                abs(l[1] - t[2]) < 0.01 and abs(l[0] - t[1]) < 0.03 and l[0] < split - 0.03 and l[2] > split + 0.03 for l in ls)]
-            same = [t for t in items if side(t[1]) and t[2] > y0 + 0.005] + wide
+                abs(l[1] - t[2]) < 0.01 and abs(l[0] - t[1]) < 0.03 and l[0] < split - 0.03 and l[2] > split + 0.03 for l in ls)] \
+                if not (scan and rule) else []  # у скана с чертой «строка через всю ширину» — склейка двух колонок (стр. 31)
+            # у скана рамка «| 9.» начинается с черты колонок — такое задание тоже в правой колонке (стр. 152: 8 и 9)
+            same = [t for t in items if (side(t[1]) or (scan and rule and right_side and abs(t[1] - rule) < 0.03)) and t[2] > y0 + 0.005] + wide
             stops = [ftop.get(id(t), t[2]) for t in same] + [h[0] for h in heads if h[0] > y0 + 0.01 and side(h[3])] \
                 + [l[1] for l in col_ls if l[1] > y0 + 0.01 and SECTION.match(l[4].strip())] \
                 + [l[1] for l in ls if l[1] > y0 + 0.01 and l[2] > col[0] and l[0] < col[1] and any(rx.match(cyr(l[4].strip())) for rx in PARA_START)] \
@@ -2475,14 +3276,19 @@ def crop_tasks(pages, lines, tasks):
                    and block_kind(re.match(r"([^.:]{4,50})[.:]", l[4].strip()).group(1))[0]] \
                 + [l[1] for l in ls if l[1] > y0 + 0.02 and len(l[4]) <= 45 and min(l[2], col[1]) - max(l[0], col[0]) > 0.05  # заголовок ЗАГЛАВНЫМИ («СТОРОНЫ ОБЯЗАТЕЛЬСТВ») — новый раздел
                    and re.match(r"^[^0-9A-Za-zА-Яа-яЁё]{0,2}[A-Za-zА-Яа-яЁё]", l[4].strip())  # не мусор формул скана «1) V0.0; BE 2 DENT:»
+                   and (not scan or (re.search(r"[А-ЯЁ]{5,}", l[4]) and not re.search(r"[)?;]", l[4])))  # и ответов «ACY, BEC? СУ» (стр. 50)
                    and len(re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4])) >= 6 and re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4]).isupper()]
+            if scan:  # длинная горизонтальная черта под заданием — конец теста/раздела (стр. 13)
+                stops += [y for y in h_rules(im) if y > y0 + 0.01]
             # упражнение со значком (русский язык 10: цветной квадрат слева, текст правее) — новое задание
             stops += [l[1] for l in col_ls if y0 + 0.01 < l[1] < (min(stops) if stops else 0.93) and l[0] > x0 + 0.1
                       and icon_left(im, max(col[0], x0 - 0.03), l[0] - 0.01, l[1])]
             stop = min(stops) if stops else 0.93
             # конец задания — где кончается его сплошной текст (не тянуть до низа страницы с картинками)
             last = max([l[3] for l in col_ls if abs(l[1] - y0) < 0.006] or [y0 + 0.02])
-            for l in sorted([l for l in col_ls if y0 + 0.004 < l[1] < stop - 0.003 and l[3] < 0.93], key=lambda l: l[1]):
+            # мусор у края скана («=», «:» — точки корешка, стр. 124) не строка: из-за него «строка левее номера — конец»
+            for l in sorted([l for l in col_ls if y0 + 0.004 < l[1] < stop - 0.003 and l[3] < 0.93
+                             and len(re.sub(r"[^\w]", "", l[4])) >= 2], key=lambda l: l[1]):
                 if l[1] - last > 0.035 or l[0] < x0 - 0.06:  # разрыв или строка заметно левее номера (не красная строка) — конец
                     break
                 last = max(last, l[3])
@@ -2499,6 +3305,11 @@ def crop_tasks(pages, lines, tasks):
             if scan and not (stops and y_end >= stop - 0.002):
                 # предел — пустая строка пикселей над следующим заданием (его буквы выше рамки распознавания)
                 lim = blank_above(im, min(stop, 0.975), col, y_end) if stops else 0.975  # номер страницы ниже — уберёт fit_box
+                if not stops:  # последнее задание колонки: всё, что ниже в колонке до низа страницы, — его (пункты 2)–6)
+                    # после большого промежутка, стр. 25: «12. Вычислите: 1)…»), кроме номера страницы
+                    below = [l for l in col_ls if l[1] > y_end - 0.002 and l[3] < 0.96 and not re.fullmatch(r"\W*\d{1,3}\W*", l[4].strip())]
+                    if below:
+                        y_end = max(y_end, min(lim, max(l[3] for l in below) + 0.004))
                 y_end = ink_down(im, y_end, col, lim, x0)
             # уперлись в начало следующего задания: рамка его строки у скана ниже настоящих букв (Усманов: верх «60.»
             # на 15 пикселей выше, чем говорит распознавание) — поднимаемся до ближайшей пустой строки пикселей
@@ -2525,18 +3336,22 @@ def crop_tasks(pages, lines, tasks):
             over = [l[3] for l in ls if not side(l[0]) and l[2] > col[0] + 0.02 and l[3] <= y0 + 0.002 and l[1] < y0 - 0.006]
             if over and max(over) > lo:
                 lo = min(max(over), hi)
-            top = snap_row(im, (lo + hi) / 2, *col, lo=lo, hi=hi)
+            # верх по цифрам номера у скана — уже пустая строка пикселей; «подровнять» её snap_row нельзя: он уходил
+            # на пиксель от букв, и fit_box принимал строку «9. Вычислить:» за отрезанный край соседа (Усманов, стр. 8)
+            top = ftop[id(it)] if scan and id(it) in gtop and lo == hi else snap_row(im, (lo + hi) / 2, *col, lo=lo, hi=hi)
             if scan:  # числитель дроби выше строки номера («1. Вычислите: дробь») — распознавание его не видит
                 own_line = [l for l in ls if abs(l[1] - y0) < 0.012 and l[0] < x0 + 0.05]
-                up = ink_up(im, top, col, x0, max([l[2] for l in own_line] or [col[1]]))
+                up = ink_up(im, top, col, x0, max([l[2] for l in own_line] or [col[1]]), mine0=id(it) not in gtop)
                 # но не заголовок над заданием («Повторение №3», «65-§. …»)
-                hd = [l for l in ls if up - 0.01 <= l[3] <= y0 + 0.006 and l[1] < y0 - 0.004 and any(rx.match(cyr(l[4].strip())) for rx in PARA_START)]
+                hd = [l for l in ls if up - 0.01 <= l[3] <= y0 + 0.03 and l[1] < y0 - 0.004 and any(rx.match(cyr(l[4].strip())) for rx in PARA_START)]
                 for h in list(hd):  # вторая строка заголовка темы («…тригонометрических функций») — тоже заголовок
                     nx = [l for l in ls if l is not h and -0.012 <= l[1] - h[3] < 0.012 and l[1] > h[1] + 0.008 and l[1] < y0 - 0.004 and l[0] > col[0] + 0.1 and not re.match(r"^\W{0,2}\d", l[4].strip())]
                     hd += nx[:1]
                 hd = [l[3] for l in hd]
                 cand = max(hd) + 0.002 if hd else None  # низ заголовка; если его рамка налезает на цифры номера — верх по цифрам
                 gb = gtop.get(id(it), (1.0, cand))
+                if hd and id(it) not in gtop and cand > y0 - 0.003:  # рамка заголовка налезает на строку задания (стр. 60:
+                    gb = (y0 - 0.003, blank_above(im, y0 - 0.001, col, y0 - 0.012))  # «1. Преобразуйте…» срезалось сверху)
                 top = max(up, cand if cand <= gb[0] else gb[1]) if hd else up
             # справа от «промежутка» — пункты «2)», «5)» того же задания (сеткой), а не другая колонка (Усманов, 03.12)
             # или (скан, задания с номерами) правее нет ни одного другого задания — значит, правее его же пункты
@@ -2554,7 +3369,10 @@ def crop_tasks(pages, lines, tasks):
             items_row = sum(len(re.findall(r"(?<![\d,.])\d{1,2}\s?\)", l[4])) >= 2 for l in own) >= max(1, len(own) // 3)
             if i in OCR_PAGES and not items_row:  # у текстового слоя строки точные — там хватает side_bounds (а таблицы с пустыми клетками давали ложный «промежуток»)
                 narrow = pixel_side(im, col, x0, top, y_end)
-                if narrow != col and not beside(narrow):
+                # у скана задачника пустой промежуток справа — между пунктами сеткой («1) {…  2) {…», стр. 68, 69),
+                # если правее нет другого задания рядом по высоте
+                if narrow != col and not beside(narrow) and not (scan and not any(
+                        t is not it and t[1] >= narrow[1] - 0.02 and top - 0.05 < t[2] < y_end + 0.02 for t in items)):
                     col = narrow
             box = (int(col[0] * W), max(0, int(top * H)), int(col[1] * W), min(H, int(y_end * H)))
             if box[3] - box[1] < 20:
@@ -2571,6 +3389,56 @@ def crop_tasks(pages, lines, tasks):
             if keep_crop("t", f"стр{i}-{n}", im, box, path, inside, cut, quality=88,
                          num_x=int(x0 * W), up=0.006 if scan else None):
                 out.append((i, n, path, typ))
+                # последнее задание колонки упёрлось в низ, а продолжение — вверху соседней колонки или следующей
+                # страницы (Усманов, 04.12: «7. Докажите тождество:», «36. Найдите значение выражений:» — без примеров)
+                # (или последнее задание левой колонки теста кончается над темой на всю ширину — стр. 153: «18. Упростите
+                # выражение:» внизу левой колонки, а само выражение — вверху правой)
+                t_stops = [ftop.get(id(t), t[2]) for t in same if t not in wide]  # задание кончилось не на задании, а на теме
+                last_in_col = in_col and not right_side and stops and (not t_stops or min(t_stops) > stop + 0.005)
+                if (not stops and y_end > 0.8) or (scan and rule and last_in_col):
+                    own_text = [l[4] for l in sorted(inside, key=lambda l: l[1]) if l[4] != "задание"]
+                    more = None
+                    if in_col and not right_side and (any(t[1] >= split - 0.01 for t in items) or (scan and rule)):  # левая → верх правой
+                        c2 = (split + 0.002, 1.0)
+                        # правая колонка начинается там же, где левая (верх колонок — по первому заданию левой;
+                        # у скана с чертой — по верху черты: строки колонок там склеены распознаванием)
+                        top_l = min([t[2] for t in items if t[1] < split] + [y0])
+                        y_from = max(0.02 if scan else 0.06, top_l - 0.03)
+                        hd = []
+                        if scan and rule:
+                            y_from = max([0.02, rule_top(im, rule, y0) - 0.005] + [h + 0.003 for h in h_rules(im) if h < y0])  # не выше черты над тестом (стр. 222)
+                            c2 = (rule + 0.006, 1.0)
+                            # заголовок варианта над колонками («Вариант №16», распознан как «ран №16») — ниже него
+                            hd = [l[3] for l in ls if y_from - 0.005 <= l[1] < y0 and l[0] < rule < l[2] and l[2] - l[0] < 0.4
+                                  and not re.search(r"\d\s*[.,]\s*[А-ЯЁ]", l[4])]
+                            if hd:
+                                y_from = max(y_from, max(hd) - 0.008)  # рамки скана налезают: первая строка колонки начинается раньше
+                        r = cont_part(im, ls, items, c2, scan, y_from, strict=not (scan and rule))
+                        if r and scan and rule and hd:  # верх — не выше заголовка варианта
+                            r = (max(r[0], max(hd) + 0.001), r[1], r[2])
+                        first_r = min([t[2] for t in items if t[1] >= split - 0.01] + [1.0])
+                        # продолжение — над первым заданием правой колонки (у скана с чертой строки колонок склеены
+                        # распознаванием — текст не проверить; что вверху правой колонки до её задания, то и продолжение)
+                        if r and r[1] <= first_r + 0.015 and (unfinished(own_text, r[2], scan) or (scan and rule)):
+                            more = (im, (int(c2[0] * W), int(r[0] * H), W, int(r[1] * H)))
+                    elif i < len(pages) and i + 1 in lines:  # → верх следующей страницы (её первая колонка)
+                        im2 = Image.open(pages[i])
+                        ls2 = lines[i + 1]
+                        sp2 = min([l[0] for l in ls2 if l[0] > 0.45] or [0.5]) - 0.008
+                        first2 = min([t[2] for t in tasks.get(i + 1, [])] + [0.5])
+                        # две колонки — только если строки вверху страницы (до первого задания) не идут через середину
+                        c2 = (0.0, sp2) if two_columns(ls2) and not any(
+                            l[1] < first2 and l[0] < sp2 - 0.03 and l[2] > sp2 + 0.03 for l in ls2) else (0.0, 1.0)
+                        if scan:
+                            rl = col_rule(im2, 0.03, 0.23)
+                            if rl:
+                                c2 = (0.0, rl - 0.004)
+                        r = cont_part(im2, ls2, tasks.get(i + 1, []), c2, scan, 0.0 if scan else 0.06)
+                        if r and unfinished(own_text, r[2], scan):
+                            more = (im2, (int(c2[0] * im2.width), int(r[0] * im2.height), int(c2[1] * im2.width), int(r[1] * im2.height)))
+                    if more:
+                        stack(path, *more, up=0.006 if scan else None)
+                        log(f"  продолжение задания стр{i}-{n} — {'правая колонка' if more[0] is im else f'стр. {i + 1}'}")
     log("заданий вырезано:", len(out))
     return out
 
@@ -3134,6 +4002,7 @@ def main():
     progress(60, "ищу задания")
     search_n = journal_search(search, len(pages), name)
     notes = structure_notes(paras, heads, parts, lines, para_kind, len(pages))
+    PAGE_FILES[:] = pages
     numbered = find_tasks(lines)
     icons, samples = icon_tasks(pages, lines)
     kind = "numbers"

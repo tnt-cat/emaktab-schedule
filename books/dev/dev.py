@@ -80,6 +80,7 @@ def load(tag):
     book.OCR_PAGES.update(d.get("ocr", []))
     book.WORK = work(tag)
     pages = sorted(glob.glob(f"{work(tag)}/p/p-*.jpg"), key=lambda f: int(re.search(r"-(\d+)\.jpg$", f).group(1)))
+    book.PAGE_FILES[:] = pages  # find_tasks у сканов смотрит в картинки (номер, который не распознан)
     return lines, d.get("offset", 0), pages
 
 
