@@ -2711,6 +2711,7 @@ def fill_gaps(seq, ls):
 def find_tasks(lines):
     """Начала заданий на страницах: {страница: [(номер, x0, y0)]}."""
     explicit, bare, boxed = {}, {}, {}
+    lone = []  # крупный номер отдельным куском (английский) — решаем после, по краю колонки упражнений всей книги
     TRAIL.clear()
     scanned = len(OCR_PAGES & set(lines)) >= 0.8 * max(1, len(lines))
     if scanned:  # скан: склеенные строки двух колонок — на две
@@ -2729,6 +2730,14 @@ def find_tasks(lines):
                 if len(right) == 1 and re.match(r"^[A-ZА-ЯЁ]", right[0][4].strip()) and re.search(r"[.!?:]$", right[0][4].strip()) \
                         and len(right[0][4]) <= 80 and not any(abs((m[1] + m[3]) / 2 - cy) < 0.008 and m[0] > right[0][2] + 0.01 for m in ls):
                     boxed.setdefault(i, []).append((t, x0, y0))
+                    continue
+            # английский 10, стр. 24: крупный номер упражнения отдельным куском («1», правее «Match the photos…» — та же
+            # строка, но справа на ней ещё вторая колонка, поэтому это не «номер в квадрате»)
+            if re.fullmatch(r"\d{1,2}", t) and x1 - x0 < 0.03 and y1 - y0 >= 0.022:
+                cy = (y0 + y1) / 2
+                right = sorted((m for m in ls if abs((m[1] + m[3]) / 2 - cy) < 0.012 and 0.003 < m[0] - x1 < 0.03), key=lambda m: m[0])
+                if right and re.match(r"^[A-Z][a-z]+\s+\w", right[0][4].strip()):
+                    lone.append((i, (t, x0, y0, False, True)))
                     continue
             # «…the words in / Exercise 1 or its opposite.» — ссылка, перенесённая на новую строку, а не заголовок упражнения
             above = [m for m in ls if m[1] < y0 - 0.006 and -0.006 < y0 - m[3] < 0.012 and abs(m[0] - x0) < 0.06 and m[2] - m[0] > 0.25]  # строка того же абзаца
@@ -2762,9 +2771,18 @@ def find_tasks(lines):
                 # «5 класс», «12 лет» без точки — не задание; без точки берём только номера вида 4.17
                 # «4 Read the descriptions…» (английский: номер упражнения без точки, дальше слово с большой буквы)
                 if m and ("." in m.group(1) or re.match(r"^\d{1,3}\s*[.)]", t) or re.match(r"^\d{1,3},\s+[А-ЯЁ][а-яё]{2}", t)
-                          or re.match(r"^\d{1,2}\s+[A-Z][a-z]{2,}", t)):
+                          or re.match(r"^\d{1,2}\s+[A-Z][a-z]+\b", t)):  # «5 Do the quiz…» — слово из 2 букв тоже
                     bare.setdefault(i, []).append((m.group(1), x0, y0, bool(re.match(r"^\d{1,3}\s*\)", t)),
-                                                   bool(re.match(r"^\d{1,2}\s+[A-Z][a-z]{2,}", t))))
+                                                   bool(re.match(r"^\d{1,2}\s+[A-Z][a-z]+\b", t))))
+    # отдельный крупный номер — упражнение, только если стоит там же, где номера «4 Read…» по всей книге (край колонки);
+    # нумерованные абзацы текста и вопросы викторины («3» на 0,054, «4» на 0,29 — английский 10, стр. 94, 50) — нет
+    if lone:
+        from collections import Counter
+        xs = Counter(round(it[1], 2) for v in bare.values() for it in v if len(it) > 4 and it[4])
+        top = [x for x, c in xs.most_common(3) if c >= 10]
+        for i, it in lone:
+            if any(abs(it[1] - x) < 0.008 for x in top):
+                bare.setdefault(i, []).append(it)
     # оглавление и указатели («16. Архаизмы ..... 187») — не задания
     def listing_page(ls):  # строк «название … номер страницы» много и это большая часть страницы (не таблица с цифрами)
         k = sum(1 for l in ls if re.search(r"[A-Za-zА-Яа-яЁё]{3}.*[\s.…]\d{1,3}\s*$", l[4].strip()) and l[2] > 0.6)
@@ -3126,7 +3144,8 @@ def cont_part(im, ls, items, col, scan, y_from, strict=False):
     part = [l for l in cand if l[1] < stop - 0.004]
     # числитель дроби следующего задания прямо над его строкой (стр. 171→172: «0,215 − 1,6·0,215» над «29.») — не наше
     while scan and part and stop < 0.93 and stop - part[-1][3] < 0.008 and not re.search(r"[А-Яа-яЁё]{3,}", part[-1][4]) \
-            and part[-1][2] - max(part[-1][0], col[0]) < 0.25 and not re.search(r"[A-EА-Е]\s?\)", part[-1][4]):
+            and part[-1][2] - max(part[-1][0], col[0]) < 0.25 and not re.search(r"[A-EА-Е]\s?\)", part[-1][4]) \
+            and not re.search(r"\d\s*;\s*\d", part[-1][4]):  # «120; 241; 108; 128; 270.» — хвост списка чисел (стр. 13→14)
         part.pop()
     # (строка, склеенная распознаванием с левой колонкой, начинается чужим «1. Если…» — по ней не судим)
     if not part or (TASK_HEAD.match(part[0][4].strip()) and not (scan and part[0][0] < col[0] - 0.03)) or part[-1][3] - part[0][1] > (0.6 if scan else 0.45):
@@ -3168,6 +3187,48 @@ def stack(path, im2, box2, up=None):
     c.paste(a, (0, 0))
     c.paste(b, (0, a.height + gap))
     c.save(path, quality=88)
+
+
+VOCAB_HEAD = re.compile(r"^(?:\S{0,2}\s)?VOCABULARY$")
+
+
+def vocab_crops(pages, lines, tasks):
+    """Английский: раздел VOCABULARY (заголовок крупно, под ним упражнение со словами в рамке) → вырезка от заголовка
+    до конца первого упражнения под ним. Владелец, 04.12: «стр 24 vocab — и он вот те слова даёт». → {стр: [файл]}
+    Конец — следующее упражнение или заголовок раздела (GRAMMAR…) в той же колонке, или разрыв больше 3,5%
+    (дальше фото с буквами A–H — их подписи не строки)."""
+    from PIL import Image
+    os.makedirs(f"{WORK}/t", exist_ok=True)
+    out = {}
+    for i, ls in sorted(lines.items()):
+        for h in ls:
+            if not (VOCAB_HEAD.match(h[4].strip()) and h[3] - h[1] >= 0.022):
+                continue  # «VOCABULARY» в тексте, в оглавлении и «VOCABULARY, PAGE 12» в конце книги — не раздел
+            # край правой колонки — x, с которой начинаются хотя бы 2 строки (не «.’» после пропуска на 0,453, стр. 30)
+            xs = [l[0] for l in ls if l[0] > 0.45]
+            split = min([x for x in xs if sum(1 for y in xs if abs(y - x) < 0.006) >= 2] or [0.5]) - 0.008
+            right = h[0] >= split
+            col = (split, 1.0) if right else (0.0, split)
+            mine = sorted((l for l in ls if (l[0] >= split) == right and l[1] > h[3] - 0.004
+                           and len(re.findall(r"[A-Za-z]", l[4])) >= 2), key=lambda l: l[1])
+            first = [t for t in tasks.get(i, []) if (t[1] >= split) == right and h[1] < t[2] < h[1] + 0.08]
+            f_y = min(t[2] for t in first) if first else h[3]
+            stops = [t[2] for t in tasks.get(i, []) if (t[1] >= split) == right and t[2] > f_y + 0.005]
+            stops += [l[1] for l in mine if l[1] > f_y + 0.01 and re.fullmatch(r"[A-Z][A-Z &’'-]{3,}", l[4].strip())]
+            end = min(stops + [0.95])
+            bottom, last = h[3], h[3]
+            for l in mine:
+                if l[1] >= end - 0.002 or l[1] - last > 0.035:
+                    break
+                bottom, last = max(bottom, l[3]), l[3]
+            im = Image.open(pages[i - 1])
+            W, H = im.size
+            bottom = min(bottom + 0.012, max(bottom + 0.003, end - 0.004))  # не залезть в строку следующего упражнения
+            box = (int(col[0] * W), max(0, int((h[1] - 0.01) * H)), int(col[1] * W), min(H, int(bottom * H)))
+            path = f"{WORK}/t/v-{i}-{len(out.get(i, []))}.jpg"
+            im.crop(box).convert("RGB").save(path, quality=88)
+            out.setdefault(i, []).append(path)
+    return out
 
 
 def crop_tasks(pages, lines, tasks):
@@ -3279,7 +3340,9 @@ def crop_tasks(pages, lines, tasks):
                    and (not scan or (re.search(r"[А-ЯЁ]{5,}", l[4]) and not re.search(r"[)?;]", l[4])))  # и ответов «ACY, BEC? СУ» (стр. 50)
                    and len(re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4])) >= 6 and re.sub(r"[^A-Za-zА-Яа-яЁё]", "", l[4]).isupper()]
             if scan:  # длинная горизонтальная черта под заданием — конец теста/раздела (стр. 13)
-                stops += [y for y in h_rules(im) if y > y0 + 0.01]
+                # (одиночная: черты таблицы идут часто — стр. 13, №12 «заполните таблицу» обрезался до одной строки)
+                hr = h_rules(im)
+                stops += [y for y in hr if y > y0 + 0.01 and not any(0 < abs(y - z) < 0.08 for z in hr)]
             # упражнение со значком (русский язык 10: цветной квадрат слева, текст правее) — новое задание
             stops += [l[1] for l in col_ls if y0 + 0.01 < l[1] < (min(stops) if stops else 0.93) and l[0] > x0 + 0.1
                       and icon_left(im, max(col[0], x0 - 0.03), l[0] - 0.01, l[1])]
@@ -4008,6 +4071,7 @@ def main():
     kind = "numbers"
     if prefer_icons(numbered, icons):
         numbered, kind = icons, "icons"  # задания отмечены значками, а не номерами
+    vocab = vocab_crops(pages, lines, numbered) if kind == "numbers" else {}
     crops = crop_tasks(pages, lines, numbered)
     while not page_job.done():  # страницы ещё грузятся — показываем, сколько
         progress(62 + 13 * page_done[0] / max(1, len(pages)), f"загружаю страницы {page_done[0]}/{len(pages)}")
@@ -4025,6 +4089,13 @@ def main():
             if fid is None:
                 continue
             tasks.setdefault(str(i), []).append([str(num), fid] + ([typ] if typ is not None else []))
+    vocab_ids = {}
+    if vocab:
+        flat = [(i, f) for i, fs in sorted(vocab.items()) for f in fs]
+        for (i, _), fid in zip(flat, upload([f for _, f in flat])):
+            if fid:
+                vocab_ids.setdefault(str(i), []).append(fid)
+        log("разделов VOCABULARY:", len(flat))
     # части параграфов: начало/конец посреди страницы, блок «Вопросы и задания»
     pfiles = crop_parts(pages, parts, lines) if parts else []
     para_crops = {}
@@ -4076,7 +4147,7 @@ def main():
         log("коллаж не вышел:", e)
     fids = save_fids()
     report({"id": BOOK_ID, "ok": True, "fids": fids, "collage": col, "name": name, "size": size, "asset": asset, "pages": ids, "sha": sha, "squeeze": squeeze,
-            "offset": offset, "paras": paras, "tasks": tasks, "taskKind": kind, "icons": icon_list, "paraKind": para_kind, "paraCrops": para_crops, "paraAlias": alias, "paraTitles": para_titles(paras, heads, lines), "structNotes": len(notes) + search_n, "library": shelf, "title": title,
+            "offset": offset, "paras": paras, "tasks": tasks, "vocab": vocab_ids or None, "taskKind": kind, "icons": icon_list, "paraKind": para_kind, "paraCrops": para_crops, "paraAlias": alias, "paraTitles": para_titles(paras, heads, lines), "structNotes": len(notes) + search_n, "library": shelf, "title": title,
             "failedPages": failed_pages, "failedTasks": failed_tasks, "search": send_search(search)})
     review_sheets(name)  # после отчёта: бот уже ответил, листы — только для ИИ
 

@@ -749,6 +749,12 @@ check('Посторонний текст с «стр» — не книга', !c.
   await bot.handleUpdate(msg('рус п3 для размышления')); c = take();
   check('В теме такого блока нет — так и пишет, страниц не шлёт', /блока «Для размышления» нет/.test(text(c[0])) && !photosOf(c).length);
   check('«💡 Как спросить» подсказывает «п2 для размышления»', /п2 для размышления/.test(bot.bookCardHtml(await storage.get(`book:${bid}`))));
+  // «стр 24 vocab» (английский, 05.12): раздел VOCABULARY страницы — заголовок и упражнение со словами
+  await storage.put(`book:${bid}`, { ...cur, vocab: { [4 + (cur.offset || 0)]: ['V4'] } }); // стр. 4 в книге = файл 4 + сдвиг
+  await bot.handleUpdate(msg('рус стр 4 vocab')); c = take();
+  check('«стр 4 vocab» → раздел Vocabulary страницы', photosOf(c).join() === 'V4' && /Vocabulary/.test(c[0].payload.caption || ''));
+  await bot.handleUpdate(msg('рус стр 3 vocabulary')); c = take();
+  check('На странице раздела нет — так и пишет', /Vocabulary нет/.test(text(c[0])) && !photosOf(c).length);
   await storage.put(`book:${bid}`, cur);
 }
 await bot.handleUpdate(msg('химия стр 4')); c = take();
@@ -904,7 +910,7 @@ check('Нет книги по предмету — так и пишет', /кн�
   check('…«↩️ Отменить «не то»» — строка ушла из отчёта и с GitHub, ждать комментария перестал',
     !!undo && (await storage.get('bntlog')).length === 1 && /лит стр 2 №4/.test(wmd2) && !/лит ч1 п2/.test(wmd2) && (await storage.get('state'))?.step !== 'bk_wrong', wmd2);
   for (const k of ['vos1', 'lit1', 'lit2']) await storage.delete(`book:${k}`);
-  // окно «Вырезки»: владелец сам отмечает плохие вырезки по папкам (books/review.js)
+  // окно «Вырезки»: владелец сам отмечает плохие вырезки по папкам книги (books/review.js)
   {
     const { reviewToken, reviewTokenOk } = await import('../books/review.js');
     const tk = await reviewToken('T0K');
@@ -913,40 +919,52 @@ check('Нет книги по предмету — так и пишет', /кн�
       && !(await reviewTokenOk('T0K', tk, Date.now() + 13 * 3600e3)));
     await storage.put('book:rv1', { id: 'rv1', name: 'm.pdf', title: 'Математика', asset: 77, pages: ['Q1', 'Q2', 'Q3'], offset: -2, paras: { 1: [1, 2] },
       tasks: { 1: [['1', 'TA1'], ['2', 'TA2']], 2: [['3', 'TA3']] }, paraCrops: { 1: { head: 'H1', q: ['QQ1'], x: { think: [['XX1', 'XX2']] }, tail: 'E1' } } });
+    await storage.put('book:rv2', { id: 'rv2', name: 'b.pdf', title: 'Биология', pages: ['Z1'], tasks: { 1: [['1', 'ZA1']] } });
+    // старые общие папки (04.12) — к книге своих вырезок
+    await storage.put('cropmarks', { folders: [{ id: '1', name: '1' }], items: { 'rv1:t:1:0': { key: 't:1:0', t: 't', p: 1, s: 3, n: '1', f: 'TA1', b: 'rv1', fd: '1', at: 1 } } });
     let r = await bot.reviewApi({ act: 'list' }, 'T0K');
     const rv = r.books?.find((b) => b.id === 'rv1');
-    check('Вырезки: список книг — вырезки всех видов посчитаны, PDF есть', r.ok && rv?.crops === 8 && rv.pdf && rv.pages === 3 && !!r.token && !r.folders.length, JSON.stringify(rv));
+    check('Вырезки: список книг — вырезки всех видов, темы, страницы, PDF', r.ok && rv?.crops === 8 && rv.topics === 1 && rv.pdf && rv.pages === 3 && rv.marked === 1 && !!r.token, JSON.stringify(rv));
     r = await bot.reviewApi({ act: 'book', b: 'rv1' }, 'T0K');
-    check('Вырезки: книга — задания со страницей «как в книге» (сдвиг)', r.ok && r.items.find((x) => x.key === 't:2:0')?.s === 4 && r.items.some((x) => x.key === 'x:1:think:1' && x.f === 'XX2'));
-    r = await bot.reviewApi({ act: 'mark', b: 'rv1', key: 't:1:0', fd: 'new' }, 'T0K');
-    const r2 = await bot.reviewApi({ act: 'mark', b: 'rv1', key: 't:1:1', fd: 'new' }, 'T0K');
-    const r3 = await bot.reviewApi({ act: 'mark', b: 'rv1', key: 't:2:0', fd: '1' }, 'T0K');
-    check('Вырезки: новая папка сама называется по номеру (1, 2), можно класть в готовую', r.fd === '1' && r2.fd === '2' && r3.fd === '1'
-      && r3.folders.find((f) => f.id === '1')?.n === 2 && r3.folders.map((f) => f.name).join() === '1,2');
-    r = await bot.reviewApi({ act: 'mark', b: 'rv1', t: 'm', p: 2, x: 0.3, y: 0.62, fd: '2' }, 'T0K');
+    check('Вырезки: книга — страница «как в книге» (сдвиг), у вопросов и концов тем тоже есть страница', r.ok && r.items.find((x) => x.key === 't:2:0')?.s === 4
+      && r.items.find((x) => x.key === 'x:1:think:1')?.p === 1 && r.items.find((x) => x.key === 'e:1')?.p === 2 && r.folders[0]?.n === 1 && r.marks['t:1:0']?.fd === '1');
+    r = await bot.reviewApi({ act: 'mark', b: 'rv1', key: 't:1:1', fd: 'new', note: 'верх срезан' }, 'T0K');
+    const r2 = await bot.reviewApi({ act: 'mark', b: 'rv2', key: 't:1:0', fd: 'new' }, 'T0K');
+    const r3 = await bot.reviewApi({ act: 'mark', b: 'rv1', keys: ['t:2:0', 'h:1'], fd: r.fd, note: 'тоже' }, 'T0K');
+    const f2 = r.folders.find((f) => f.id === r.fd);
+    check('Вырезки: папки у каждой книги свои, номер — по порядку в книге, цвет по кругу, комментарий новой папки — её общий',
+      f2?.name === '2' && f2.color === 'orange' && f2.note === 'верх срезан' && r2.folders.length === 1 && r2.folders[0].name === '1'
+      && r3.keys.length === 2 && r3.folders.find((f) => f.id === r.fd).n === 3, JSON.stringify([r.folders, r2.folders]));
+    r = await bot.reviewApi({ act: 'mark', b: 'rv1', t: 'm', p: 2, x: 0.3, y: 0.62, fd: r.fd }, 'T0K');
     check('Вырезки: «нет задания» — место на странице', r.ok && (await bot.reviewApi({ act: 'book', b: 'rv1' }, 'T0K')).miss.some((m) => m.p === 2 && m.y === 0.62)
-      && !(await bot.reviewApi({ act: 'mark', b: 'rv1', t: 'm', p: 9, x: 0.3, y: 0.6, fd: '2' }, 'T0K')).ok);
-    r = await bot.reviewApi({ act: 'rename', fd: '1', name: 'Верх срезан' }, 'T0K');
-    const fl = await bot.reviewApi({ act: 'folder', fd: '1' }, 'T0K');
-    check('Вырезки: переименовать папку потом; в папке — вырезки из книг', r.folders[0].name === 'Верх срезан' && r.folders[0].id === '1' && fl.list.length === 2 && fl.list.every((x) => x.title === 'Математика'));
-    check('Вырезки: непустую папку не удалить', !(await bot.reviewApi({ act: 'delfolder', fd: '1' }, 'T0K')).ok);
+      && !(await bot.reviewApi({ act: 'mark', b: 'rv1', t: 'm', p: 9, x: 0.3, y: 0.6, fd: r.fd }, 'T0K')).ok);
+    r = await bot.reviewApi({ act: 'fedit', b: 'rv1', fd: f2.id, name: 'Дроби', color: 'blue', note: 'верх дроби срезан' }, 'T0K');
+    const fl = await bot.reviewApi({ act: 'folder', b: 'rv1', fd: f2.id }, 'T0K');
+    check('Вырезки: папку — переименовать, цвет, общий комментарий; в папке — вырезки с комментариями',
+      r.folders.find((f) => f.id === f2.id)?.name === 'Дроби' && r.folders.find((f) => f.id === f2.id).color === 'blue' && fl.list.length === 4 && fl.list.some((x) => x.note === 'тоже'));
+    check('Вырезки: непустую папку не удалить', !(await bot.reviewApi({ act: 'delfolder', b: 'rv1', fd: f2.id }, 'T0K')).ok);
+    await bot.reviewApi({ act: 'seen', b: 'rv1', keys: ['t:1:0', 't:1:1', 't:1:0'] }, 'T0K');
+    await bot.reviewApi({ act: 'bm', b: 'rv1', key: 't:1:1', on: true }, 'T0K');
+    r = await bot.reviewApi({ act: 'book', b: 'rv1' }, 'T0K');
+    check('Вырезки: просмотренные и метка «досюда проверил» запоминаются', r.seen.length === 2 && r.bm.join() === 't:1:1'
+      && (await bot.reviewApi({ act: 'bm', b: 'rv1', key: 't:1:1', on: false }, 'T0K')).bm.length === 0);
     server.gh.length = 0;
-    r = await bot.reviewApi({ act: 'sync' }, 'T0K');
+    r = await bot.reviewApi({ act: 'sync' , b: 'rv1' }, 'T0K');
     const put = server.gh.find((g) => g.method === 'PUT' && /checks\/books\/crops\.md/.test(g.path));
     const md = put && Buffer.from(put.body.content, 'base64').toString();
-    check('Вырезки: отметки для ИИ — checks/books/crops.md по папкам', r.synced && /Папка Верх срезан \(№1\) — 2/.test(md) && /стр\. 3 \(файл 1\), №1/.test(md) && /место x 0\.3, y 0\.62/.test(md), md);
+    check('Вырезки: отметки для ИИ — checks/books/crops.md по книгам и папкам, с комментариями', r.synced && /Математика \(`rv1`\) · папка Дроби — 4/.test(md)
+      && /> верх дроби срезан/.test(md) && /стр\. 4 \(файл 2\), №3 \| тоже/.test(md) && /место x 0\.3, y 0\.62/.test(md) && /Биология \(`rv2`\) · папка 1 — 1/.test(md), md);
     server.gh.length = 0;
-    await bot.reviewApi({ act: 'sync' }, 'T0K');
+    await bot.reviewApi({ act: 'sync', b: 'rv1' }, 'T0K');
     check('Вырезки: без новых отметок второй раз на GitHub не пишет', !server.gh.some((g) => g.method === 'PUT'));
-    await bot.reviewApi({ act: 'unmark', b: 'rv1', key: 't:1:1' }, 'T0K');
-    check('Вырезки: убрать отметку; пустую папку — удалить', (await bot.reviewApi({ act: 'delfolder', fd: '2' }, 'T0K')).ok === false
-      && (await bot.reviewApi({ act: 'unmark', b: 'rv1', key: 'm:2:30:62' }, 'T0K'), (await bot.reviewApi({ act: 'delfolder', fd: '2' }, 'T0K')).folders.length === 1));
+    await bot.reviewApi({ act: 'unmark', b: 'rv2', key: 't:1:0' }, 'T0K');
+    check('Вырезки: убрать отметку; пустую папку — удалить', (await bot.reviewApi({ act: 'delfolder', b: 'rv2', fd: r2.fd }, 'T0K')).folders.length === 0);
     const hadOrigin = await storage.get('origin');
     if (!hadOrigin) await storage.put('origin', 'https://bot.test');
     check('Вырезки: в меню книг — кнопка окна «🔍 Проверить вырезки»', (await bot.booksMenu()).markup.inline_keyboard.flat().some((b) => b.web_app?.url.endsWith('/review')));
     if (!hadOrigin) await storage.delete('origin');
     check('Вырезки: PDF для окна — файл книги в релизе', (await bot.reviewAsset('rv1'))?.asset === 77 && !(await bot.reviewAsset('нет')));
-    await storage.delete('book:rv1'); await storage.delete('cropmarks');
+    for (const k of ['book:rv1', 'book:rv2', 'cropmarks', 'cropseen:rv1', 'cropbm:rv1']) await storage.delete(k);
   }
   // /test: имитация двух частей из настоящей литературы
   await storage.put('book:litR', { id: 'litR', name: 'lit.pdf', title: 'Литература - 10 класс (2022)', asset: 55, pages: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12'], offset: 0, target: tg(lit),

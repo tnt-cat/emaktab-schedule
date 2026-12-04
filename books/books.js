@@ -16,12 +16,12 @@ const CHANNEL_HELP = 'Как подключить канал:\n1. Создай �
 export const BOOKS_LIMIT = 2 * 1024 ** 3; // 2 ГБ на все книги
 // Версия обработки книг (book.py, rules.py, library.py). Поменял обработку — подними: после выкладки бот САМ
 // перечитает все книги (тихо, одно сообщение в конце), владельцу не нужно жать «🔄 Обновить все книги».
-export const BOOK_V = '04.12';
+export const BOOK_V = '05.12';
 // Какие книги перечитать при этой версии (владелец, 30.11: «не запускай проверку всех книг, а только тех, с которыми
 // следует поработать; все — только когда накопились задачи, и предупреждать меня»). Пусто — все книги.
 // 29.11-t: упражнения-формулы — алгебра и геометрия. 30.11: конец темы без колонтитула — биология (жалоба «не то»);
 // остальные книги получат это при следующем общем перечитывании.
-export const BOOK_V_ONLY = ['mx23o2lowcv'];
+export const BOOK_V_ONLY = ['mx1nlcstxo9', 'mx23o2lowcv'];
 // каналов для картинок (основной + дополнительные): Telegram ограничивает скорость в каждом канале отдельно
 export const MAX_CHANNELS = 10;
 const TG_LIMIT = 20 * 1024 * 1024;        // столько бот может скачать из Telegram
@@ -84,8 +84,9 @@ const KW = [
 ];
 const QWORD = /^(?:вопрос\S*|savol\S*)$/;
 // Блоки-чтение темы (book.py: rules.NAMED): «п2 для размышления», «п3 сокровищница мудрости»
-export const XBLOCKS = { think: 'Для размышления', wise: 'Сокровищница мудрости' };
-const XWORD = [['think', /^(?:размышлен\S*|размышля\S*)$/], ['wise', /^(?:сокровищ\S*|мудрост\S*)$/]];
+export const XBLOCKS = { think: 'Для размышления', wise: 'Сокровищница мудрости', vocab: 'Vocabulary' };
+// «стр 24 vocab» (английский, 04.12): раздел VOCABULARY страницы — заголовок и упражнение со словами (book.py: vocab_crops)
+const XWORD = [['think', /^(?:размышлен\S*|размышля\S*)$/], ['wise', /^(?:сокровищ\S*|мудрост\S*)$/], ['vocab', /^(?:vocab\S*|вокаб\S*|словар\S*)$/]];
 const RANGE_WORD = /^(?:по|до)$/;
 const STOP = new Set(['для', 'язык', 'яз', 'языку', 'тили', 'tili', 'книга', 'книги', 'книгу', 'книге', 'учебник', 'учебника', 'учебнике', 'по', 'из', 'в', 'на', 'и', 'а', 'с',
   'мне', 'дай', 'скинь', 'кинь', 'покажи', 'пришли', 'отправь', 'надо', 'нужно', 'нужна', 'нужен', 'пж', 'пожалуйста', 'плиз', 'please', 'задали', 'дз', 'домашка',
@@ -780,6 +781,7 @@ export const bookMethods = {
           ...(data.squeeze?.st === 'done' && data.size ? { size: data.size } : {}), ...(data.fids ? { fids: data.fids } : {}),
           ...(data.title ? { title: data.title } : {}), ...(data.library ? { library: data.library } : {}),
           collage: data.collage || null, // «🖼 Коллаж тем»: [[тема, file_id], …] — квадратные карточки
+          vocab: data.vocab || null, // разделы VOCABULARY: {стр: [file_id]} — «стр 24 vocab»
         };
         await this.s.put(`book:${data.id}`, upd);
         if (data.search) await this.saveBookSearch(data.id, data.search);
@@ -805,6 +807,7 @@ export const bookMethods = {
       ...(data.title ? { title: data.title } : {}), // «Русский язык - 10 класс (2022)» — по титулу, вместо имени файла
       ...(data.fids ? { fids: data.fids } : {}), // <id>.fids.json в релизе — какие картинки уже в Telegram (повторная обработка их не грузит)
       ...(data.collage ? { collage: data.collage } : {}), // «🖼 Коллаж тем»
+      ...(data.vocab ? { vocab: data.vocab } : {}), // разделы VOCABULARY: {стр: [file_id]}
     };
     await this.s.put(`book:${book.id}`, book);
     if (data.search) await this.saveBookSearch(book.id, data.search);
@@ -1521,6 +1524,7 @@ export const bookMethods = {
       if (r) q[f] = r;
     }
     if (q.icon) return this.sendIconTasks(book, q);
+    if (q.block === 'vocab') return this.sendVocab(book, q);
     if (q.block && q.para) return this.sendReading(book, q);
     if (q.questions && q.para) return this.sendQuestions(book, q);
     if (!q.task) return this.sendBookPart(book, q);
@@ -1901,6 +1905,31 @@ export const bookMethods = {
   },
 
   // «п2 для размышления», «п3 сокровищница» — только эти блоки темы (рассказ, притча, изречения)
+  // «стр 24 vocab», «п4 vocabulary» — разделы VOCABULARY этих страниц
+  async sendVocab(book, q) {
+    const name = book.target?.name || book.name;
+    if (!book.vocab) {
+      await this.reply(`📚 В книге «${esc(name)}» разделов Vocabulary нет.`);
+      return false;
+    }
+    const r = (q.para || q.from) ? this.bookRange(book, q) : null;
+    if (!r) return this.sendBookPart(book, q);
+    const found = [];
+    for (let pg = r.from; pg <= r.to; pg++) for (const fid of book.vocab[pg] || []) found.push({ pg, fid });
+    if (!found.length) {
+      await this.reply(`📚 В ${r.title} раздела Vocabulary нет.`);
+      return false;
+    }
+    const off = book.offset || 0;
+    for (let i = 0; i < found.length; i += 10) {
+      const part = found.slice(i, i + 10);
+      const cap = (f) => `📚 ${name} · стр. ${f.pg - off} · Vocabulary`;
+      if (part.length === 1) await this.bookCall('sendPhoto', { chat_id: this.owner, photo: part[0].fid, caption: cap(part[0]) });
+      else await this.bookCall('sendMediaGroup', { chat_id: this.owner, media: part.map((f, j) => ({ type: 'photo', media: f.fid, ...(j === 0 ? { caption: cap(f) } : {}) })) });
+    }
+    return true;
+  },
+
   async sendReading(book, q) {
     const name = book.target?.name || book.name;
     const r = this.bookRange(book, q);
