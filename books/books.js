@@ -1984,6 +1984,9 @@ export const bookMethods = {
     if (noSearch) rows.push([btn(`🔎 ${books.some((b) => b.search) ? 'Обновить' : 'Включить'} поиск по словам (${noSearch})`, 'bsi')]);
     const likes = ((await this.s.get('bklikes')) || []).length;
     if (likes) rows.push([btn(`👍 Понравившиеся (${likes})`, 'blkl')]);
+    // окно «Вырезки»: владелец сам листает вырезки всех книг и кладёт плохие в папки (books/review.js)
+    const base = (this.env.APP_URL || (await this.s.get('origin')) || '').replace(/\/$/, '');
+    if (plain.length && base && !this.lite && !this.sandbox) rows.push([{ text: '🔍 Проверить вырезки', web_app: { url: `${base}/review` } }]);
     rows.push([btn('📸 Задачник из фото', 'bcn'), btn(ch ? '📦 Сменить канал' : '📦 Подключить канал', 'bch')]);
     rows.push([btn('◀ Настройки', 'sm:')]);
     return { text, markup: kb(rows) };

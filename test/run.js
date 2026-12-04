@@ -904,6 +904,50 @@ check('Нет книги по предмету — так и пишет', /кн�
   check('…«↩️ Отменить «не то»» — строка ушла из отчёта и с GitHub, ждать комментария перестал',
     !!undo && (await storage.get('bntlog')).length === 1 && /лит стр 2 №4/.test(wmd2) && !/лит ч1 п2/.test(wmd2) && (await storage.get('state'))?.step !== 'bk_wrong', wmd2);
   for (const k of ['vos1', 'lit1', 'lit2']) await storage.delete(`book:${k}`);
+  // окно «Вырезки»: владелец сам отмечает плохие вырезки по папкам (books/review.js)
+  {
+    const { reviewToken, reviewTokenOk } = await import('../books/review.js');
+    const tk = await reviewToken('T0K');
+    check('Вырезки: пропуск для картинок — свой подписью, чужой и просроченный не годятся',
+      await reviewTokenOk('T0K', tk) && !(await reviewTokenOk('T0K', tk.replace(/.$/, (x) => (x === 'a' ? 'b' : 'a')))) && !(await reviewTokenOk('другой', tk))
+      && !(await reviewTokenOk('T0K', tk, Date.now() + 13 * 3600e3)));
+    await storage.put('book:rv1', { id: 'rv1', name: 'm.pdf', title: 'Математика', asset: 77, pages: ['Q1', 'Q2', 'Q3'], offset: -2, paras: { 1: [1, 2] },
+      tasks: { 1: [['1', 'TA1'], ['2', 'TA2']], 2: [['3', 'TA3']] }, paraCrops: { 1: { head: 'H1', q: ['QQ1'], x: { think: [['XX1', 'XX2']] }, tail: 'E1' } } });
+    let r = await bot.reviewApi({ act: 'list' }, 'T0K');
+    const rv = r.books?.find((b) => b.id === 'rv1');
+    check('Вырезки: список книг — вырезки всех видов посчитаны, PDF есть', r.ok && rv?.crops === 8 && rv.pdf && rv.pages === 3 && !!r.token && !r.folders.length, JSON.stringify(rv));
+    r = await bot.reviewApi({ act: 'book', b: 'rv1' }, 'T0K');
+    check('Вырезки: книга — задания со страницей «как в книге» (сдвиг)', r.ok && r.items.find((x) => x.key === 't:2:0')?.s === 4 && r.items.some((x) => x.key === 'x:1:think:1' && x.f === 'XX2'));
+    r = await bot.reviewApi({ act: 'mark', b: 'rv1', key: 't:1:0', fd: 'new' }, 'T0K');
+    const r2 = await bot.reviewApi({ act: 'mark', b: 'rv1', key: 't:1:1', fd: 'new' }, 'T0K');
+    const r3 = await bot.reviewApi({ act: 'mark', b: 'rv1', key: 't:2:0', fd: '1' }, 'T0K');
+    check('Вырезки: новая папка сама называется по номеру (1, 2), можно класть в готовую', r.fd === '1' && r2.fd === '2' && r3.fd === '1'
+      && r3.folders.find((f) => f.id === '1')?.n === 2 && r3.folders.map((f) => f.name).join() === '1,2');
+    r = await bot.reviewApi({ act: 'mark', b: 'rv1', t: 'm', p: 2, x: 0.3, y: 0.62, fd: '2' }, 'T0K');
+    check('Вырезки: «нет задания» — место на странице', r.ok && (await bot.reviewApi({ act: 'book', b: 'rv1' }, 'T0K')).miss.some((m) => m.p === 2 && m.y === 0.62)
+      && !(await bot.reviewApi({ act: 'mark', b: 'rv1', t: 'm', p: 9, x: 0.3, y: 0.6, fd: '2' }, 'T0K')).ok);
+    r = await bot.reviewApi({ act: 'rename', fd: '1', name: 'Верх срезан' }, 'T0K');
+    const fl = await bot.reviewApi({ act: 'folder', fd: '1' }, 'T0K');
+    check('Вырезки: переименовать папку потом; в папке — вырезки из книг', r.folders[0].name === 'Верх срезан' && r.folders[0].id === '1' && fl.list.length === 2 && fl.list.every((x) => x.title === 'Математика'));
+    check('Вырезки: непустую папку не удалить', !(await bot.reviewApi({ act: 'delfolder', fd: '1' }, 'T0K')).ok);
+    server.gh.length = 0;
+    r = await bot.reviewApi({ act: 'sync' }, 'T0K');
+    const put = server.gh.find((g) => g.method === 'PUT' && /checks\/books\/crops\.md/.test(g.path));
+    const md = put && Buffer.from(put.body.content, 'base64').toString();
+    check('Вырезки: отметки для ИИ — checks/books/crops.md по папкам', r.synced && /Папка Верх срезан \(№1\) — 2/.test(md) && /стр\. 3 \(файл 1\), №1/.test(md) && /место x 0\.3, y 0\.62/.test(md), md);
+    server.gh.length = 0;
+    await bot.reviewApi({ act: 'sync' }, 'T0K');
+    check('Вырезки: без новых отметок второй раз на GitHub не пишет', !server.gh.some((g) => g.method === 'PUT'));
+    await bot.reviewApi({ act: 'unmark', b: 'rv1', key: 't:1:1' }, 'T0K');
+    check('Вырезки: убрать отметку; пустую папку — удалить', (await bot.reviewApi({ act: 'delfolder', fd: '2' }, 'T0K')).ok === false
+      && (await bot.reviewApi({ act: 'unmark', b: 'rv1', key: 'm:2:30:62' }, 'T0K'), (await bot.reviewApi({ act: 'delfolder', fd: '2' }, 'T0K')).folders.length === 1));
+    const hadOrigin = await storage.get('origin');
+    if (!hadOrigin) await storage.put('origin', 'https://bot.test');
+    check('Вырезки: в меню книг — кнопка окна «🔍 Проверить вырезки»', (await bot.booksMenu()).markup.inline_keyboard.flat().some((b) => b.web_app?.url.endsWith('/review')));
+    if (!hadOrigin) await storage.delete('origin');
+    check('Вырезки: PDF для окна — файл книги в релизе', (await bot.reviewAsset('rv1'))?.asset === 77 && !(await bot.reviewAsset('нет')));
+    await storage.delete('book:rv1'); await storage.delete('cropmarks');
+  }
   // /test: имитация двух частей из настоящей литературы
   await storage.put('book:litR', { id: 'litR', name: 'lit.pdf', title: 'Литература - 10 класс (2022)', asset: 55, pages: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12'], offset: 0, target: tg(lit),
     paras: { 1: [1, 3], 2: [4, 6], 3: [7, 9], 4: [10, 12] }, tasks: {} });

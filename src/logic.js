@@ -6,6 +6,7 @@ import { taskMethods } from './tasks.js';
 import { gradeMethods } from './grades.js';
 import { bookMethods } from '../books/books.js';
 import { findMethods } from '../books/find.js';
+import { reviewMethods } from '../books/review.js';
 import { searchMethods } from './search.js';
 import { wordMethods } from './words.js';
 import { uiMethods, NEW_BTN } from './ui.js';
@@ -1458,4 +1459,4 @@ export class BotLogic {
   }
 }
 
-Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, findMethods, adminMethods, searchMethods, uiMethods, aiMethods, wordMethods, examMethods, testMethods, sandboxMethods);
+Object.assign(BotLogic.prototype, taskMethods, gradeMethods, bookMethods, findMethods, reviewMethods, adminMethods, searchMethods, uiMethods, aiMethods, wordMethods, examMethods, testMethods, sandboxMethods);

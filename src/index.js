@@ -5,6 +5,8 @@ import { esc } from './render.js';
 import { FakeEmaktab } from './sandbox.js';
 import { APP_HTML, APP_JS, SEC_HEADERS, checkInitData } from './app.js';
 import { WORDS_HTML, WORDS_JS } from './words_app.js';
+import { REVIEW_HTML, REVIEW_JS } from '../books/review_app.js';
+import { reviewTokenOk } from '../books/review.js';
 
 async function webhookSecret(env, kind = 'webhook') {
   const data = new TextEncoder().encode(`${kind}:${env.BOT_TOKEN}`);
@@ -234,6 +236,7 @@ export class Bot extends DurableObject {
   // окно входа: подпись Telegram уже проверена, uid — настоящий
   async app(uid, body) {
     if (body.m === 'words') return this.wordsApp(uid, body);
+    if (body.m === 'review') return this.reviewApp(uid, body);
     await this.logic.countReq('app');
     // не больше 10 запросов из окна за 10 минут с одного аккаунта
     const key = `appRate:${uid}`;
@@ -263,6 +266,18 @@ export class Bot extends DurableObject {
     if (!rec || ((await this.c.storage.get('blocked')) || {})[uid]) return { ok: false, msg: 'Нет доступа.', done: true };
     return userStub(this.e, uid, rec).userWords(body);
   }
+  // окно «Вырезки» (книги): только владелец, свой лимит
+  async reviewApp(uid, body) {
+    if (String(uid) !== String(this.e.OWNER_ID)) return { ok: false, msg: 'Нет доступа.', done: true };
+    const key = 'reviewRate';
+    const r = (await this.c.storage.get(key)) || { n: 0, since: Date.now() };
+    if (Date.now() - r.since > 10 * 60 * 1000) { r.n = 0; r.since = Date.now(); }
+    r.n++;
+    await this.c.storage.put(key, r);
+    if (r.n > 600) return { ok: false, msg: 'Слишком много запросов. Передохни 10 минут.' };
+    return this.logic.reviewApi(body, this.e.BOT_TOKEN);
+  }
+  reviewAsset(id) { return this.logic.reviewAsset(id); }
   // генератор записал новый ключ в Cloudflare: будим всех — они перешифруются
   async keyDone() {
     const ki = await this.logic.keyInfo();
@@ -387,6 +402,37 @@ export default {
     if (url.pathname === '/words.js' && request.method === 'GET') {
       return new Response(WORDS_JS, { headers: { ...SEC_HEADERS, 'Content-Type': 'application/javascript; charset=utf-8' } });
     }
+    // окно «Вырезки» (книги): страница, картинки вырезок и страниц, PDF книги
+    if (url.pathname === '/review' && request.method === 'GET') {
+      return new Response(REVIEW_HTML, { headers: { ...SEC_HEADERS, 'Content-Type': 'text/html; charset=utf-8' } });
+    }
+    if (url.pathname === '/review.js' && request.method === 'GET') {
+      return new Response(REVIEW_JS, { headers: { ...SEC_HEADERS, 'Content-Type': 'application/javascript; charset=utf-8' } });
+    }
+    if ((url.pathname === '/review/img' || url.pathname === '/review/pdf') && request.method === 'GET') {
+      if (!await reviewTokenOk(env.BOT_TOKEN, url.searchParams.get('t'))) return new Response('forbidden', { status: 403 });
+      if (url.pathname === '/review/img') {
+        const fid = url.searchParams.get('f') || '';
+        if (!/^[\w-]{10,200}$/.test(fid)) return new Response('bad', { status: 400 });
+        const api = env.TG_API || 'https://api.telegram.org';
+        const f = await fetch(`${api}/bot${env.BOT_TOKEN}/getFile?file_id=${encodeURIComponent(fid)}`).then((x) => x.json()).catch(() => null);
+        if (!f?.ok || !f.result?.file_path) return new Response('нет картинки', { status: 404 });
+        const res = await fetch(`${api}/file/bot${env.BOT_TOKEN}/${f.result.file_path}`);
+        if (!res.ok) return new Response('нет картинки', { status: 404 });
+        return new Response(res.body, { headers: { ...SEC_HEADERS, 'Cache-Control': 'private, max-age=86400', 'Content-Type': 'image/jpeg' } });
+      }
+      const a = await mainStub(env).reviewAsset(String(url.searchParams.get('b') || '').slice(0, 40));
+      if (!a) return new Response('нет файла', { status: 404 });
+      // GitHub отвечает переходом на подписанную ссылку — по ней идём уже без ключа
+      let res = await fetch(`${env.GH_API || 'https://api.github.com'}/repos/${env.GH_REPO}/releases/assets/${a.asset}`, {
+        headers: { Authorization: `Bearer ${env.GH_TOKEN}`, Accept: 'application/octet-stream', 'User-Agent': 'emaktab-bot' }, redirect: 'manual',
+      });
+      const loc = res.status >= 300 && res.status < 400 && res.headers.get('Location');
+      if (loc) res = await fetch(loc, { headers: { 'User-Agent': 'emaktab-bot' } });
+      if (!res.ok) return new Response('нет файла', { status: 404 });
+      return new Response(res.body, { headers: { ...SEC_HEADERS, 'Cache-Control': 'private, no-store', 'Content-Type': 'application/pdf',
+        'Content-Disposition': `attachment; filename="book.pdf"; filename*=UTF-8''${encodeURIComponent(a.name)}` } });
+    }
     if (url.pathname === '/app.js' && request.method === 'GET') {
       return new Response(APP_JS, { headers: { ...SEC_HEADERS, 'Content-Type': 'application/javascript; charset=utf-8' } });
     }
@@ -398,10 +444,10 @@ export default {
       if (raw.length > 16384) return json({ ok: false, msg: 'Слишком большой запрос.' }, 413);
       let body;
       try { body = JSON.parse(raw); } catch { return json({ ok: false, msg: 'Плохой запрос.' }, 400); }
-      const words = body?.m === 'words';
+      const words = body?.m === 'words', review = body?.m === 'review';
       if (!words && raw.length > 8192) return json({ ok: false, msg: 'Слишком большой запрос.' }, 413);
       // окно «Слова» бывает открыто долго — подпись Telegram годится 12 часов; вход и PIN — 10 минут
-      const who = await checkInitData(body?.initData, env.BOT_TOKEN, words ? 12 * 3600 : 600);
+      const who = await checkInitData(body?.initData, env.BOT_TOKEN, words || review ? 12 * 3600 : 600);
       if (!who) return json({ ok: false, msg: 'Открой окно из Telegram — через кнопку в боте.', done: true }, 403);
       if (who.expired) return json({ ok: false, msg: 'Окно открыто слишком давно. Закрой его и нажми кнопку в боте снова.', done: true });
       const clean = {
@@ -409,6 +455,8 @@ export default {
         login: String(body.login || '').slice(0, 100), password: String(body.password || '').slice(0, 100), remember: body.remember !== false,
         ...(words ? { act: String(body.act || '').slice(0, 10), text: String(body.text || '').slice(0, 12000), id: Array.isArray(body.id) ? body.id.slice(0, 8).map((x) => String(x).slice(0, 20)) : String(body.id || '').slice(0, 20), ok: body.ok === true,
           w: String(body.w || '').slice(0, 60), tr: String(body.tr || '').slice(0, 80), lang: String(body.lang || '').slice(0, 5) } : {}),
+        ...(review ? { act: String(body.act || '').slice(0, 10), b: String(body.b || '').slice(0, 40), key: String(body.key || '').slice(0, 60), fd: String(body.fd || '').slice(0, 10),
+          t: String(body.t || '').slice(0, 2), p: Number(body.p) || 0, x: Number(body.x) || 0, y: Number(body.y) || 0, name: String(body.name || '').slice(0, 40) } : {}),
       };
       try {
         return json(await mainStub(env).app(who.uid, clean));
