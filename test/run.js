@@ -2510,9 +2510,33 @@ check('Без сайта: можно записать своё задание', 
     && STUDY_HTML.indexOf('id="limCard"') < STUDY_HTML.indexOf('data-act="chat"') && STUDY_HTML.indexOf('data-act="chat"') < STUDY_HTML.indexOf('id="acts"') && STUDY_HTML.indexOf('id="acts"') < STUDY_HTML.indexOf('id="soonCard"'));
   check('Окно «Учёба»: метки СОР/СОЧ — мягкие цвета под обе темы, «Контрольная» короче', /\.t-light \.ex \.k \{/.test(STUDY_HTML) && /Контр\./.test(STUDY_JS));
   check('Окно «Учёба»: ИИ думает — искра и надпись с бликом (карандаша нет), новая кнопка нового чата, «Тесты» — итоги и работа над ошибками без контрольных',
-    STUDY_JS.includes('class=\\"spark\\"') && /class="spark"/.test(STUDY_HTML) && !/scrib|ИИ печатает/.test(STUDY_JS + STUDY_HTML) && /@keyframes shim/.test(STUDY_HTML) && /id="chNew"[^>]*>[^]*?M17\.6 3\.4/.test(STUDY_HTML) && /id="tStats"/.test(STUDY_HTML) && /id="tFix"/.test(STUDY_HTML) && !/id="soon2"/.test(STUDY_HTML));
+    STUDY_JS.includes('class=\\"th\\"') && /class="th"/.test(STUDY_HTML) && !/scrib|ИИ печатает/.test(STUDY_JS + STUDY_HTML) && /@keyframes shim/.test(STUDY_HTML) && /id="chNew"[^>]*>[^]*?M17\.6 3\.4/.test(STUDY_HTML) && /id="tStats"/.test(STUDY_HTML) && /id="tFix"/.test(STUDY_HTML) && !/id="soon2"/.test(STUDY_HTML));
   const { WORDS_HTML, WORDS_JS } = await import('../src/words_app.js');
   check('Окно «Слова»: аватарка из Telegram (/app/ava), нет фото — буква', /\/app\/ava/.test(WORDS_JS) && /setAva/.test(WORDS_JS));
+  {
+    // стили окон: 24 (12 дневных + 12 ночных) + «Стандарт», у каждого свои иконки, вкладки и анимация
+    const { STYLES, STYLE_CSS, STYLE_META } = await import('../src/styles.js');
+    const ids = STYLES.map((x) => x.id);
+    check('Стили: 24 штуки — 12 дневных и 12 ночных, имена разные, «Стандарт» — прежний вид', STYLES.length === 24 && STYLES.filter((x) => x.day).length === 12
+      && new Set(ids).size === 24 && STYLE_META[0].id === 'std' && STYLE_META.length === 25);
+    check('Стили: у каждого — свой набор переменных (фон, карточки, акцент, рамки, шрифт, живой фон), превью не наследует чужое',
+      ids.every((id) => new RegExp(`\\[data-sty="${id}"\\] \\{[^}]*--accent:[^}]*--bd:[^}]*--font:[^}]*--deco:[^}]*--tabbg:`).test(STYLE_CSS)) && /\[data-sty="std"\] \{ --font/.test(STYLE_CSS));
+    check('Стили: иконки разные — залитые, контур, двухцветные, цветом текста, брутал, свечение (вид числами — превью не путается с окном)', ['line', 'duo', 'mono', 'block', 'glow'].every((k) => STYLE_CSS.includes(`[data-ico="${k}"] { --m:`))
+      && /\.th:is\(\[data-k="blob"\], body\[data-thk="blob"\] :not\(\[data-k\]\)\)/.test(STYLE_CSS) && STUDY_JS.includes("querySelectorAll('#tabs .tab')")
+      && new Set(STYLES.map((x) => x.ic)).size === 6);
+    check('Стили: нижние вкладки по стилю (подложка, полоска, точка, рамка, свечение), неактивные приглушены', ['pill', 'line', 'dot', 'block', 'glow'].every((k) => STYLE_CSS.includes(`:is(body[data-tbs="${k}"] .tabs, .stt[data-tb="${k}"]) .tab.on`))
+      && /\.tab:not\(\.on\) \{ --accent: var\(--muted\)/.test(STYLE_CSS) && !/grayscale/.test(STUDY_HTML));
+    check('Стили: 12 разных анимаций «ИИ думает»', new Set(STYLES.map((x) => x.k)).size === 12 && [...new Set(STYLES.map((x) => x.k))].every((k) => STYLE_CSS.includes(`[data-thk="${k}"]`) || STYLE_CSS.includes(`[data-thk="${k}"], `)));
+    check('Стили: значки окна — из частей, которые красит стиль (вкладки и плитки)', STUDY_JS.includes('class=\\"sb\\"') && /class="sb"/.test(STUDY_HTML) && !/fill="var\(--accent\)"/.test(STUDY_HTML.split('<nav class="tabs')[1].split('</nav>')[0]));
+    check('Стили: скругления, шрифт и текст на акценте — от стиля (в обоих окнах)', [STUDY_HTML, WORDS_HTML].every((h) => /border-radius: calc\(20px \* var\(--rk, 1\)\)/.test(h)
+      && !/system-ui, sans-serif;/.test(h.split('<style>')[1].split('</style>')[0].replace(/--(font|tf): [^;]*;/g, '')) && /background: var\(--accent\); color: var\(--acct\)/.test(h) && h.includes('[data-sty="aurora"]')));
+    check('Стили: выбор — экран «Стиль окна» (шестерёнка и ?tab=style), днём и ночью свой, общий для «Слов»', /id="style"/.test(STUDY_HTML) && /data-sty-open/.test(STUDY_JS) && /tab=\(notes\|press\|tests\|chat\|style\)/.test(STUDY_JS)
+      && /styPick\(dark\)/.test(STUDY_JS) && /styPick\(dark\)/.test(WORDS_JS) && /localStorage\.getItem\(dark \? 'snight' : 'sday'\)/.test(STUDY_JS));
+    const aiSt = bot.env.AI; bot.env.AI = aiSt || { run: async () => ({ response: '' }) };
+    const sm2 = (await bot.settingsMenu()).markup.inline_keyboard.flat();
+    bot.env.AI = aiSt;
+    check('Стили: в ⚙️ Настройках — «🎨 Стиль окон» (открывает выбор в окне)', sm2.some((b) => b.text === '🎨 Стиль окон' && /\/study\?tab=style$/.test(b.web_app?.url || '')));
+  }
   check('Окно «Слова»: те же нижние вкладки (Слова выбраны), переход в «Учёбу»', /class="tab on" data-tab="words"/.test(WORDS_HTML) && /location\.replace\('\/study'/.test(WORDS_JS));
   try { new Function(WORDS_JS); check('Окно «Слова»: переключатель «Слова | Термины» и скрипт без ошибок', /id="seg"/.test(WORDS_HTML) && /Термины/.test(WORDS_HTML)); } catch (e) { check(`Окно «Слова»: скрипт (${e.message})`, false); }
 }

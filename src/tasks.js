@@ -57,6 +57,8 @@ export const taskMethods = {
     const st = await this.settings();
     // со старыми кнопками окно «🤖 ИИ» открывается прямо отсюда (владелец, 05.12: «в настройках не кнопка «Учёба», а кнопка открытия веб-аппа»)
     const aiUrl = st.ui === 'old' && this.env.AI ? await this.webUrl('study') : null;
+    // стиль окон «ИИ» и «Слова» (владелец, 05.12: «выбор через настройки») — экран выбора в самом окне
+    const styleUrl = this.env.AI ? await this.webUrl('study?tab=style') : null;
     return {
       text: '⚙️ <b>Настройки</b>',
       markup: kb([
@@ -65,7 +67,7 @@ export const taskMethods = {
         [btn('📂 Проекты', 'sm:pj'), btn('⏰ Напоминания', 'sm:rm')],
         [btn(`🧹 Чистый чат: ${st.cleanChat === false ? 'выкл' : 'вкл'}`, 'scc'), btn(`🎛 Кнопки: ${st.ui === 'old' ? 'старые' : 'новые'}`, 'uim')],
         ...(this.lite ? (this.env.MODE === 'full' ? [[btn('🔑 Вход в eMaktab', 'cred')]] : []) : [[btn('📚 Книги', 'sm:bk')]]),
-        [btn(`🗜 Сжатие оценок: ${{ a: 'стопкой', b: 'точками' }[st.pack] || 'выкл'}`, 'spk')],
+        [btn(`🗜 Сжатие оценок: ${{ a: 'стопкой', b: 'точками' }[st.pack] || 'выкл'}`, 'spk'), ...(styleUrl ? [{ text: '🎨 Стиль окон', web_app: { url: styleUrl } }] : [])],
         [btn('📝 СОР/СОЧ', 'sr:'), ...(aiUrl ? [{ text: '🤖 ИИ', web_app: { url: aiUrl } }] : this.env.AI ? [btn('🤖 ИИ', 'ai:')] : [])],
         ...(st.ui === 'old' && !this.env.AI ? [[btn('📚 Учёба', 'lv:study')]] : []),
         ...(this.wipeHook ? [[btn('🗑 Удалить мои данные', 'wq')]] : []),
