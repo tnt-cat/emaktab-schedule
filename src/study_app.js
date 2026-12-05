@@ -60,7 +60,8 @@ export const STUDY_HTML = styleize(`<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>Учёба</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="/theme.js?v=__V__"></script>
+<script src="https://telegram.org/js/telegram-web-app.js" defer></script>
 <style>
 ${THEME_CSS}
   .screen { gap: 14px; padding-bottom: 96px; }
@@ -288,7 +289,7 @@ ${TABS_CSS}  /* ожидание ИИ */
   .tm b { display: block; } .tm span { font-size: 14px; color: var(--muted); }
 </style>
 </head>
-<body class="t-dark">
+<body>
 <div id="home" class="screen hide">
   <div class="bar"><h1>Учёба</h1><button class="ib" id="gear" type="button" aria-label="Вид вкладки">${I.gear}</button><button class="tt ib" type="button" aria-label="Сменить тему">TOGGLE</button></div>
   <div class="card" id="limCard"><h3>Режим ИИ <small>новые — в 05:00</small></h3><div class="lim" id="lim"></div></div>
@@ -386,7 +387,7 @@ ${tabsHtml('home')}
 <div class="viewer hide" id="viewer"><img id="vImg" alt=""><button class="ib" id="vClose" aria-label="Закрыть">${I.close}</button></div>
 <input type="file" id="file" accept="image/*" multiple class="hide">
 <datalist id="subjList"></datalist>
-<script src="/study.js"></script>
+<script src="/study.js?v=__V__" defer></script>
 </body>
 </html>`.replaceAll('TOGGLE', TOGGLE_SVG));
 
@@ -401,8 +402,8 @@ const JS = String.raw`(function () {
   var dark = saved ? saved === 'dark' : !(tg && tg.colorScheme === 'light');
   __STYLE_JS__
   function paint() {
-    body.className = dark ? 't-dark' : 't-light';
-    styApply(body, styPick(dark)); // стиль окна: днём свой, ночью свой
+    document.documentElement.className = dark ? 't-dark' : 't-light';
+    styApply(document.documentElement, styPick(dark)); // стиль окна: днём свой, ночью свой
     var bg = getComputedStyle(body).getPropertyValue('--bg').trim();
     try { if (tg && tg.setHeaderColor) { tg.setHeaderColor(bg); tg.setBackgroundColor(bg); } } catch (e) {}
   }

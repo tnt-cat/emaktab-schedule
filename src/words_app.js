@@ -36,7 +36,8 @@ export const WORDS_HTML = styleize(`<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>Слова</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="/theme.js?v=__V__"></script>
+<script src="https://telegram.org/js/telegram-web-app.js" defer></script>
 <style>
 ${THEME_CSS}
 ${TABS_CSS}
@@ -225,7 +226,7 @@ ${TABS_CSS}
 
 </style>
 </head>
-<body class="t-dark">
+<body>
 <div id="home" class="screen hide">
   <div class="bar">
     <button class="me" id="toMe"><span class="ava" id="ava">?</span><span><b id="myName">Ты</b><small>профиль и статистика</small></span></button>
@@ -292,7 +293,7 @@ ${TABS_CSS}
 </div>
 <div id="out" class="screen hide"><div class="msg bad" id="outMsg" style="margin-top:40px"></div></div>
 ${tabsHtml('words')}
-<script src="/words.js"></script>
+<script src="/words.js?v=__V__" defer></script>
 </body>
 </html>`.replaceAll('TOGGLE', TOGGLE_SVG));
 
@@ -307,8 +308,8 @@ export const WORDS_JS = `(function () {
   var dark = saved ? saved === 'dark' : !(tg && tg.colorScheme === 'light');
   ${STYLE_JS}
   function paint() {
-    body.className = dark ? 't-dark' : 't-light';
-    styApply(body, styPick(dark)); // стиль окна — тот же, что выбран в окне «ИИ»
+    document.documentElement.className = dark ? 't-dark' : 't-light';
+    styApply(document.documentElement, styPick(dark)); // стиль окна — тот же, что выбран в окне «ИИ»
     var bg = getComputedStyle(body).getPropertyValue('--bg').trim();
     try { if (tg && tg.setHeaderColor) { tg.setHeaderColor(bg); tg.setBackgroundColor(bg); } } catch (e) {}
   }

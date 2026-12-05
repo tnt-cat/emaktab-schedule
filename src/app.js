@@ -1,6 +1,7 @@
 // Окно входа (Telegram Mini App): логин/пароль eMaktab и PIN пульта.
 // Работает только внутри Telegram: сервер проверяет подпись Telegram (initData) и одноразовый код из кнопки.
 // Никаких сторонних скриптов, кроме официального telegram-web-app.js.
+import { STYLE_JS, styleize } from './styles.js';
 
 // ---- окно входа (Telegram Mini App): проверка подписи Telegram ----
 // Подпись initData считается из токена бота: подделать её без токена нельзя. Хранить ничего не нужно.
@@ -55,14 +56,15 @@ export const TOGGLE_SVG = '<svg class="sun" width="24" height="24" viewBox="0 0 
   + '<path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>'
   + '<svg class="moon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1z" fill="currentColor"/></svg>';
 
-export const APP_HTML = `<!DOCTYPE html>
+export const APP_HTML = styleize(`<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>Schedule</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="/theme.js?v=__V__"></script>
+<script src="https://telegram.org/js/telegram-web-app.js" defer></script>
 <style>
 ${THEME_CSS}  /* PIN */
   .pin { align-items: center; padding-bottom: 36px; }
@@ -104,7 +106,7 @@ ${THEME_CSS}  /* PIN */
   .go:disabled { opacity: .55; }
 </style>
 </head>
-<body class="t-dark">
+<body>
 <div id="pinScr" class="screen pin hide">
   <div class="top" style="align-self:stretch"><button class="tt" type="button" aria-label="Сменить тему">TOGGLE</button></div>
   <div class="badge"><svg width="48" height="48" viewBox="0 0 48 48" aria-hidden="true"><path d="M15 22v-6a9 9 0 0 1 18 0v6" fill="none" stroke="var(--icon)" stroke-width="4" stroke-linecap="round"/><rect x="8" y="20" width="32" height="24" rx="7" fill="var(--accent)"/><g fill="#fff"><circle cx="17" cy="28" r="2.2"/><circle cx="24" cy="28" r="2.2"/><circle cx="31" cy="28" r="2.2"/><circle cx="17" cy="36" r="2.2"/><circle cx="24" cy="36" r="2.2"/><circle cx="31" cy="36" r="2.2"/></g></svg></div>
@@ -136,9 +138,9 @@ ${THEME_CSS}  /* PIN */
   <button class="go" id="go" type="submit">Войти</button>
 </form>
 <div id="out" class="screen hide"><div class="msg bad" id="outMsg" style="margin-top:40px"></div></div>
-<script src="/app.js"></script>
+<script src="/app.js?v=__V__" defer></script>
 </body>
-</html>`.replaceAll('TOGGLE', TOGGLE_SVG);
+</html>`.replaceAll('TOGGLE', TOGGLE_SVG));
 
 export const APP_JS = `(function () {
   var tg = window.Telegram && window.Telegram.WebApp;
@@ -150,8 +152,10 @@ export const APP_JS = `(function () {
   var saved = null;
   try { saved = localStorage.getItem('theme'); } catch (e) {}
   var dark = saved ? saved === 'dark' : !(tg && tg.colorScheme === 'light');
+  ${STYLE_JS}
   function paint() {
-    body.className = dark ? 't-dark' : 't-light';
+    document.documentElement.className = dark ? 't-dark' : 't-light';
+    styApply(document.documentElement, styPick(dark)); // стиль окон — тот же, что в «ИИ» и «Словах»
     var bg = getComputedStyle(body).getPropertyValue('--bg').trim();
     try { if (tg && tg.setHeaderColor) { tg.setHeaderColor(bg); tg.setBackgroundColor(bg); } } catch (e) {}
     [].forEach.call(document.querySelectorAll('.tt'), function (b) { b.setAttribute('aria-label', dark ? 'Дневная тема' : 'Ночная тема'); });

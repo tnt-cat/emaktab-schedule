@@ -84,14 +84,15 @@ export const STYLE_IDS = new Set(['std', ...STYLES.map((s) => s.id)]);
 // «Стандарт» — как было: цвета из .t-dark / .t-light (app.js)
 const BASE = `
   /* у каждого стиля все переменные свои: превью стиля внутри окна с другим стилем ничего не наследует */
-  body, [data-sty="std"] { --font: ${FONT}; --tf: var(--font); --rk: 1; --acct: #fff; --bd: 0; --sh: none; --blur: none; --bgimg: none;
+  :root, [data-sty="std"] { --font: ${FONT}; --tf: var(--font); --rk: 1; --acct: #fff; --bd: 0; --sh: none; --blur: none; --bgimg: none;
     --deco: none; --deco-in: 0; --deco-an: none; --deco-f: none; --crt: none; --tabbg: var(--card); }
   body { font-family: var(--font); background: var(--bgimg, none), var(--bg); }
   h1, h2 { font-family: var(--tf); }
   body::before { content: ''; position: fixed; inset: var(--deco-in, 0); z-index: -1; pointer-events: none; background: var(--deco, none); animation: var(--deco-an, none); filter: var(--deco-f, none); }
   body::after { content: ''; position: fixed; inset: 0; z-index: 60; pointer-events: none; background: var(--crt, none); }
-  [data-sty]:not([data-sty="std"]) :is(.card, .act, .row, .ib, .tt, .bub.a, .job, .qrow, .mmenu, .st3, .fire, .lang, .mode, .seg, .tile2, .face, .stc) {
+  [data-sty]:not([data-sty="std"]) :is(.card, .act, .row, .ib, .tt, .bub.a, .job, .qrow, .mmenu, .st3, .fire, .lang, .mode, .seg, .tile2, .face, .stc, .key:not(.ghost)) {
     border: var(--bd); box-shadow: var(--sh); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
+  [data-sty]:not([data-sty="std"]) form .row { border: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; } /* строка «Запомнить пароль» в окне входа */
   .tabs { background: var(--tabbg, var(--card)); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
   @keyframes st-drift { from { transform: translate(-6%, -4%) rotate(0); } to { transform: translate(6%, 5%) rotate(20deg); } }
   @keyframes st-twinkle { from { opacity: .35; } to { opacity: 1; } }
@@ -104,7 +105,7 @@ const BASE = `
 //   --m: 100% — цветом текста (mono) · --f: сколько заливки · --k: 100% — чёрная обводка (брутал) · --w: 100% — детали цветом
 //   текста на акценте (залитые) · --sw: толщина контура · --g: 100% — свечение
 const ICONS = `
-  body, [data-ico="fill"] { --m: 0%; --f: 100%; --k: 0%; --w: 100%; --sw: 0; --g: 0%; }
+  :root, [data-ico="fill"] { --m: 0%; --f: 100%; --k: 0%; --w: 100%; --sw: 0; --g: 0%; }
   [data-ico="line"] { --m: 0%; --f: 0%; --k: 0%; --w: 0%; --sw: 2.2; --g: 0%; }
   [data-ico="glow"] { --m: 0%; --f: 0%; --k: 0%; --w: 0%; --sw: 2.2; --g: 100%; }
   [data-ico="duo"] { --m: 0%; --f: 22%; --k: 0%; --w: 0%; --sw: 2; --g: 0%; }
@@ -124,42 +125,42 @@ const TABS = `
   .tab:not(.on) { --accent: var(--muted); --acct: var(--card); }
   .tab svg { transition: transform .2s, filter .2s; } .tab.on svg { transform: translateY(-1px); }
   .tab.on { color: var(--text); }
-  :is(body[data-tbs="pill"] .tabs, .stt[data-tb="pill"]) .tab svg { box-sizing: content-box; padding: 3px 12px; border-radius: 14px; }
-  :is(body[data-tbs="pill"] .tabs, .stt[data-tb="pill"]) .tab.on svg { background: color-mix(in srgb, var(--accent) 18%, transparent); }
-  :is(body[data-tbs="line"] .tabs, .stt[data-tb="line"]) .tab { position: relative; } :is(body[data-tbs="line"] .tabs, .stt[data-tb="line"]) .tab.on::before { content: ''; position: absolute; top: -7px; left: 22%; right: 22%; height: 3px; border-radius: 0 0 3px 3px; background: var(--accent); }
-  :is(body[data-tbs="dot"] .tabs, .stt[data-tb="dot"]) .tab.on::after { content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); margin-top: -1px; }
-  :is(body[data-tbs="block"] .tabs, .stt[data-tb="block"]) .tab.on { background: var(--card); border: 2px solid #111; box-shadow: 3px 3px 0 #111; border-radius: 10px; margin: 0 2px; }
-  :is(body[data-tbs="glow"] .tabs, .stt[data-tb="glow"]) .tab.on svg { filter: drop-shadow(0 0 6px var(--accent)); } :is(body[data-tbs="glow"] .tabs, .stt[data-tb="glow"]) .tab.on { color: var(--accent); }
+  :is(html[data-tbs="pill"] .tabs, .stt[data-tb="pill"]) .tab svg { box-sizing: content-box; padding: 3px 12px; border-radius: 14px; }
+  :is(html[data-tbs="pill"] .tabs, .stt[data-tb="pill"]) .tab.on svg { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+  :is(html[data-tbs="line"] .tabs, .stt[data-tb="line"]) .tab { position: relative; } :is(html[data-tbs="line"] .tabs, .stt[data-tb="line"]) .tab.on::before { content: ''; position: absolute; top: -7px; left: 22%; right: 22%; height: 3px; border-radius: 0 0 3px 3px; background: var(--accent); }
+  :is(html[data-tbs="dot"] .tabs, .stt[data-tb="dot"]) .tab.on::after { content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); margin-top: -1px; }
+  :is(html[data-tbs="block"] .tabs, .stt[data-tb="block"]) .tab.on { background: var(--card); border: 2px solid #111; box-shadow: 3px 3px 0 #111; border-radius: 10px; margin: 0 2px; }
+  :is(html[data-tbs="glow"] .tabs, .stt[data-tb="glow"]) .tab.on svg { filter: drop-shadow(0 0 6px var(--accent)); } :is(html[data-tbs="glow"] .tabs, .stt[data-tb="glow"]) .tab.on { color: var(--accent); }
 `;
 
 // «ИИ думает»: <span class="th"><i></i><i></i><i></i></span>, размер — font-size (1em)
 const THINK = `
   .th { position: relative; display: inline-block; width: 1em; height: 1em; font-size: 26px; flex: none; }
   .th i { position: absolute; display: none; }
-  .th:is([data-k="spark"], body[data-thk="spark"] :not([data-k])) i:nth-child(1) { display: block; inset: .12em; background: var(--accent); clip-path: ${STAR}; animation: th-sp 2.8s cubic-bezier(.65,0,.35,1) infinite; }
-  .th:is([data-k="spark"], body[data-thk="spark"] :not([data-k])) i:nth-child(2) { display: block; width: .3em; height: .3em; left: .35em; top: -.08em; background: var(--accent); opacity: .7; clip-path: ${STAR}; transform-origin: .15em .58em; animation: th-spin 2.8s linear infinite; }
-  .th:is([data-k="spark"], body[data-thk="spark"] :not([data-k])) i:nth-child(3) { display: block; inset: 0; border-radius: 50%; background: var(--accent); opacity: .15; animation: th-pulse 2.8s ease-in-out infinite; }
-  .th:is([data-k="dots"], [data-k="wave"], body:is([data-thk="dots"], [data-thk="wave"]) :not([data-k])) i { display: block; width: .23em; height: .23em; border-radius: 50%; background: var(--accent); top: .38em; animation: th-bounce 1.2s ease-in-out infinite; }
-  .th:is([data-k="wave"], body[data-thk="wave"] :not([data-k])) i { animation-name: th-fade; width: .2em; height: .2em; }
-  .th:is([data-k="dots"], [data-k="wave"], body:is([data-thk="dots"], [data-thk="wave"]) :not([data-k])) i:nth-child(1) { left: .04em; } .th:is([data-k="dots"], [data-k="wave"], body:is([data-thk="dots"], [data-thk="wave"]) :not([data-k])) i:nth-child(2) { left: .38em; animation-delay: .15s; }
-  .th:is([data-k="dots"], [data-k="wave"], body:is([data-thk="dots"], [data-thk="wave"]) :not([data-k])) i:nth-child(3) { left: .73em; animation-delay: .3s; }
-  .th:is([data-k="bars"], body[data-thk="bars"] :not([data-k])) i { display: block; width: .19em; bottom: .15em; height: .62em; background: var(--accent); border-radius: .08em; transform-origin: bottom; animation: th-bar 1s ease-in-out infinite; }
-  .th:is([data-k="bars"], body[data-thk="bars"] :not([data-k])) i:nth-child(1) { left: .12em; } .th:is([data-k="bars"], body[data-thk="bars"] :not([data-k])) i:nth-child(2) { left: .42em; animation-delay: .15s; } .th:is([data-k="bars"], body[data-thk="bars"] :not([data-k])) i:nth-child(3) { left: .73em; animation-delay: .3s; }
-  .th:is([data-k="ring"], body[data-thk="ring"] :not([data-k])) i:nth-child(1) { display: block; inset: .08em; border-radius: 50%; border: .12em solid color-mix(in srgb, var(--accent) 22%, transparent); border-top-color: var(--accent); animation: th-spin .9s linear infinite; box-shadow: 0 0 .38em color-mix(in srgb, var(--accent) 40%, transparent); }
-  .th:is([data-k="orb"], body[data-thk="orb"] :not([data-k])) i:nth-child(1) { display: block; inset: .08em; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #fff, var(--accent) 55%, transparent 72%); animation: th-orb 2.4s ease-in-out infinite; }
-  .th:is([data-k="cursor"], body[data-thk="cursor"] :not([data-k])) i:nth-child(1) { display: block; left: .3em; top: .15em; width: .38em; height: .7em; background: var(--accent); animation: th-blink 1s steps(1) infinite; }
-  .th:is([data-k="scan"], body[data-thk="scan"] :not([data-k])) i:nth-child(1) { display: block; left: 0; right: 0; top: .46em; height: .08em; background: color-mix(in srgb, var(--accent) 25%, transparent); }
-  .th:is([data-k="scan"], body[data-thk="scan"] :not([data-k])) i:nth-child(2) { display: block; top: .35em; height: .3em; width: .38em; border-radius: .15em; background: var(--accent); box-shadow: 0 0 .38em var(--accent); animation: th-scan 1.6s ease-in-out infinite alternate; }
-  .th:is([data-k="blob"], body[data-thk="blob"] :not([data-k])) i:nth-child(1) { display: block; inset: .12em; background: var(--accent); animation: th-blob 3s ease-in-out infinite; }
-  .th:is([data-k="orbit"], body[data-thk="orbit"] :not([data-k])) i:nth-child(1) { display: block; left: .38em; top: .38em; width: .23em; height: .23em; border-radius: 50%; background: var(--accent); }
-  .th:is([data-k="orbit"], body[data-thk="orbit"] :not([data-k])) i:nth-child(n+2) { display: block; left: .42em; top: 0; width: .19em; height: .19em; border-radius: 50%; background: var(--accent); transform-origin: .095em .5em; animation: th-spin 1.4s linear infinite; }
-  .th:is([data-k="orbit"], body[data-thk="orbit"] :not([data-k])) i:nth-child(3) { animation-duration: 2.3s; opacity: .55; }
-  .th:is([data-k="ripple"], body[data-thk="ripple"] :not([data-k])) i { display: block; inset: 0; border-radius: 50%; border: .08em solid var(--accent); animation: th-ripple 1.8s ease-out infinite; }
-  .th:is([data-k="ripple"], body[data-thk="ripple"] :not([data-k])) i:nth-child(2) { animation-delay: .6s; } .th:is([data-k="ripple"], body[data-thk="ripple"] :not([data-k])) i:nth-child(3) { animation-delay: 1.2s; }
-  .th:is([data-k="glitch"], body[data-thk="glitch"] :not([data-k])) i { display: block; left: .08em; right: .08em; height: .19em; }
-  .th:is([data-k="glitch"], body[data-thk="glitch"] :not([data-k])) i:nth-child(1) { top: .19em; background: #FF2E88; animation: th-gl .9s steps(2) infinite; }
-  .th:is([data-k="glitch"], body[data-thk="glitch"] :not([data-k])) i:nth-child(2) { top: .42em; background: var(--accent); animation: th-gl .7s steps(2) infinite reverse; }
-  .th:is([data-k="glitch"], body[data-thk="glitch"] :not([data-k])) i:nth-child(3) { top: .65em; background: #fff; opacity: .7; animation: th-gl 1.1s steps(3) infinite; }
+  .th:is([data-k="spark"], html[data-thk="spark"] :not([data-k])) i:nth-child(1) { display: block; inset: .12em; background: var(--accent); clip-path: ${STAR}; animation: th-sp 2.8s cubic-bezier(.65,0,.35,1) infinite; }
+  .th:is([data-k="spark"], html[data-thk="spark"] :not([data-k])) i:nth-child(2) { display: block; width: .3em; height: .3em; left: .35em; top: -.08em; background: var(--accent); opacity: .7; clip-path: ${STAR}; transform-origin: .15em .58em; animation: th-spin 2.8s linear infinite; }
+  .th:is([data-k="spark"], html[data-thk="spark"] :not([data-k])) i:nth-child(3) { display: block; inset: 0; border-radius: 50%; background: var(--accent); opacity: .15; animation: th-pulse 2.8s ease-in-out infinite; }
+  .th:is([data-k="dots"], [data-k="wave"], html:is([data-thk="dots"], [data-thk="wave"]) :not([data-k])) i { display: block; width: .23em; height: .23em; border-radius: 50%; background: var(--accent); top: .38em; animation: th-bounce 1.2s ease-in-out infinite; }
+  .th:is([data-k="wave"], html[data-thk="wave"] :not([data-k])) i { animation-name: th-fade; width: .2em; height: .2em; }
+  .th:is([data-k="dots"], [data-k="wave"], html:is([data-thk="dots"], [data-thk="wave"]) :not([data-k])) i:nth-child(1) { left: .04em; } .th:is([data-k="dots"], [data-k="wave"], html:is([data-thk="dots"], [data-thk="wave"]) :not([data-k])) i:nth-child(2) { left: .38em; animation-delay: .15s; }
+  .th:is([data-k="dots"], [data-k="wave"], html:is([data-thk="dots"], [data-thk="wave"]) :not([data-k])) i:nth-child(3) { left: .73em; animation-delay: .3s; }
+  .th:is([data-k="bars"], html[data-thk="bars"] :not([data-k])) i { display: block; width: .19em; bottom: .15em; height: .62em; background: var(--accent); border-radius: .08em; transform-origin: bottom; animation: th-bar 1s ease-in-out infinite; }
+  .th:is([data-k="bars"], html[data-thk="bars"] :not([data-k])) i:nth-child(1) { left: .12em; } .th:is([data-k="bars"], html[data-thk="bars"] :not([data-k])) i:nth-child(2) { left: .42em; animation-delay: .15s; } .th:is([data-k="bars"], html[data-thk="bars"] :not([data-k])) i:nth-child(3) { left: .73em; animation-delay: .3s; }
+  .th:is([data-k="ring"], html[data-thk="ring"] :not([data-k])) i:nth-child(1) { display: block; inset: .08em; border-radius: 50%; border: .12em solid color-mix(in srgb, var(--accent) 22%, transparent); border-top-color: var(--accent); animation: th-spin .9s linear infinite; box-shadow: 0 0 .38em color-mix(in srgb, var(--accent) 40%, transparent); }
+  .th:is([data-k="orb"], html[data-thk="orb"] :not([data-k])) i:nth-child(1) { display: block; inset: .08em; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #fff, var(--accent) 55%, transparent 72%); animation: th-orb 2.4s ease-in-out infinite; }
+  .th:is([data-k="cursor"], html[data-thk="cursor"] :not([data-k])) i:nth-child(1) { display: block; left: .3em; top: .15em; width: .38em; height: .7em; background: var(--accent); animation: th-blink 1s steps(1) infinite; }
+  .th:is([data-k="scan"], html[data-thk="scan"] :not([data-k])) i:nth-child(1) { display: block; left: 0; right: 0; top: .46em; height: .08em; background: color-mix(in srgb, var(--accent) 25%, transparent); }
+  .th:is([data-k="scan"], html[data-thk="scan"] :not([data-k])) i:nth-child(2) { display: block; top: .35em; height: .3em; width: .38em; border-radius: .15em; background: var(--accent); box-shadow: 0 0 .38em var(--accent); animation: th-scan 1.6s ease-in-out infinite alternate; }
+  .th:is([data-k="blob"], html[data-thk="blob"] :not([data-k])) i:nth-child(1) { display: block; inset: .12em; background: var(--accent); animation: th-blob 3s ease-in-out infinite; }
+  .th:is([data-k="orbit"], html[data-thk="orbit"] :not([data-k])) i:nth-child(1) { display: block; left: .38em; top: .38em; width: .23em; height: .23em; border-radius: 50%; background: var(--accent); }
+  .th:is([data-k="orbit"], html[data-thk="orbit"] :not([data-k])) i:nth-child(n+2) { display: block; left: .42em; top: 0; width: .19em; height: .19em; border-radius: 50%; background: var(--accent); transform-origin: .095em .5em; animation: th-spin 1.4s linear infinite; }
+  .th:is([data-k="orbit"], html[data-thk="orbit"] :not([data-k])) i:nth-child(3) { animation-duration: 2.3s; opacity: .55; }
+  .th:is([data-k="ripple"], html[data-thk="ripple"] :not([data-k])) i { display: block; inset: 0; border-radius: 50%; border: .08em solid var(--accent); animation: th-ripple 1.8s ease-out infinite; }
+  .th:is([data-k="ripple"], html[data-thk="ripple"] :not([data-k])) i:nth-child(2) { animation-delay: .6s; } .th:is([data-k="ripple"], html[data-thk="ripple"] :not([data-k])) i:nth-child(3) { animation-delay: 1.2s; }
+  .th:is([data-k="glitch"], html[data-thk="glitch"] :not([data-k])) i { display: block; left: .08em; right: .08em; height: .19em; }
+  .th:is([data-k="glitch"], html[data-thk="glitch"] :not([data-k])) i:nth-child(1) { top: .19em; background: #FF2E88; animation: th-gl .9s steps(2) infinite; }
+  .th:is([data-k="glitch"], html[data-thk="glitch"] :not([data-k])) i:nth-child(2) { top: .42em; background: var(--accent); animation: th-gl .7s steps(2) infinite reverse; }
+  .th:is([data-k="glitch"], html[data-thk="glitch"] :not([data-k])) i:nth-child(3) { top: .65em; background: #fff; opacity: .7; animation: th-gl 1.1s steps(3) infinite; }
   @keyframes th-sp { 0% { transform: rotate(0) scale(.82); } 50% { transform: rotate(90deg) scale(1.06); } 100% { transform: rotate(180deg) scale(.82); } }
   @keyframes th-spin { to { transform: rotate(360deg); } }
   @keyframes th-pulse { 0%, 100% { transform: scale(.7); opacity: .08; } 50% { transform: scale(1.1); opacity: .22; } }
@@ -185,7 +186,7 @@ function styleRule(s) {
     + `${v('--deco', s.deco || 'none')}${v('--deco-in', s.decoIn || '0')}${v('--deco-an', s.decoAn || 'none')}${v('--deco-f', s.decoF || 'none')}${v('--crt', s.crt || 'none')}${v('--tabbg', s.tabbg || 'var(--card)')}}\n`
     + (s.extra ? s.extra.split(/(?<=\})/).filter((x) => x.trim()).map((r) => {
       const [sel, body] = [r.slice(0, r.indexOf('{')).trim(), r.slice(r.indexOf('{'))];
-      return `  ${sel === 'body' ? `body[data-sty="${s.id}"]` : `[data-sty="${s.id}"] :is(${sel})`} ${body.trim()}\n`;
+      return `  ${sel === 'body' ? `html[data-sty="${s.id}"] body` : `[data-sty="${s.id}"] :is(${sel})`} ${body.trim()}\n`;
     }).join('') : '');
 }
 export const STYLE_CSS = BASE + ICONS + TABS + THINK + STYLES.map(styleRule).join('');
@@ -207,7 +208,17 @@ export function styleize(html) {
 // Код окна: применить стиль (атрибуты на body и на превью). Тема день/ночь: у каждой свой выбранный стиль.
 export const STYLE_JS = `
   var STY = ${JSON.stringify(STYLE_META)};
+  function styDark() { var t = null; try { t = localStorage.getItem('theme'); } catch (e) {} var tg = window.Telegram && window.Telegram.WebApp;
+    return t ? t === 'dark' : !(tg && tg.colorScheme === 'light') && !(window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches && !tg); }
   function styOf(id) { for (var i = 0; i < STY.length; i++) if (STY[i].id === id) return STY[i]; return STY[0]; }
   function styPick(dark) { var id = 'std'; try { id = localStorage.getItem(dark ? 'snight' : 'sday') || 'std'; } catch (e) {} var s = styOf(id); return s.day === (dark ? true : false) ? STY[0] : s; }
   function styApply(el, s) { el.setAttribute('data-sty', s.id); el.setAttribute('data-thk', s.k); el.setAttribute('data-ico', s.ic); el.setAttribute('data-tbs', s.tb); }
 `;
+
+// /theme.js — первым в <head> каждого окна: тема и стиль ставятся на <html> ДО первой отрисовки.
+// Иначе при переходе ИИ ↔ Слова сначала рисовалась тёмная «заготовка», а потом нужный стиль — мелькал тёмный экран.
+export const THEME_BOOT_JS = `(function () {${STYLE_JS}
+  var d = document.documentElement, dark = styDark();
+  d.className = dark ? 't-dark' : 't-light';
+  styApply(d, styPick(dark));
+})();`;

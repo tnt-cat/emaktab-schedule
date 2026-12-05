@@ -435,7 +435,7 @@ export const aiMethods = {
     // лимиты — коротко сверху, «как позвать» — свёрнуто (стрелочка раскрывает)
     const text = `🤖 <b>ИИ</b> · осталось сегодня\n<blockquote><b>Быстрая</b> — ${q.fast} из ${AI_MODELS.fast.limit} · отвечает быстро\n`
       + `<b>Умная</b> — ${q.smart} из ${AI_MODELS.smart.limit} · точнее, лучше по-русски\nновые — в 05:00, лимит общий на всех</blockquote>\n`
-      + '<b>Как позвать</b>\n<blockquote expandable>💬 <b>Чат с ИИ</b> — в окне «🤖 ИИ», помнит 6 вопросов и ответов\n'
+      + '<b>Как позвать</b>\n<blockquote expandable>💬 <b>Чат с ИИ</b> — в окне «🎓 Учёба», помнит 6 вопросов и ответов\n'
       + '<b>вопрос: почему небо голубое</b> — один ответ\n'
       + 'ответь свайпом на сообщение ИИ — уточнить тот же ответ'
       + '\n<b>ии сделай домашку по русскому</b> — берёт последнюю домашку предмета и делает её'
@@ -447,7 +447,7 @@ export const aiMethods = {
   },
 
   async onAiCallback(kind, a, b, msgId) {
-    if (kind === 'ai' && a === 'chat') return 'Чат с ИИ теперь в окне «🤖 ИИ»'; // кнопка из старых сообщений
+    if (kind === 'ai' && a === 'chat') return 'Чат с ИИ теперь в окне «🎓 Учёба»'; // кнопка из старых сообщений
     if (kind === 'ai' && a === 'end') {
       const st = await this.s.get('state');
       if (st?.step === 'ai_chat') await this.s.delete('state');

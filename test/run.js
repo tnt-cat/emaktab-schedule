@@ -2339,13 +2339,13 @@ check('Без сайта: можно записать своё задание', 
   } };
   const st = await bot.studyScreen();
   const stb = st.markup.inline_keyboard.flat();
-  check('Учёба: в «Учёбе» одна кнопка окна «🤖 ИИ» (/study), «Книг» нет — они в Настройках', stb.length === 1 && stb[0].text === '🤖 ИИ' && stb[0].web_app?.url.endsWith('/study'));
+  check('Учёба: в «Учёбе» одна кнопка окна «🎓 Учёба» (/study), «Книг» нет — они в Настройках', stb.length === 1 && stb[0].text === '🎓 Учёба' && stb[0].web_app?.url.endsWith('/study'));
   {
     const uiWas = (await bot.settings()).ui;
     await storage.put('settings', { ...(await bot.settings()), ui: 'old' });
     const sm = await bot.settingsMenu().then((x) => x.markup.inline_keyboard.flat());
-    check('Старые кнопки: в ⚙️ Настройках «🤖 ИИ» сразу открывает окно, кнопки «Учёба» нет', sm.some((b) => b.text === '🤖 ИИ' && b.web_app?.url.endsWith('/study'))
-      && !sm.some((b) => b.callback_data === 'lv:study') && sm.filter((b) => b.text === '🤖 ИИ').length === 1 && sm.some((b) => b.callback_data === 'sm:bk'));
+    check('Старые кнопки: в ⚙️ Настройках «🎓 Учёба» сразу открывает окно, «🤖 ИИ» — как было', sm.some((b) => b.text === '🎓 Учёба' && b.web_app?.url.endsWith('/study'))
+      && !sm.some((b) => b.callback_data === 'lv:study') && sm.some((b) => b.callback_data === 'ai:') && sm.some((b) => b.callback_data === 'sm:bk'));
     take(); await bot.handleUpdate(cb('lv:study')); c = take();
     check('Старые кнопки: прежняя кнопка «📚 Учёба» в старых сообщениях — меню с окном', c.some((x) => kbOf(x).some((b) => b.web_app?.url.endsWith('/study'))));
     await storage.put('settings', { ...(await bot.settings()), ui: 'new' });
@@ -2522,9 +2522,9 @@ check('Без сайта: можно записать своё задание', 
     check('Стили: у каждого — свой набор переменных (фон, карточки, акцент, рамки, шрифт, живой фон), превью не наследует чужое',
       ids.every((id) => new RegExp(`\\[data-sty="${id}"\\] \\{[^}]*--accent:[^}]*--bd:[^}]*--font:[^}]*--deco:[^}]*--tabbg:`).test(STYLE_CSS)) && /\[data-sty="std"\] \{ --font/.test(STYLE_CSS));
     check('Стили: иконки разные — залитые, контур, двухцветные, цветом текста, брутал, свечение (вид числами — превью не путается с окном)', ['line', 'duo', 'mono', 'block', 'glow'].every((k) => STYLE_CSS.includes(`[data-ico="${k}"] { --m:`))
-      && /\.th:is\(\[data-k="blob"\], body\[data-thk="blob"\] :not\(\[data-k\]\)\)/.test(STYLE_CSS) && STUDY_JS.includes("querySelectorAll('#tabs .tab')")
+      && /\.th:is\(\[data-k="blob"\], html\[data-thk="blob"\] :not\(\[data-k\]\)\)/.test(STYLE_CSS) && STUDY_JS.includes("querySelectorAll('#tabs .tab')")
       && new Set(STYLES.map((x) => x.ic)).size === 6);
-    check('Стили: нижние вкладки по стилю (подложка, полоска, точка, рамка, свечение), неактивные приглушены', ['pill', 'line', 'dot', 'block', 'glow'].every((k) => STYLE_CSS.includes(`:is(body[data-tbs="${k}"] .tabs, .stt[data-tb="${k}"]) .tab.on`))
+    check('Стили: нижние вкладки по стилю (подложка, полоска, точка, рамка, свечение), неактивные приглушены', ['pill', 'line', 'dot', 'block', 'glow'].every((k) => STYLE_CSS.includes(`:is(html[data-tbs="${k}"] .tabs, .stt[data-tb="${k}"]) .tab.on`))
       && /\.tab:not\(\.on\) \{ --accent: var\(--muted\)/.test(STYLE_CSS) && !/grayscale/.test(STUDY_HTML));
     check('Стили: 12 разных анимаций «ИИ думает»', new Set(STYLES.map((x) => x.k)).size === 12 && [...new Set(STYLES.map((x) => x.k))].every((k) => STYLE_CSS.includes(`[data-thk="${k}"]`) || STYLE_CSS.includes(`[data-thk="${k}"], `)));
     check('Стили: значки окна — из частей, которые красит стиль (вкладки и плитки)', STUDY_JS.includes('class=\\"sb\\"') && /class="sb"/.test(STUDY_HTML) && !/fill="var\(--accent\)"/.test(STUDY_HTML.split('<nav class="tabs')[1].split('</nav>')[0]));
@@ -2535,6 +2535,12 @@ check('Без сайта: можно записать своё задание', 
     const aiSt = bot.env.AI; bot.env.AI = aiSt || { run: async () => ({ response: '' }) };
     const sm2 = (await bot.settingsMenu()).markup.inline_keyboard.flat();
     bot.env.AI = aiSt;
+    const { APP_HTML, APP_JS } = await import('../src/app.js');
+    const { THEME_BOOT_JS } = await import('../src/styles.js');
+    check('Стили: окна PIN и входа тоже по стилю', APP_HTML.includes('[data-sty="aurora"]') && /styPick\(dark\)/.test(APP_JS) && /background: var\(--accent\); color: var\(--acct\)/.test(APP_HTML));
+    check('Переходы без мигания: тема и стиль ставятся на <html> до первой отрисовки (/theme.js первым), скрипты с версией и defer',
+      [STUDY_HTML, WORDS_HTML, APP_HTML].every((h) => h.indexOf('/theme.js?v=__V__') < h.indexOf('<style>') && /telegram-web-app\.js" defer/.test(h) && /\.js\?v=__V__" defer><\/script>\s*<\/body>/.test(h) && /<body>/.test(h))
+      && /d\.className = dark \? 't-dark' : 't-light'/.test(THEME_BOOT_JS) && /styApply\(d, styPick\(dark\)\)/.test(THEME_BOOT_JS));
     check('Стили: в ⚙️ Настройках — «🎨 Стиль окон» (открывает выбор в окне)', sm2.some((b) => b.text === '🎨 Стиль окон' && /\/study\?tab=style$/.test(b.web_app?.url || '')));
   }
   check('Окно «Слова»: те же нижние вкладки (Слова выбраны), переход в «Учёбу»', /class="tab on" data-tab="words"/.test(WORDS_HTML) && /location\.replace\('\/study'/.test(WORDS_JS));

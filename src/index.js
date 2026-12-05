@@ -8,6 +8,7 @@ import { WORDS_HTML, WORDS_JS } from './words_app.js';
 import { REVIEW_HTML, REVIEW_JS } from '../books/review_app.js';
 import { reviewTokenOk } from '../books/review.js';
 import { STUDY_HTML, STUDY_JS, STUDY_HEADERS } from './study_app.js';
+import { THEME_BOOT_JS } from './styles.js';
 
 async function webhookSecret(env, kind = 'webhook') {
   const data = new TextEncoder().encode(`${kind}:${env.BOT_TOKEN}`);
@@ -426,16 +427,21 @@ export default {
       if (request.headers.get('X-Reset-Secret') !== await webhookSecret(env, 'reset-pin')) return new Response('forbidden', { status: 403 });
       return Response.json(await mainStub(env).resetPin());
     }
-    // окно входа (Telegram Mini App)
-    if (url.pathname === '/app' && request.method === 'GET') {
-      return new Response(APP_HTML, { headers: { ...SEC_HEADERS, 'Content-Type': 'text/html; charset=utf-8' } });
-    }
-    if (url.pathname === '/words' && request.method === 'GET') {
-      return new Response(WORDS_HTML, { headers: { ...SEC_HEADERS, 'Content-Type': 'text/html; charset=utf-8' } });
-    }
-    if (url.pathname === '/words.js' && request.method === 'GET') {
-      return new Response(WORDS_JS, { headers: { ...SEC_HEADERS, 'Content-Type': 'application/javascript; charset=utf-8' } });
-    }
+    // окна (Telegram Mini App): страницы — с проверкой версии (304, если не менялись),
+    // скрипты — по адресу с версией и в кэше телефона (переход ИИ ↔ Слова не ждёт загрузки и не мигает)
+    const ver = String(env.GIT_SHA || env.DEPLOYED_AT || 'dev').slice(0, 12);
+    const page = (html, headers) => {
+      const etag = `"${ver}"`;
+      const h = { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', ETag: etag };
+      if (request.headers.get('If-None-Match') === etag) return new Response(null, { status: 304, headers: h });
+      return new Response(html.replaceAll('__V__', ver), { headers: h });
+    };
+    const script = (js) => new Response(js, { headers: { ...SEC_HEADERS, 'Content-Type': 'application/javascript; charset=utf-8',
+      'Cache-Control': url.searchParams.get('v') === ver ? 'public, max-age=31536000, immutable' : 'no-cache' } });
+    if (url.pathname === '/app' && request.method === 'GET') return page(APP_HTML, SEC_HEADERS);
+    if (url.pathname === '/words' && request.method === 'GET') return page(WORDS_HTML, SEC_HEADERS);
+    if (url.pathname === '/words.js' && request.method === 'GET') return script(WORDS_JS);
+    if (url.pathname === '/theme.js' && request.method === 'GET') return script(THEME_BOOT_JS);
     // окно «Вырезки» (книги): страница, картинки вырезок и страниц, PDF книги
     if (url.pathname === '/review' && request.method === 'GET') {
       return new Response(REVIEW_HTML, { headers: { ...SEC_HEADERS, 'Content-Type': 'text/html; charset=utf-8' } });
@@ -467,12 +473,8 @@ export default {
       return new Response(res.body, { headers: { ...SEC_HEADERS, 'Cache-Control': 'private, no-store', 'Content-Type': 'application/pdf',
         'Content-Disposition': `attachment; filename="book.pdf"; filename*=UTF-8''${encodeURIComponent(a.name)}` } });
     }
-    if (url.pathname === '/study' && request.method === 'GET') {
-      return new Response(STUDY_HTML, { headers: { ...STUDY_HEADERS, 'Content-Type': 'text/html; charset=utf-8' } });
-    }
-    if (url.pathname === '/study.js' && request.method === 'GET') {
-      return new Response(STUDY_JS, { headers: { ...SEC_HEADERS, 'Content-Type': 'application/javascript; charset=utf-8' } });
-    }
+    if (url.pathname === '/study' && request.method === 'GET') return page(STUDY_HTML, STUDY_HEADERS);
+    if (url.pathname === '/study.js' && request.method === 'GET') return script(STUDY_JS);
     // окно «Учёба»: фото тетради (тело — сам JPEG, подпись Telegram — в заголовке) и показ фото
     // аватарка для окон: фото профиля Telegram (ссылка на файл содержит токен бота — отдаём сами байты)
     if (url.pathname === '/app/ava' && request.method === 'POST') {
@@ -513,9 +515,7 @@ export default {
         return json({ ok: false, msg: 'Ошибка бота, попробуй ещё раз.' }, 500);
       }
     }
-    if (url.pathname === '/app.js' && request.method === 'GET') {
-      return new Response(APP_JS, { headers: { ...SEC_HEADERS, 'Content-Type': 'application/javascript; charset=utf-8' } });
-    }
+    if (url.pathname === '/app.js' && request.method === 'GET') return script(APP_JS);
     if (url.pathname === '/app/api' && request.method === 'POST') {
       const json = (o, status = 200) => Response.json(o, { status, headers: SEC_HEADERS });
       const origin = request.headers.get('Origin');
