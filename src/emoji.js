@@ -210,6 +210,80 @@ export function decorate(html) {
   return capEmoji(decorateInner(html));
 }
 
+// То же без обрезки до 100 — для упаковки ниже
+export const decorateFull = (html) => (!UIMAP || !html ? html : decorateInner(html));
+
+// ---- больше 100 своих эмодзи: хвост для плагина exteraGram «emoji_1000» ----
+// Telegram оставляет в сообщении 100 своих эмодзи. Остальные убираем из тегов (в тексте остаётся обычный значок),
+// а их места и id дописываем в конец текста невидимым хвостом — плагин у получателя возвращает их премиумными.
+// Формат хвоста задан плагином и должен совпадать байт в байт: версия 1, varint, int64 LE, zlib,
+// "⁤⁣" + по два символа U+FE00+полубайт на каждый байт. Длины — в UTF-16 (в JS это .length).
+const MARK = '⁤⁣';
+const MAX_TOTAL = 1000;
+const MAX_LEN = 4096;
+const unesc = (t) => t.replace(/&(lt|gt|amp|quot|#39|#x[0-9a-f]+|#\d+);/gi, (m, e) => {
+  const k = e.toLowerCase();
+  if (k === 'lt') return '<'; if (k === 'gt') return '>'; if (k === 'amp') return '&'; if (k === 'quot') return '"'; if (k === '#39') return "'";
+  return String.fromCodePoint(k[1] === 'x' ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10));
+});
+const varint = (n, out) => { while (n > 0x7f) { out.push((n & 0x7f) | 0x80); n = Math.floor(n / 128); } out.push(n); };
+async function zlib(bytes) {
+  const cs = new CompressionStream('deflate'); // deflate = zlib-обёртка (RFC 1950)
+  const w = cs.writable.getWriter();
+  w.write(bytes); w.close();
+  return new Uint8Array(await new Response(cs.readable).arrayBuffer());
+}
+export async function emojiTail(items) { // items: [rel, len, id]
+  const ids = [], index = new Map();
+  for (const [, , doc] of items) if (!index.has(doc)) { index.set(doc, ids.length); ids.push(doc); }
+  const raw = [1];
+  varint(ids.length, raw);
+  const dv = new DataView(new ArrayBuffer(8));
+  for (const doc of ids) { dv.setBigInt64(0, BigInt(doc), true); raw.push(...new Uint8Array(dv.buffer)); }
+  varint(items.length, raw);
+  let prev = 0;
+  for (const [off] of items) { varint(off - prev, raw); prev = off; }
+  for (const [, ln] of items) varint(ln, raw);
+  for (const [, , doc] of items) varint(index.get(doc), raw);
+  const data = await zlib(new Uint8Array(raw));
+  let t = MARK;
+  for (const b of data) t += String.fromCharCode(0xfe00 + (b >> 4), 0xfe00 + (b & 15));
+  return t;
+}
+async function fitTail(items, room) {
+  let lo = 0, hi = items.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if ((await emojiTail(items.slice(0, mid))).length <= room) lo = mid; else hi = mid - 1;
+  }
+  return lo ? emojiTail(items.slice(0, lo)) : '';
+}
+// HTML (parse_mode HTML) → первые 100 своих эмодзи остаются, остальные — без тегов + хвост в самом конце.
+// rich: true — для rich-сообщения (опыт): после </p> считаем перевод строки, хвост — внутрь последнего </p>.
+export async function packEmoji(html, { rich = false } = {}) {
+  const parts = [], found = [], stack = [];
+  let pos = 0;
+  for (const m of String(html).matchAll(/<[^>]*>|[^<]+/g)) {
+    const tok = m[0];
+    parts.push(tok);
+    if (tok[0] !== '<') { pos += unesc(tok).length; continue; }
+    const op = tok.match(/^<tg-emoji\s+emoji-id\s*=\s*["']?(\d+)["']?\s*>$/i);
+    if (op) stack.push([parts.length - 1, pos, op[1]]);
+    else if (/^<\/tg-emoji/i.test(tok) && stack.length) { const [i, start, doc] = stack.pop(); found.push([start, pos - start, doc, i, parts.length - 1]); }
+    else if (rich && /^<\/(p|h\d|li|tr|blockquote|summary)>$/i.test(tok)) pos += 1;
+  }
+  if (found.length <= EMOJI_LIMIT) return html;
+  found.sort((a, b) => a[0] - b[0]);
+  const base = found[0][0];
+  const items = found.slice(EMOJI_LIMIT, MAX_TOTAL).map(([s, ln, doc]) => [s - base, ln, doc]);
+  for (const [, , , i, j] of found.slice(EMOJI_LIMIT)) parts[i] = parts[j] = '';
+  const tail = await fitTail(items, MAX_LEN - pos);
+  const out = parts.join('');
+  if (!rich) return out + tail;
+  const k = out.lastIndexOf('</p>');
+  return k < 0 ? out + tail : out.slice(0, k) + tail + out.slice(k);
+}
+
 function decorateInner(html) {
   return html.split(/(<tg-emoji[^>]*>[\s\S]*?<\/tg-emoji>|<table[\s\S]*?<\/table>)/).map((part) => {
     if (part.startsWith('<tg-emoji')) return part;

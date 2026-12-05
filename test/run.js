@@ -2139,6 +2139,37 @@ check('Без сайта: можно записать своё задание', 
     const h = '<tg-emoji emoji-id="U1">🏛</tg-emoji>' + '<tg-emoji emoji-id="E8">🟩</tg-emoji>'.repeat(101);
     const o = capEmoji(h);
     check('Больше 100 своих эмодзи: лишние — иконки обычными, оценки цифрами (не квадратиками)', (o.match(/<tg-emoji/g) || []).length === 100 && o.includes('🏛') && /8\u2009$/.test(o));
+    // плагин exteraGram emoji_1000: первые 100 остаются, остальные — хвостом в самом конце
+    const { packEmoji } = await import('../src/emoji.js');
+    const { inflateSync } = await import('node:zlib');
+    const big = 'Оценки &amp; ' + '<tg-emoji emoji-id="5368324170671202286">🔟</tg-emoji>'.repeat(300) + ' конец';
+    const pk = await packEmoji(big);
+    const ti = pk.indexOf('⁤⁣');
+    const tl = pk.slice(ti + 2);
+    const bytes = Buffer.from(Array.from({ length: tl.length / 2 }, (_, k) => ((tl.charCodeAt(2 * k) - 0xfe00) << 4) | (tl.charCodeAt(2 * k + 1) - 0xfe00)));
+    const rawb = inflateSync(bytes);
+    check('emoji_1000: 100 тегов остаются, хвост — в самом конце, внутри: версия 1, один id, 200 мест', (pk.match(/<tg-emoji/g) || []).length === 100 && pk.slice(0, ti).endsWith(' конец')
+      && rawb[0] === 1 && rawb[1] === 1 && rawb.readBigInt64LE(2) === 5368324170671202286n && rawb[10] === 0xc8 && rawb[11] === 1);
+    check('emoji_1000: 100 и меньше — текст не трогаем', (await packEmoji(big.replace(/(<tg-emoji[^>]*>🔟<\/tg-emoji>){200}/, ''))) === big.replace(/(<tg-emoji[^>]*>🔟<\/tg-emoji>){200}/, ''));
+    const longT = 'а'.repeat(3400) + '<tg-emoji emoji-id="5368324170671202286">🔟</tg-emoji>'.repeat(300);
+    const pl = await packEmoji(longT);
+    check('emoji_1000: текст с хвостом не длиннее 4096 (лишнее, что не влезло, — обычными)', pl.replace(/<[^>]*>/g, '').length <= 4096 && pl.includes('⁤⁣'));
+    const sentP = [];
+    const TgC = (await import('../src/telegram.js')).Telegram;
+    const tgx = new TgC('T', { fetchImpl: async (u, o) => { sentP.push(JSON.parse(o.body)); return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } })); } });
+    tgx.packFor = '42';
+    setEmojiMap({ 8: 'E8' }, { x: 'U1' });
+    const many = '<tg-emoji emoji-id="111">🟩</tg-emoji>'.repeat(150);
+    await tgx.send('42', many); await tgx.send('77', many);
+    check('emoji_1000: хвост — только владельцу, у остальных как было (обрезка до 100)', sentP[0].text.includes('⁤⁣') && !sentP[1].text.includes('⁤⁣') && (sentP[1].text.match(/<tg-emoji/g) || []).length === 100);
+    check('emoji_1000: у бота владельца хвост включён, у пользователей — нет', bot.tg.packFor === String(bot.owner));
+    setEmojiMap(Object.fromEntries(Array.from({ length: 10 }, (_, i) => [String(i + 1), String(5368324170671202000 + i)])), { x: '5368324170671201999' });
+    const le = bot.loadEmoji; bot.loadEmoji = async () => {}; take();
+    await bot.emoji1000Demo();
+    bot.loadEmoji = le;
+    const dm = take();
+    check('emoji_1000: /test — 3 сообщения по 300 значков (обычное и два rich-опыта), у каждого хвост', dm.length === 3 && dm[0].method === 'sendMessage'
+      && dm.every((x) => JSON.stringify(x.payload).includes('\\u2064\\u2063') || (x.payload.text || x.payload.rich_message?.html || '').includes('\u2064\u2063')));
     await bot.loadEmoji();
   }
   check('Сводка: без «Слова на повторение»', !/Слова:/.test(d.html) && !JSON.stringify(d.markup).includes('wd:'));

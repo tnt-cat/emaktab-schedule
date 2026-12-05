@@ -87,6 +87,7 @@ export class BotLogic {
     this.owner = String(env.OWNER_ID);
     this.tg = new Telegram(env.BOT_TOKEN, { api: env.TG_API, fetchImpl });
     this.tg.prepare = () => this.loadEmoji();
+    if (!this.lite) this.tg.packFor = this.owner; // владелец: плагин emoji_1000 (exteraGram) — у пользователей как было
     this.tg.onKeyboard = (chat, id) => this.keepKeyboard(chat, id);
     // демо: запоминаем все свои сообщения — при выходе из демо они удаляются
     if (this.sandbox) this.tg.onSent = async (ids) => this.s.put('demo:sent', [...((await this.s.get('demo:sent')) || []), ...ids].slice(-400));

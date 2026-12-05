@@ -2,6 +2,7 @@
 // окна PIN и входа без сохранения, список «что проверить» после каждого обновления.
 // Отметки «работает / не работает» и комментарии бот пишет на GitHub (ветка checks, файл checks/<версия>.md) —
 // оттуда их читает тот, кто исправляет. Книги — отдельный список (books/checks.js) и свой файл checks/books/<версия>.md.
+import { chip, packEmoji, decorateFull } from './emoji.js';
 import { esc } from './render.js';
 import { todayISO } from './time.js';
 import { SANDBOX_EXIT } from './sandbox.js';
@@ -15,8 +16,9 @@ const b64 = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
 // run — что откроет кнопка «▶️ Проверить» в пункте:
 //   demo: текст, который «нажмётся» в демо; op: действие демо; web: окна мини-аппа; main: экран твоего бота
 export const CHECKS = {
-  ver: '05.12-g',
+  ver: '05.12-h',
   items: [
+    ['e1000', 'Больше 100 своих эмодзи (exteraGram + плагин emoji_1000): придут 3 сообщения по 300 значков оценок. 1) обычное — все должны быть премиумными; 2) и 3) — опыт с rich-сообщениями (как профиль, день, домашка): напиши, в каком из них все премиумные. Без плагина премиумные только первые 100 — так и должно быть.', { main: 'e1000' }],
     ['sswitch', 'Переход ИИ ↔ Слова (и открытие любого окна): без чёрного экрана — тема ставится до первой отрисовки, скрипты окон берутся из памяти телефона. Стили окон убраны — всё как было (стандартные день/ночь).', { web: ['study', 'words'] }],
     ['kbname', 'Кнопка окна снова «🎓 Учёба» (в 📚 Учёбе; со старыми кнопками — в ⚙️ Настройках, а «🤖 ИИ» там — как было).', { main: 'study' }],
     ['sjob', 'Работы ИИ в фоне: «Создать конспект/презентацию/тест», «Прочитать фото», «Кратко» — окно не ждёт, внизу полоска «ИИ делает…» со временем. Уйди на другую вкладку (и в «Слова») — по готовности «Открыть».', { web: ['study'] }],
@@ -44,6 +46,17 @@ const COMMENT_MAX = 12000; // длинный текст Telegram режет на
 const listCb = (list) => (list === 'books' ? 'tst:list:books' : 'tst:list');
 
 export const testMethods = {
+  // /test: 300 значков оценок — обычным сообщением (хвост для плагина emoji_1000 дописывается сам)
+  // и два опыта с rich-сообщениями (профиль, день, домашка — rich): хвост в конце одного абзаца и после нескольких абзацев
+  async emoji1000Demo() {
+    await this.loadEmoji();
+    const row = (n) => Array.from({ length: n }, (_, i) => chip(String(10 - (i % 10)))).join('');
+    await this.tg.send(this.owner, `<b>1. Обычное сообщение</b> — 300 значков:\n${row(300)}`);
+    await this.tg.call('sendRichMessage', { chat_id: this.owner,
+      rich_message: { html: await packEmoji(decorateFull(`<p><b>2. Rich, один абзац</b> — 300 значков: ${row(300)}</p>`), { rich: true }) } });
+    await this.tg.call('sendRichMessage', { chat_id: this.owner,
+      rich_message: { html: await packEmoji(decorateFull(`<p><b>3. Rich, три абзаца</b></p><p>${row(100)}</p><p>${row(100)}</p><p>${row(100)}</p>`), { rich: true }) } });
+  },
   async checkRes(list = 'main') { const L = LISTS[list]; return (await this.s.get(L.store(L.def().ver))) || {}; },
 
   async listStat(list) {
@@ -209,6 +222,7 @@ export const testMethods = {
     try {
       if (run.main === 'books') { const sc = await this.booksMenu(); await this.tg.send(this.owner, sc.text, { reply_markup: sc.markup }); }
       else if (run.main === 'profile') await this.tg.sendRich(this.owner, await this.profileScreen(), { reply_markup: this.profileMarkup() });
+      else if (run.main === 'e1000') await this.emoji1000Demo();
       else if (run.say) { this.msgId = 0; await this.onText(run.say); } // как будто ты написал это своему боту
       else if (run.main === 'bookdemo') await this.bookBatchDemo();
       else if (run.main === 'squeezedemo') await this.bookSqueezeDemo();

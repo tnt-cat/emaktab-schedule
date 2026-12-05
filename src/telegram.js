@@ -1,5 +1,5 @@
 import { legacyHtml } from './render.js';
-import { decorate, decorateMarkup } from './emoji.js';
+import { decorate, decorateFull, decorateMarkup, packEmoji } from './emoji.js';
 
 export class Telegram {
   constructor(token, { api = 'https://api.telegram.org', fetchImpl } = {}) {
@@ -9,6 +9,7 @@ export class Telegram {
     this.rec = null; // { chat, ids } — запоминаем ответы бота, чтобы потом убрать их из чата
     this.onKeyboard = null; // (chat, id) — пришло новое сообщение с нижними кнопками
     this.prepare = null; // перед отправкой: подгрузить свежие иконки (сводка по будильнику, крон, пульт…)
+    this.packFor = null; // чат, где эмодзи сверх 100 уходят хвостом для плагина emoji_1000 (только владелец)
   }
 
   async ready(method) {
@@ -36,7 +37,11 @@ export class Telegram {
   async call(method, payload = {}) {
     await this.ready(method);
     if (payload.rich_message?.html) payload = { ...payload, rich_message: { ...payload.rich_message, html: decorate(payload.rich_message.html) } };
-    else if (payload.text && payload.parse_mode === 'HTML') payload = { ...payload, text: decorate(payload.text) };
+    else if (payload.text && payload.parse_mode === 'HTML') {
+      // владельцу (у него exteraGram с плагином emoji_1000) — больше 100 своих эмодзи: невидимый хвост вместо обрезки
+      const pack = this.packFor && String(payload.chat_id) === this.packFor && /^(sendMessage|editMessageText)$/.test(method);
+      payload = { ...payload, text: pack ? await packEmoji(decorateFull(payload.text)) : decorate(payload.text) };
+    }
     if (payload.reply_markup) payload = { ...payload, reply_markup: decorateMarkup(payload.reply_markup) };
     const res = await this.fetch(`${this.base}/${method}`, {
       method: 'POST',
