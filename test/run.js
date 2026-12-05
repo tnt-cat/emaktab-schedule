@@ -1902,8 +1902,7 @@ check('Без сайта: можно записать своё задание', 
   const day = c.find((x) => /sendRich|sendMessage/.test(x.method));
   check('Новые кнопки: «Сегодня» — прежний экран дня (◀ вчера · Сегодня · завтра ▶), без вкладок', kbOf(day).some((b) => b.callback_data?.startsWith('d:')) && !kbOf(day).some((b) => b.callback_data?.startsWith('lv:')));
   await bot.handleUpdate(msg('📚 Учёба')); c = take();
-  check('Новые кнопки: «Учёба» — только окно «Учёба с ИИ» и книги (без СОР/СОЧ, Слов, ИИ)', /Учёба/.test(text(c[0])) && kbOf(c[0]).some((b) => b.callback_data === 'sm:bk')
-    && !kbOf(c[0]).some((b) => ['sr:', 'ai:'].includes(b.callback_data)));
+  check('Новые кнопки: «Учёба» — одна кнопка окна (с ИИ — «🤖 ИИ», без ИИ — «🔤 Слова»), без СОР/СОЧ и Книг — книги в Настройках', /Учёба/.test(text(c[0])) && kbOf(c[0]).length === 1 && kbOf(c[0])[0].web_app);
   await bot.handleUpdate(msg('📖 Домашка')); c = take();
   check('Новые кнопки: «Домашка» (бывшие «Дела») — прежний список домашки со своими кнопками', /домашка/i.test(text(c[0])) && kbOf(c[0]).length > 0);
   await bot.handleUpdate(msg('🏫 Школа')); c = take();
@@ -2308,11 +2307,20 @@ check('Без сайта: можно записать своё задание', 
   const { buildPptx } = await import('../src/pptx.js');
   const qz = parseQuiz('Вот тест:\n? Что такое фотосинтез?\n+ Образование веществ на свету\n- Дыхание\n- Испарение\n- Деление клетки\n! Так написано в §24\n'
     + '2) Где идёт фотосинтез?\n+ В хлоропластах\n- В ядре\n- В корнях\n- В митохондриях\n? битый вопрос\n- только неверный', false);
+  const qj = parseQuiz('```json\n[{"q":"Столица?","ok":"Ташкент","no":["Самарканд","Бухара","Хива"],"why":"так"},{"q":"2+2?","ok":"4","no":["3","5"]},{"q":"Цвет неба?","options":["зелёный","голубой","красный"],"answer":1}]\n```', false);
+  check('Тест: разбор JSON от сильной модели (и вариант options + answer)', qj.length === 3 && qj[0].o[qj[0].a] === 'Ташкент' && qj[0].e === 'так' && qj[2].o[qj[2].a] === 'голубой' && qj[2].o.length === 3);
+  const qa = parseQuiz('1. Что такое ион?\nА) атом\nБ) заряженная частица\nВ) молекула\nГ) электрон\nОтвет: Б\n2. Вода — это?\na) H2O ✓\nb) CO2\nc) O2\n3. Без ответа\nА) да\nБ) нет', false);
+  check('Тест: разбор «А) … Б) … Ответ: Б» и «✓» у верного', qa.length === 2 && qa[0].o[qa[0].a] === 'заряженная частица' && qa[1].o[qa[1].a] === 'H2O');
   check('Тест: разбор ответа ИИ — 2 вопроса, 4 варианта, верный отмечен, битый пропущен', qz.length === 2 && qz[0].o.length === 4 && qz[0].o[qz[0].a] === 'Образование веществ на свету' && qz[1].q === 'Где идёт фотосинтез?' && /§24/.test(qz[0].e));
   const sl = parseSlides('# Вода\n## Слайд 1: Где вода\n- океаны\n- **реки**\n> Скажу про воду\n## Пустой\n## Вывод\n- вода важна');
   check('Презентация: разбор ответа ИИ — заголовок, слайды, заметки, пустые убраны', sl.title === 'Вода' && sl.slides.length === 2 && sl.slides[0].t === 'Где вода' && sl.slides[0].b[1] === 'реки' && sl.slides[0].n === 'Скажу про воду');
   const px = buildPptx({ title: 'Вода <и> & жизнь', subj: 'Биология', slides: sl.slides });
   const pxs = new TextDecoder('latin1').decode(px);
+  const sli = parseSlides('# Т\n## А\n- один\n@ картинка: «Хлоропласт»\n## Б\n- два\n@ нет');
+  check('Презентация: строка «@ картинка» — запрос картинки, «нет» — без картинки', sli.slides[0].q === 'Хлоропласт' && !sli.slides[1].q);
+  const jpgPic = { bytes: new Uint8Array([0xFF, 0xD8, 0xFF, 0xD9]), ext: 'jpeg', w: 800, h: 600 };
+  const pxi = new TextDecoder('latin1').decode(buildPptx({ title: 'Т', slides: sli.slides }, { 0: jpgPic }));
+  check('Презентация: .pptx с картинкой — файл картинки внутри, связь со слайдом, подпись «Википедия»', /ppt\/media\/image2\.jpeg/.test(pxi) && /Extension="jpeg"/.test(pxi) && /r:embed="rId3"/.test(pxi));
   check('Презентация: .pptx — zip со слайдами, заметками и темой', px[0] === 0x50 && px[1] === 0x4B && /ppt\/slides\/slide3\.xml/.test(pxs) && /notesSlide2\.xml/.test(pxs) && /theme1\.xml/.test(pxs) && !/<и>/.test(pxs));
   // ИИ-заглушка: отвечает по виду задания
   const aiWas = bot.env.AI;
@@ -2324,34 +2332,71 @@ check('Без сайта: можно записать своё задание', 
     if (m.includes('vision') || m.includes('scout')) return { response: 'Фотосинтез — это процесс.\nХлорофилл зелёный.' };
     if (/перескажи/.test(q)) return { response: '- главное про фотосинтез' };
     if (/тест из 10/.test(q)) return { response: '? Что такое конституция?\n+ Основной закон\n- Книга\n- Указ\n- Газета\n! Так в учебнике\n? Кто принимает?\n+ Народ\n- Мэр\n- Школа\n- Суд\n? Когда?\n+ 1992\n- 1700\n- 2050\n- 1000' };
-    if (/презентацию/.test(q)) return { response: '# Конституция\n## Что это\n- основной закон\n> скажу\n## Вывод\n- важно' };
+    if (/презентацию/.test(q)) return { response: '# Конституция\n## Что это\n- основной закон\n> скажу\n@ картинка: Конституция Узбекистана флаг\n## Вывод\n- важно\n@ картинка: нет' };
     if (/термины/.test(q)) return { response: 'Конституция — основной закон государства\nРеферендум — всенародное голосование\nИван Иванов — человек' };
     if (/перескажи/.test(q)) return { response: '- главное про фотосинтез' };
     return { response: '## Главное\n- **Конституция** — основной закон' };
   } };
   const st = await bot.studyScreen();
-  check('Учёба: в «Учёбе» кнопка окна «🎓 Учёба с ИИ» (/study)', st.markup.inline_keyboard.flat().some((b) => b.web_app?.url.endsWith('/study')));
+  const stb = st.markup.inline_keyboard.flat();
+  check('Учёба: в «Учёбе» одна кнопка окна «🤖 ИИ» (/study), «Книг» нет — они в Настройках', stb.length === 1 && stb[0].text === '🤖 ИИ' && stb[0].web_app?.url.endsWith('/study'));
   {
     const uiWas = (await bot.settings()).ui;
     await storage.put('settings', { ...(await bot.settings()), ui: 'old' });
-    const sm = await bot.settingsMenu();
-    check('Старые кнопки: «📚 Учёба» — в ⚙️ Настройках', sm.markup.inline_keyboard.flat().some((b) => b.callback_data === 'lv:study'));
+    const sm = await bot.settingsMenu().then((x) => x.markup.inline_keyboard.flat());
+    check('Старые кнопки: в ⚙️ Настройках «🤖 ИИ» сразу открывает окно, кнопки «Учёба» нет', sm.some((b) => b.text === '🤖 ИИ' && b.web_app?.url.endsWith('/study'))
+      && !sm.some((b) => b.callback_data === 'lv:study') && sm.filter((b) => b.text === '🤖 ИИ').length === 1 && sm.some((b) => b.callback_data === 'sm:bk'));
     take(); await bot.handleUpdate(cb('lv:study')); c = take();
-    check('Старые кнопки: «📚 Учёба» из Настроек открывает меню с окнами', c.some((x) => kbOf(x).some((b) => b.web_app?.url.endsWith('/study'))));
+    check('Старые кнопки: прежняя кнопка «📚 Учёба» в старых сообщениях — меню с окном', c.some((x) => kbOf(x).some((b) => b.web_app?.url.endsWith('/study'))));
     await storage.put('settings', { ...(await bot.settings()), ui: 'new' });
-    check('Новые кнопки: в Настройках «Учёбы» нет (она внизу)', !(await bot.settingsMenu()).markup.inline_keyboard.flat().some((b) => b.callback_data === 'lv:study'));
+    const sn = (await bot.settingsMenu()).markup.inline_keyboard.flat();
+    check('Новые кнопки: в Настройках «Учёбы» нет (она внизу), «🤖 ИИ» — как было', !sn.some((b) => b.callback_data === 'lv:study') && sn.some((b) => b.callback_data === 'ai:'));
     await storage.put('settings', { ...(await bot.settings()), ui: uiWas });
   }
+  // Википедия — без сети: свой ответ
+  const httpWas = bot.http;
+  const wikiAsked = [];
+  bot.http = async (u, o) => {
+    const url = String(u);
+    if (/wikipedia\.org\/w\/api\.php/.test(url)) {
+      wikiAsked.push(decodeURIComponent(url));
+      const img = /pageimages/.test(url) && !/extracts/.test(url);
+      const pages = img ? [{ index: 1, title: 'Конституция Узбекистана', thumbnail: { source: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Flag.jpg/800px-Flag.jpg', width: 800, height: 400 } }]
+        : [{ index: 1, title: 'Конституция', fullurl: 'https://ru.wikipedia.org/wiki/Конституция', extract: 'Конституция — основной закон государства, обладающий высшей юридической силой.' }];
+      return new Response(JSON.stringify({ query: { pages } }), { headers: { 'content-type': 'application/json' } });
+    }
+    if (/upload\.wikimedia\.org/.test(url)) return new Response(new Uint8Array([0xFF, 0xD8, 0xFF, 1, 2, 3]), { headers: { 'content-type': 'image/jpeg' } });
+    return httpWas(u, o);
+  };
+  // работа ИИ идёт в фоне: ждём её и берём то, что она сделала
+  const studyRun = async (b) => {
+    const r0 = await bot.studyApi(b);
+    if (!r0.job) return r0;
+    await bot.jobP;
+    const j = await storage.get(`job:${r0.job.id}`);
+    if (j.st !== 'done') return { ok: false, msg: j.msg, job: j };
+    const [k, id] = Object.entries(j.open)[0];
+    return { ok: true, [k]: await storage.get(`${k}:${id}`), job: j };
+  };
   // учебник ОГП: «п11 огп» → текст темы
   await storage.put('book:ogp', { id: 'ogp', name: 'основы_государства_и_права_10_класс.pdf', pages: ['O1', 'O2', 'O3', 'O4'], offset: 0, paras: { 11: [2, 3] }, target: { type: 's', id: 'ogp1', name: 'ОГП' } });
   await storage.put('btx:ogp:2', 'Тема 11. Конституция — основной закон государства. '.repeat(5));
   await storage.put('btx:ogp:3', 'Вопросы: 1. Что такое конституция?');
   const tg0 = bot.bookTargets;
   bot.bookTargets = async () => [{ type: 's', id: 'ogp1', name: 'ОГП', aliases: ['огп', 'основы государства и права'] }];
-  let r = await bot.studyApi({ act: 'nmake', text: 'п11 огп' });
-  check('Учёба: конспект от ИИ по параграфу — ИИ получил текст учебника, конспект сохранён', r.ok && /Конституция — основной закон/.test(seen.at(-1).q) && /ОГП/.test(r.note.title) && (await storage.get(`note:${r.note.id}`))?.text.includes('Конституция'));
+  let r = await bot.studyApi({ act: 'nmake', text: 'п11 огп', len: 'full' });
+  check('Учёба: «Создать» сразу отвечает номером работы — ИИ делает в фоне', r.ok && r.job?.st === 'run' && (await bot.studyApi({ act: 'jobs' })).jobs.some((j) => j.id === r.job.id));
+  await bot.jobP;
+  const jb = (await bot.studyApi({ act: 'jobs' })).jobs.find((j) => j.id === r.job.id);
+  check('Учёба: работа закончилась — «готово» и что открыть', jb.st === 'done' && jb.open?.note);
+  r = { ok: true, note: await storage.get(`note:${jb.open.note}`) };
+  check('Учёба: конспект от ИИ по параграфу — ИИ получил текст учебника, конспект сохранён', r.ok && /Конституция — основной закон/.test(seen.at(-1).q) && /ОГП/.test(r.note.title) && r.note.text.includes('Конституция'));
+  check('Учёба: «Полный» конспект — просим 1200–1800 слов, сильной моделью; по учебнику Википедию не трогаем', /Полный/.test(seen.at(-1).q) && /1200–1800/.test(seen.at(-1).q)
+    && seen.at(-1).m === '@cf/openai/gpt-oss-120b' && !wikiAsked.length && r.note.len === 'full');
+  await bot.studyApi({ act: 'jseen', id: jb.id });
+  check('Учёба: «убрать» готовую работу из полоски', !(await bot.studyApi({ act: 'jobs' })).jobs.some((j) => j.id === jb.id));
   const noteAi = r.note;
-  r = await bot.studyApi({ act: 'qmake', text: 'п11 огп' });
+  r = await studyRun({ act: 'qmake', text: 'п11 огп' });
   check('Учёба: тест к контрольной — вопросы с 4 вариантами из текста учебника', r.ok && r.quiz.qs.length === 3 && r.quiz.qs.every((q) => q.o.length === 4 && q.a >= 0) && /тест из 10/.test(seen.at(-1).q));
   const quizId = r.quiz.id;
   r = await bot.studyApi({ act: 'qres', id: quizId, score: 1, list: '[0,2,99]' });
@@ -2360,13 +2405,18 @@ check('Без сайта: можно записать своё задание', 
   check('Тесты: «Работа над ошибками» — только вопросы с ошибками, без ИИ', mi.ok && mi.quiz.qs.length === 2 && mi.quiz.qs[0].from.id === quizId && mi.quiz.qs[0].o.length === 4);
   const hm = await bot.studyApi({ act: 'qfix', list: JSON.stringify([{ id: quizId, i: 0 }]) });
   check('Тесты: ответил верно — ошибка уходит из разбора; на главной у теста видно число ошибок', hm.ok && hm.quizzes.find((x) => x.id === quizId).miss === 1 && (await bot.studyApi({ act: 'mist' })).quiz.qs.length === 1);
-  r = await bot.studyApi({ act: 'pmake', text: 'Конституция', n: 6 });
-  check('Учёба: презентация — слайды из ответа ИИ, просили 6 слайдов', r.ok && r.pres.slides.length === 2 && /на 6 слайдов/.test(seen.at(-1).q));
+  r = await studyRun({ act: 'pmake', text: 'Конституция', n: 6 });
+  check('Учёба: презентация — слайды из ответа ИИ, просили ровно 6 слайдов (своё число)', r.ok && r.pres.slides.length === 2 && /ровно 6 слайдов/.test(seen.at(-1).q));
+  check('Учёба: тема без учебника — ИИ получил выдержку из Википедии, источник сохранён', /ВЫДЕРЖКИ ИЗ ВИКИПЕДИИ/.test(seen.at(-1).q) && /высшей юридической силой/.test(seen.at(-1).q) && r.pres.src?.[0]?.u.includes('wikipedia'));
+  check('Учёба: картинка к слайду — из Википедии по запросу ИИ', r.pres.slides[0].img?.u.startsWith('https://upload.wikimedia.org/') && wikiAsked.some((u) => /gsrsearch=Конституция[+ ]Узбекистана[+ ]флаг/.test(u)));
+  const p25 = await studyRun({ act: 'pmake', text: 'Вода', n: 25 });
+  check('Учёба: слайдов больше 20 нельзя (своё число от 3 до 20)', /ровно 20 слайдов/.test(seen.at(-1).q) && p25.ok);
   take();
   r = await bot.studyApi({ act: 'psend', id: r.pres.id });
   c = take();
-  check('Учёба: «Прислать .pptx» — файл приходит в чат', r.ok && c.some((x) => x.method === 'sendDocument'));
-  r = await bot.studyApi({ act: 'qmake', text: 'Конституция, §11', subj: 'ОГП' });
+  const docCall = c.find((x) => x.method === 'sendDocument');
+  check('Учёба: «Прислать .pptx» — файл приходит в чат', r.ok && !!docCall);
+  r = await studyRun({ act: 'qmake', text: 'Конституция, §11', subj: 'ОГП' });
   check('Учёба: в теме контрольной нет названия книги — книга находится по предмету', r.ok && /Конституция — основной закон/.test(seen.at(-1).q));
   r = await bot.studyApi({ act: 'nmake', text: 'п99 огп' });
   check('Учёба: нет такого параграфа — понятная ошибка, ИИ не зовём', !r.ok && r.msg);
@@ -2376,7 +2426,7 @@ check('Без сайта: можно записать своё задание', 
   check('Учёба: главная — лимиты ИИ и фото, конспекты, тесты, ближайшие контрольные', home.ok && home.ai.photo === 20 && home.notes.length >= 1 && home.quizzes.length >= 1 && home.pres.length >= 1 && Array.isArray(home.exams));
   const ex1 = home.exams.find((e) => e.id === 'test1');
   if (ex1) {
-    r = await bot.studyApi({ act: 'qmake', exam: 'test1' });
+    r = await studyRun({ act: 'qmake', exam: 'test1' });
     check('Учёба: «Тест» у контрольной — по её теме, тест привязан к контрольной', r.ok && r.quiz.exam === 'test1' && /Фотосинтез/.test(seen.at(-1).q) && /СОЧ/.test(r.quiz.title));
   }
   await storage.delete('exam:test1');
@@ -2390,10 +2440,10 @@ check('Без сайта: можно записать своё задание', 
     && (await storage.list({ prefix: `nimg:${pn.photos[0]}:` })).size === 3);
   r = await bot.photoAdd(jpg, { note: pn.id });
   check('Фото: второе фото — в тот же конспект', r.ok && r.note.photos.length === 2);
-  r = await bot.studyApi({ act: 'nocr', id: pn.id });
+  r = await studyRun({ act: 'nocr', id: pn.id });
   check('Фото: ИИ читает фото (модель с картинками) — текст в конспекте, лимит фото тратится', r.ok && /Фотосинтез — это процесс/.test(r.note.ocr) && r.note.ocrDone
     && seen.some((x) => x.m.includes('scout') && /image_url/.test(x.q)) && (await bot.aiQuota('left')).photo === 18);
-  r = await bot.studyApi({ act: 'nsum', id: pn.id });
+  r = await studyRun({ act: 'nsum', id: pn.id });
   check('Фото: «Кратко» по распознанному тексту', r.ok && /главное про фотосинтез/.test(r.note.sum) && /Фотосинтез — это процесс/.test(seen.at(-1).q));
   // термины: из конспекта и по теме → «Слова» отдельной частью
   r = await bot.studyApi({ act: 'terms', noteId: noteAi.id });
@@ -2417,25 +2467,50 @@ check('Без сайта: можно записать своё задание', 
   // лимит фото кончился
   await storage.put('aiq', { ...(await storage.get('aiq')), photo: 20 });
   r = await bot.photoAdd(jpg, {});
-  r = await bot.studyApi({ act: 'nocr', id: r.note.id });
+  r = await studyRun({ act: 'nocr', id: r.note.id });
   check('Фото: лимит на сегодня кончился — понятное сообщение', !r.ok && /закончились/.test(r.msg));
   for (const k of (await storage.list({ prefix: 'note:' })).keys()) await bot.studyDelete('note:', k.slice(5));
   for (const k of [...(await storage.list({ prefix: 'pres:' })).keys(), ...(await storage.list({ prefix: 'quiz:' })).keys()]) await storage.delete(k);
   await storage.delete('aiq'); await storage.delete('book:ogp'); await storage.delete('btx:ogp:2'); await storage.delete('btx:ogp:3');
+  // «стр 76 по химии сделай задания» — книга находится по основе слова, ИИ получает страницу (05.12: «говорит, что нет доступа»)
+  await storage.put('book:him', { id: 'him', name: 'химия_8.pdf', pages: Array.from({ length: 80 }, (_, i) => `H${i}`), offset: 0, target: { type: 's', id: 'him1', name: 'Химия' } });
+  await storage.put('btx:him:76', 'Задание 1. Составьте формулы оксидов. Задание 2. Уравняйте реакцию. '.repeat(3));
+  bot.bookTargets = async () => [{ type: 's', id: 'ogp1', name: 'ОГП', aliases: ['огп'] }, { type: 's', id: 'him1', name: 'Химия', aliases: ['химия'] }];
+  const ch = await bot.studyApi({ act: 'chat', text: 'стр 76 по химии сделай задания', hist: '[]' });
+  check('ИИ: «стр 76 по химии сделай задания» — книга по слову «химии», ИИ получил страницу и просьбу выполнить задания', ch.ok && /Составьте формулы оксидов/.test(seen.at(-1).q)
+    && /выполни по порядку/.test(seen.at(-1).q) && /Химия/.test(ch.book));
+  const ch2 = await bot.studyApi({ act: 'chat', text: 'стр 76 по физике сделай', hist: '[]' });
+  check('ИИ: учебника нет — честно говорит, какие есть, ИИ не зовём', ch2.ok && ch2.free && /Не понял, какой учебник/.test(ch2.text) && /Химия/.test(ch2.text));
+  const n0 = seen.length;
+  const ch3 = await bot.studyApi({ act: 'chat', text: 'Что такое конституция?', hist: '[]' });
+  check('ИИ: «что такое…» — выдержка из Википедии, источник под ответом', ch3.ok && seen.length === n0 + 1 && /ВЫДЕРЖКИ ИЗ ВИКИПЕДИИ/.test(seen.at(-1).q) && ch3.src?.[0]?.t === 'Конституция');
+  await bot.studyApi({ act: 'chat', text: 'Помоги составить план сочинения', hist: '[]' });
+  check('ИИ: обычная просьба — без Википедии', !/ВЫДЕРЖКИ/.test(seen.at(-1).q));
+  await storage.delete('book:him'); await storage.delete('btx:him:76');
+  // тест: модель не держит формат — второй запрос построже; совсем непонятно — понятная ошибка
+  const aiQ = bot.env.AI;
+  let qn = 0;
+  bot.env.AI = { run: async () => { qn++; return { response: 'Извини, не могу.' }; } };
+  r = await studyRun({ act: 'qmake', text: 'Фотосинтез' });
+  check('Тест: ИИ ответил не по формату — спросили ещё раз, потом понятная ошибка', !r.ok && /не по формату/.test(r.msg) && qn >= 2 && r.job.st === 'err');
+  bot.env.AI = aiQ;
   bot.bookTargets = tg0;
+  bot.http = httpWas;
   bot.env.AI = aiWas;
   // окно: страница и скрипт собираются, скрипт — без шаблонных вставок
   const { STUDY_HTML, STUDY_JS, STUDY_HEADERS } = await import('../src/study_app.js');
-  check('Окно «Учёба»: страница со всеми экранами, скрипт со значками, фото разрешены (blob:)', /id="presv"/.test(STUDY_HTML) && /id="play"/.test(STUDY_HTML) && !STUDY_JS.includes('__ICONS__')
-    && /img-src 'self' data: blob:/.test(STUDY_HEADERS['Content-Security-Policy']));
+  check('Окно «Учёба»: страница со всеми экранами, скрипт со значками, фото разрешены (blob:) и картинки Википедии', /id="presv"/.test(STUDY_HTML) && /id="play"/.test(STUDY_HTML) && !STUDY_JS.includes('__ICONS__')
+    && /img-src 'self' data: blob: https:\/\/upload\.wikimedia\.org/.test(STUDY_HEADERS['Content-Security-Policy']));
+  check('Окно «Учёба»: работы в фоне (полоска над вкладками, «Открыть»), длина конспекта, своё число слайдов 3–20', /id="jobs"/.test(STUDY_HTML) && /act: 'jobs'/.test(STUDY_JS) && /data-jopen/.test(STUDY_JS)
+    && /id="lens"/.test(STUDY_HTML) && /id="cntIn"[^>]*min="3" max="20"/.test(STUDY_HTML) && !/\[6, 8, 10, 12\]/.test(STUDY_JS));
   try { new Function(STUDY_JS); check('Окно «Учёба»: скрипт без ошибок синтаксиса', true); } catch (e) { check(`Окно «Учёба»: скрипт без ошибок синтаксиса (${e.message})`, false); }
   check('Окно «Учёба»: вкладки ИИ · Слова · Конспекты · Презентации · Тесты, смена темы на каждой вкладке, чат', (STUDY_HTML.match(/data-tab="/g) || []).length === 5 && /data-tab="words"/.test(STUDY_HTML)
     && ['notes', 'press', 'tests', 'chat'].every((id) => new RegExp(`id="${id}"[^]*?class="tt ib"`).test(STUDY_HTML)) && /id="chForm"/.test(STUDY_HTML));
   check('Окно «Учёба»: шестерёнка (вид вкладки ИИ), выбор модели в чате, контрольные — 5 и листать', /id="gear"/.test(STUDY_HTML) && /id="mSel"/.test(STUDY_HTML) && /aiLayout/.test(STUDY_JS) && /fitSoon/.test(STUDY_JS)
     && STUDY_HTML.indexOf('id="limCard"') < STUDY_HTML.indexOf('data-act="chat"') && STUDY_HTML.indexOf('data-act="chat"') < STUDY_HTML.indexOf('id="acts"') && STUDY_HTML.indexOf('id="acts"') < STUDY_HTML.indexOf('id="soonCard"'));
   check('Окно «Учёба»: метки СОР/СОЧ — мягкие цвета под обе темы, «Контрольная» короче', /\.t-light \.ex \.k \{/.test(STUDY_HTML) && /Контр\./.test(STUDY_JS));
-  check('Окно «Учёба»: ИИ «печатает» карандашом (чат и ожидание), новая кнопка нового чата, «Тесты» — итоги и работа над ошибками без контрольных',
-    /ИИ печатает/.test(STUDY_JS) && /class="scrib"/.test(STUDY_HTML) && /id="chNew"[^>]*>[^]*?M17\.6 3\.4/.test(STUDY_HTML) && /id="tStats"/.test(STUDY_HTML) && /id="tFix"/.test(STUDY_HTML) && !/id="soon2"/.test(STUDY_HTML));
+  check('Окно «Учёба»: ИИ думает — искра и надпись с бликом (карандаша нет), новая кнопка нового чата, «Тесты» — итоги и работа над ошибками без контрольных',
+    STUDY_JS.includes('class=\\"spark\\"') && /class="spark"/.test(STUDY_HTML) && !/scrib|ИИ печатает/.test(STUDY_JS + STUDY_HTML) && /@keyframes shim/.test(STUDY_HTML) && /id="chNew"[^>]*>[^]*?M17\.6 3\.4/.test(STUDY_HTML) && /id="tStats"/.test(STUDY_HTML) && /id="tFix"/.test(STUDY_HTML) && !/id="soon2"/.test(STUDY_HTML));
   const { WORDS_HTML, WORDS_JS } = await import('../src/words_app.js');
   check('Окно «Слова»: аватарка из Telegram (/app/ava), нет фото — буква', /\/app\/ava/.test(WORDS_JS) && /setAva/.test(WORDS_JS));
   check('Окно «Слова»: те же нижние вкладки (Слова выбраны), переход в «Учёбу»', /class="tab on" data-tab="words"/.test(WORDS_HTML) && /location\.replace\('\/study'/.test(WORDS_JS));

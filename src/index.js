@@ -143,6 +143,8 @@ export class Bot extends DurableObject {
       sandbox: p ? null : (op, arg) => this.e.BOT.get(this.e.BOT.idFromName('sandbox')).sandbox(op, arg),
       seal: { enc: (o) => encrypt(this.key, o), dec: (b) => decrypt(this.e, b) },
     });
+    // работы ИИ из окна «Учёба» идут в фоне — ячейка ждёт их, даже если окно закрыли
+    this.logic.bg = (pr) => { try { this.c.waitUntil?.(pr); } catch (e) { /* старый рантайм */ } };
     if (!p) {
       this.logic.dbSize = () => this.c.storage.sql?.databaseSize ?? null;
       this.logic.keyInfo = async () => {
@@ -286,10 +288,13 @@ export class Bot extends DurableObject {
     const key = `studyRate:${uid}`;
     const r = (await this.c.storage.get(key)) || { n: 0, since: Date.now() };
     if (Date.now() - r.since > 10 * 60 * 1000) { r.n = 0; r.since = Date.now(); }
-    r.n++;
-    await this.c.storage.put(key, r);
-    if (r.n > 300) return { ok: false, msg: 'Слишком много запросов. Передохни 10 минут.' };
-    await this.logic.countReq('app');
+    const poll = op === 'api' && body.act === 'jobs'; // «готово ли?» — окно спрашивает часто, в лимит не считаем
+    if (!poll) {
+      r.n++;
+      await this.c.storage.put(key, r);
+      if (r.n > 300) return { ok: false, msg: 'Слишком много запросов. Передохни 10 минут.' };
+      await this.logic.countReq('app');
+    }
     if (String(uid) === String(this.e.OWNER_ID)) return this.studyLocal(body, op, extra);
     const rec = (await this.logic.getUsers())[uid];
     if (!rec || ((await this.c.storage.get('blocked')) || {})[uid]) return { ok: false, msg: 'Нет доступа.', done: true };
@@ -536,7 +541,8 @@ export default {
           note: body.note === undefined ? undefined : String(body.note).slice(0, 1000), color: String(body.color || '').slice(0, 10), on: !!body.on } : {}),
         ...(study ? { act: String(body.act || '').slice(0, 10), text: String(body.text || '').slice(0, 1500), id: String(body.id || '').slice(0, 20), hist: String(body.hist || '').slice(0, 12000), list: String(body.list || '').slice(0, 3000),
           bookId: String(body.bookId || '').slice(0, 40), noteId: String(body.noteId || '').slice(0, 20), exam: String(body.exam || '').slice(0, 80),
-          subj: String(body.subj || '').slice(0, 40), title: String(body.title || '').slice(0, 100), n: Number(body.n) || 0, score: Number(body.score) || 0 } : {}),
+          subj: String(body.subj || '').slice(0, 40), title: String(body.title || '').slice(0, 100), n: Number(body.n) || 0, score: Number(body.score) || 0,
+          len: String(body.len || '').slice(0, 6) } : {}),
       };
       try {
         return json(await mainStub(env).app(who.uid, clean));

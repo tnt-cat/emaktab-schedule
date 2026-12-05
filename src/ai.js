@@ -15,8 +15,25 @@ export const AI_MODELS = {
   fast: { id: '@cf/qwen/qwen3.8-27b', name: 'Быстрая', limit: 40, extra: { chat_template_kwargs: { enable_thinking: false } } },
   smart: { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', name: 'Умная', limit: 20 },
 };
+// Сильная модель для больших работ (конспект, презентация, тест) — владелец, 05.12: «всё, что генерирует ИИ,
+// неочень… либо модель помощнее». Свой дневной лимит (общий на всех): одна большая работа «весит» как несколько ответов.
+// Не ответила — работу делает «Умная» (тогда списывается и из её лимита нет — только из этого).
+export const GEN_MODEL = '@cf/openai/gpt-oss-120b';
+export const GEN_LIMIT = 10;
+// ответ Workers AI в любом из форматов (обычный, как у OpenAI, Responses API у gpt-oss)
+export function aiText(r) {
+  let t = r?.response ?? r?.choices?.[0]?.message?.content ?? r?.result?.response;
+  if (t == null && Array.isArray(r?.output)) {
+    t = r.output.filter((o) => o?.type === 'message').flatMap((o) => o.content || []).filter((c) => c?.type === 'output_text' || typeof c?.text === 'string').map((c) => c.text).join('');
+  }
+  if (t == null && typeof r?.output_text === 'string') t = r.output_text;
+  if (t == null) t = '';
+  if (typeof t !== 'string') t = JSON.stringify(t);
+  return t.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/^[\s\S]*?<\/think>/, '').trim();
+}
 // распознавание фото тетради (окно «Учёба»): своя модель с картинками и свой дневной лимит (общий на всех)
 export const PHOTO_LIMIT = 20;
+const LIMITS = { photo: PHOTO_LIMIT, gen: GEN_LIMIT };
 // «сделай домашку по русскому» → «русский»: предмет из дательного падежа в обычную форму
 export function nomSubj(t) {
   return String(t).trim().toLowerCase().split(/\s+/).map((w) => w
@@ -33,10 +50,17 @@ export function parseHwAi(text) {
 }
 
 const utcDay = () => new Date().toISOString().slice(0, 10);
+// основа слова для поиска книги: «химии» → «хим», «русскому» → «русск», «алгебре» → «алгебр»
+export function stemRu(w) {
+  w = String(w).toLowerCase();
+  if (w.length < 5 || !/^[а-яё]+$/.test(w)) return w;
+  const m = w.match(/^(.{3,}?)(?:ями|ами|ому|ему|ого|его|ой|ей|ий|ый|ая|яя|ую|юю|ии|ия|ие|ию|ам|ах|ям|ях|ом|ем|ы|и|а|я|е|у|ю|о)$/);
+  return m ? m[1] : w;
+}
 export const CHAT_KEEP = 12; // чат (окно «Учёба») помнит последние 6 вопросов и 6 ответов (ответы — укороченные, чтобы беречь лимит)
 export const KEEP_ANSWER = 600;
 // слова запроса, которые не название предмета («расскажи 11 тему по огп коротко» → только «огп»)
-export const STOP = new Set(['расскажи', 'расскажите', 'коротко', 'кратко', 'подробно', 'объясни', 'ответь', 'ответить', 'вопросы', 'вопрос', 'реши', 'решить', 'тему', 'тема', 'темы', 'про', 'что', 'это', 'как', 'для', 'мне', 'нам', 'из', 'по', 'на', 'в', 'и', 'о', 'об']);
+export const STOP = new Set(['сделай', 'сделать', 'выполни', 'выполнить', 'помоги', 'задания', 'задание', 'заданий', 'упражнения', 'упражнение', 'ответы', 'реши', 'расскажи', 'расскажите', 'коротко', 'кратко', 'подробно', 'объясни', 'ответь', 'ответить', 'вопросы', 'вопрос', 'реши', 'решить', 'тему', 'тема', 'темы', 'про', 'что', 'это', 'как', 'для', 'мне', 'нам', 'из', 'по', 'на', 'в', 'и', 'о', 'об']);
 const SYSTEM = 'Ты — помощник школьника из Узбекистана. Отвечай по-русски, просто и по делу, без воды. '
   + 'Не выдумывай факты: если чего-то не знаешь или этого нет в тексте — так и скажи. '
   + 'Ботом пользуются школьники, в том числе младшие: никакого контента 18+ и помощи в нарушении правил — вежливо откажи. '
@@ -64,9 +88,9 @@ export const aiMethods = {
   async aiQuotaLocal(op, m) {
     let q = (await this.s.get('aiq')) || {};
     if (q.day !== utcDay()) q = { day: utcDay(), fast: 0, smart: 0 };
-    const lim = (x) => (x === 'photo' ? PHOTO_LIMIT : AI_MODELS[x]?.limit || 0);
+    const lim = (x) => LIMITS[x] || AI_MODELS[x]?.limit || 0;
     const left = (x) => Math.max(0, lim(x) - (q[x] || 0));
-    const all = () => ({ fast: left('fast'), smart: left('smart'), photo: left('photo') });
+    const all = () => ({ fast: left('fast'), smart: left('smart'), photo: left('photo'), gen: left('gen') });
     if (op === 'take') {
       if (!lim(m) || left(m) <= 0) return { ok: false, ...all() };
       q[m] = (q[m] || 0) + 1;
@@ -90,7 +114,24 @@ export const aiMethods = {
     return `${SYSTEM} Учебники ученика (сокращение предмета — книга): ${books.map((b) => `${b.target.name} — «${prettyName(b.name)}»`).join('; ')}.`;
   },
 
-  // «расскажи 11 тему по огп» → текст этой темы из учебника (если по словам понятно, какая книга)
+  // Какие книги названы словами. Сначала слова как есть, не нашлось — по основе (05.12: «стр 76 по химии» —
+  // «химии» не совпадало с «химия»). → [книги]
+  async booksByWords(words, books) {
+    const ws = words.filter((w) => w.length >= 2 && !STOP.has(w));
+    if (!ws.length) return [];
+    const targets = await this.bookTargets();
+    const find = (list) => {
+      const m = this.matchTargets(targets, list);
+      return m.hits.flatMap((h) => books.filter((b) => b.target?.type === h.type && String(b.target.id) === String(h.id)));
+    };
+    const hit = find(ws);
+    if (hit.length) return hit;
+    const stems = ws.map(stemRu).filter((w) => w.length >= 3);
+    return stems.join() === ws.join() ? [] : find(stems);
+  },
+
+  // «расскажи 11 тему по огп», «стр 76 по химии сделай задания» → текст из учебника (если понятно, какая книга).
+  // → { name, title, text } | { miss: 'nobook' | 'many', list } | null (в вопросе нет страницы/темы)
   async aiBookContext(text) {
     if (this.lite || !this.books) return null;
     const t = String(text)
@@ -100,12 +141,11 @@ export const aiMethods = {
     const P = parseBookText(t);
     const q = P?.qs?.find((x) => x.para || x.from || x.chapter);
     if (!q) return null;
-    const words = P.words.map((x) => x.w).filter((w) => w.length >= 2 && !STOP.has(w));
-    if (!words.length) return null;
-    const books = (await this.books()).filter((b) => b.kind !== 'collection');
-    const m = this.matchTargets(await this.bookTargets(), words);
-    const list = m.hits.flatMap((h) => books.filter((b) => b.target?.type === h.type && String(b.target.id) === String(h.id)));
-    if (list.length !== 1) return null;
+    const books = (await this.books().catch(() => [])).filter((b) => b.kind !== 'collection');
+    if (!books.length) return null;
+    const list = await this.booksByWords(P.words.map((x) => x.w), books);
+    if (!list.length) return { miss: 'nobook', list: books };
+    if (list.length > 1) return { miss: 'many', list };
     const bt = await this.bookText(list[0], q, 6000).catch(() => ({ error: true }));
     if (bt.error) return null;
     return { name: list[0].target?.name || list[0].name, title: bt.title, text: bt.text };
@@ -114,35 +154,52 @@ export const aiMethods = {
   // Вопрос + (если есть) текст темы учебника → сообщение для ИИ
   async aiPrompt(q) {
     const ctx = await this.aiBookContext(q);
+    if (ctx?.miss) { // страница/тема есть, а какая книга — непонятно: не даём ИИ отвечать «нет доступа»
+      const names = [...new Set(ctx.list.map((b) => b.target?.name || prettyName(b.name)))].slice(0, 10);
+      return { content: q, head: '', miss: ctx.miss === 'many'
+        ? `Таких учебников несколько: ${names.join(', ')}. Напиши точнее, например «стр 76 ${names[0]}».`
+        : `Не понял, какой учебник. Напиши предмет, например «стр 76 химия». Учебники в боте: ${names.join(', ')}.` };
+    }
     if (!ctx) return { content: q, head: '' };
     return {
-      content: `${q}\n\nНиже — текст учебника «${ctx.name}» (${ctx.title}). Отвечай по нему. Если просят ответить на вопросы — `
-        + `найди блок «Вопросы и задания» (обычно в конце темы) и ответь на каждый коротко.\n\nТЕКСТ:\n${ctx.text}`,
+      content: `${q}\n\nНиже — текст учебника «${ctx.name}» (${ctx.title}). У тебя есть доступ к нему — отвечай по нему. Если просят ответить на вопросы — `
+        + `найди блок «Вопросы и задания» (обычно в конце темы) и ответь на каждый коротко. Если просят сделать задания (упражнения) — `
+        + `найди их в тексте и выполни по порядку: номер задания, ответ, короткое объяснение.\n\nТЕКСТ:\n${ctx.text}`,
       head: `📚 <i>по учебнику: ${esc(ctx.name)} · ${esc(ctx.title)}</i>\n\n`,
     };
   },
 
   // → { text, model, left } | { limit: true, model }
-  async aiAsk(user, { max = 700, model, system, history = [] } = {}) {
+  // gen: true — большая работа: сильная модель (GEN_MODEL), свой лимит «gen»
+  async aiAsk(user, { max = 700, model, system, history = [], gen = false } = {}) {
     if (!this.env.AI) throw new Error('ИИ не подключён');
     system ||= await this.aiSystem();
-    const m = model || (await this.aiModel());
+    const m = gen ? 'gen' : model || (await this.aiModel());
     const q = await this.aiQuota('take', m);
     if (!q.ok) return { limit: true, model: m, left: q };
     try {
-      const M = AI_MODELS[m];
+      const M = AI_MODELS[gen ? 'smart' : m];
       const messages = [{ role: 'system', content: system }, ...history, { role: 'user', content: user }];
       const run = (extra) => this.env.AI.run(M.id, { messages, max_tokens: max, temperature: 0.3, ...extra });
-      let r;
-      try {
-        r = await run(M.extra || {});
-      } catch (e) {
-        if (!M.extra || /5028|deprecat/i.test(String(e.message || e))) throw e;
-        r = await run({}); // модель не приняла доп. параметр — ещё раз без него
+      let r, text = '';
+      if (gen) { // сильная модель: размышлять немного (иначе съест лимит и время); не вышло — обычная «Умная»
+        // у gpt-oss на Workers AI два вида запроса: как у чатов (messages) и Responses API (input) — пробуем оба
+        const big = (extra) => this.env.AI.run(GEN_MODEL, { messages, max_tokens: max + 1500, ...extra });
+        const resp = () => this.env.AI.run(GEN_MODEL, { input: messages, max_output_tokens: max + 1500, reasoning: { effort: 'low' } });
+        for (const go of [() => big({ reasoning: { effort: 'low' } }), () => big({}), resp]) {
+          try { r = await go(); text = aiText(r); } catch (e) { console.log('gen model', e.message || e); }
+          if (text) break;
+        }
       }
-      let text = r?.response ?? r?.choices?.[0]?.message?.content ?? r?.result?.response ?? '';
-      if (typeof text !== 'string') text = JSON.stringify(text);
-      text = text.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/^[\s\S]*?<\/think>/, '').trim();
+      if (!text) {
+        try {
+          r = await run(M.extra || {});
+        } catch (e) {
+          if (!M.extra || /5028|deprecat/i.test(String(e.message || e))) throw e;
+          r = await run({}); // модель не приняла доп. параметр — ещё раз без него
+        }
+        text = aiText(r);
+      }
       if (!text) throw new Error('пустой ответ');
       return { text, model: m, left: q[m] };
     } catch (e) {
@@ -180,6 +237,7 @@ export const aiMethods = {
     if (isCodeAsk(text)) return void await this.reply(NO_CODE) || true;
     await this.tg.call('sendChatAction', { chat_id: this.owner, action: 'typing' }).catch(() => {});
     const p = await this.aiPrompt(text.slice(0, 1500));
+    if (p.miss) return void await this.reply(`📚 ${esc(p.miss)}`) || true;
     const r = await this.aiAsk(p.content, { max: 700, history: [{ role: 'user', content: prev.q }, { role: 'assistant', content: prev.a }] }).catch((e) => ({ error: e }));
     if (r.error) return void await this.reply(this.aiErr(r.error)) || true;
     if (r.limit) return void await this.reply(await this.aiLimitText(r)) || true;
@@ -220,6 +278,7 @@ export const aiMethods = {
     if (p.kind === 'ask') {
       if (isCodeAsk(p.q)) return void await this.reply(NO_CODE) || true;
       const pr = await this.aiPrompt(p.q);
+      if (pr.miss) return void await this.reply(`📚 ${esc(pr.miss)}`) || true;
       const r = await this.aiAsk(pr.content, { max: 600 }).catch((e) => ({ error: e }));
       if (r.error) return void await this.reply(this.aiErr(r.error)) || true;
       if (r.limit) return void await this.reply(await this.aiLimitText(r)) || true;
@@ -302,8 +361,7 @@ export const aiMethods = {
         const words = String(item.subj).toLowerCase().replace(/[.\-]/g, ' ').split(/\s+/).filter((w) => w.length >= 2);
         if (q && words.length) {
           const books = (await this.books()).filter((b) => b.kind !== 'collection');
-          const m = this.matchTargets(await this.bookTargets(), words);
-          const found = m.hits.flatMap((h) => books.filter((b) => b.target?.type === h.type && String(b.target.id) === String(h.id)));
+          const found = await this.booksByWords(words, books);
           if (found.length === 1) {
             const r = await this.bookText(found[0], q, 7000).catch(() => ({ error: true }));
             if (!r.error) { book = found[0]; bt = r; }
@@ -333,8 +391,8 @@ export const aiMethods = {
     let list = books;
     const words = P.words.map((x) => x.w);
     if (words.length) {
-      const m = this.matchTargets(await this.bookTargets(), words);
-      if (m.hits.length) list = m.hits.flatMap((t) => books.filter((b) => b.target?.type === t.type && String(b.target.id) === String(t.id)));
+      const found = await this.booksByWords(words, books);
+      if (found.length) list = found;
     }
     const q = P.qs[0];
     if (!list.length) { await this.reply('📚 Не нашёл такую книгу.'); return { asked: true }; }
@@ -377,7 +435,7 @@ export const aiMethods = {
     // лимиты — коротко сверху, «как позвать» — свёрнуто (стрелочка раскрывает)
     const text = `🤖 <b>ИИ</b> · осталось сегодня\n<blockquote><b>Быстрая</b> — ${q.fast} из ${AI_MODELS.fast.limit} · отвечает быстро\n`
       + `<b>Умная</b> — ${q.smart} из ${AI_MODELS.smart.limit} · точнее, лучше по-русски\nновые — в 05:00, лимит общий на всех</blockquote>\n`
-      + '<b>Как позвать</b>\n<blockquote expandable>💬 <b>Чат с ИИ</b> — в окне «Учёба», помнит 6 вопросов и ответов\n'
+      + '<b>Как позвать</b>\n<blockquote expandable>💬 <b>Чат с ИИ</b> — в окне «🤖 ИИ», помнит 6 вопросов и ответов\n'
       + '<b>вопрос: почему небо голубое</b> — один ответ\n'
       + 'ответь свайпом на сообщение ИИ — уточнить тот же ответ'
       + '\n<b>ии сделай домашку по русскому</b> — берёт последнюю домашку предмета и делает её'
@@ -389,7 +447,7 @@ export const aiMethods = {
   },
 
   async onAiCallback(kind, a, b, msgId) {
-    if (kind === 'ai' && a === 'chat') return 'Чат с ИИ теперь в окне «🎓 Учёба с ИИ»'; // кнопка из старых сообщений
+    if (kind === 'ai' && a === 'chat') return 'Чат с ИИ теперь в окне «🤖 ИИ»'; // кнопка из старых сообщений
     if (kind === 'ai' && a === 'end') {
       const st = await this.s.get('state');
       if (st?.step === 'ai_chat') await this.s.delete('state');

@@ -6,11 +6,15 @@
 import { THEME_CSS, TOGGLE_SVG, SEC_HEADERS } from './app.js';
 
 // фото конспектов показываются через blob: — разрешаем их в окне «Учёба»
-export const STUDY_HEADERS = { ...SEC_HEADERS, 'Content-Security-Policy': SEC_HEADERS['Content-Security-Policy'].replace("img-src 'self' data:", "img-src 'self' data: blob:") };
+// картинки слайдов — из хранилища Википедии
+export const STUDY_HEADERS = { ...SEC_HEADERS, 'Content-Security-Policy': SEC_HEADERS['Content-Security-Policy'].replace("img-src 'self' data:", "img-src 'self' data: blob: https://upload.wikimedia.org") };
 
-// карандаш, который выводит строчку (ИИ «печатает»)
-const PEN = '<svg viewBox="0 0 58 26"><path class="scrib" d="M2 20c4-9 7-9 9 0s6 9 9 0 6-9 9 0 6 9 9 0 6-9 9 0" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round"/>'
-  + '<g class="pen"><g transform="translate(2 20) rotate(-45)"><rect x="0" y="-3" width="20" height="6" rx="1.5" fill="var(--warn)"/><rect x="16" y="-3" width="4" height="6" rx="1" fill="var(--bad)"/><path d="M0 -3L-6 0L0 3z" fill="var(--text)"/></g></g></svg>';
+// ИИ думает (владелец, 05.12: «карандаш ужасно выглядит… посмотри, какие анимации у ИИ-чатов»): своя четырёхлучевая
+// искра медленно поворачивается и «дышит», вокруг ходит маленькая искра, рядом — надпись с бегущим бликом.
+// (без градиентов с id: таких анимаций на странице несколько, а градиент из скрытого экрана браузер не рисует)
+const THINK = '<svg class="spark" viewBox="0 0 40 40"><circle class="halo" cx="20" cy="20" r="13" fill="var(--accent)" fill-opacity=".2"/>'
+  + '<path class="s1" d="M20 6C20.9 15 25 19.1 34 20 25 20.9 20.9 25 20 34 19.1 25 15 20.9 6 20 15 19.1 19.1 15 20 6Z" fill="var(--accent)"/>'
+  + '<g class="orb"><path d="M33 9.5C33.3 11.8 34.2 12.7 36.5 13 34.2 13.3 33.3 14.2 33 16.5 32.7 14.2 31.8 13.3 29.5 13 31.8 12.7 32.7 11.8 33 9.5Z" fill="var(--accent)" opacity=".75"/></g></svg>';
 const I = {
   ai: '<svg viewBox="0 0 32 32"><path d="M14 4l2.4 6.6L23 13l-6.6 2.4L14 22l-2.4-6.6L5 13l6.6-2.4z" fill="var(--accent)"/><path d="M24 18l1.2 3.3 3.3 1.2-3.3 1.2L24 27l-1.2-3.3-3.3-1.2 3.3-1.2z" fill="var(--accent)" opacity=".6"/></svg>',
   note: '<svg viewBox="0 0 32 32"><rect x="6" y="3" width="20" height="26" rx="4" fill="var(--accent)"/><path d="M11 10h10M11 15h10M11 20h6" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>',
@@ -119,7 +123,7 @@ ${THEME_CSS}
 ${TABS_CSS}  /* ожидание ИИ */
   .wait { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 20; padding: 30px; }
   .wait .card { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 320px; animation: pop .3s; }
-  .typing.big { padding: 4px 0; } .typing.big svg { width: 116px; height: 52px; }
+  .typing.big { padding: 4px 0; } .typing.big .spark { width: 64px; height: 64px; }
   @keyframes spin { 50% { transform: rotate(180deg) scale(1.12); } 100% { transform: rotate(360deg); } }
   @keyframes pop { 0% { transform: scale(.85); opacity: 0; } 70% { transform: scale(1.04); } 100% { transform: scale(1); opacity: 1; } }
   @keyframes rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
@@ -175,21 +179,48 @@ ${TABS_CSS}  /* ожидание ИИ */
   .bub small { display: block; margin-top: 6px; color: var(--muted); font-size: 11px; }
   .bub.a .bk { display: block; color: var(--muted); font-size: 12px; font-style: italic; margin-bottom: 4px; }
   .bub.err { background: transparent; border: 2px dashed var(--line); color: var(--bad); }
-  /* ИИ думает — как в старых мессенджерах: карандаш пишет строчку, рядом «ИИ печатает...» */
+  /* ИИ думает: искра поворачивается и «дышит», вокруг ходит маленькая, надпись с бегущим бликом */
   .typing { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
-  .typing svg { width: 58px; height: 26px; overflow: visible; }
-  .typing .scrib { stroke-dasharray: 64; stroke-dashoffset: 64; animation: scrib 1.6s ease-in-out infinite; }
-  .typing .pen { animation: pen 1.6s ease-in-out infinite; transform-origin: 0 0; }
-  @keyframes scrib { 0% { stroke-dashoffset: 64; opacity: 1; } 75% { stroke-dashoffset: 0; opacity: 1; } 100% { stroke-dashoffset: 0; opacity: 0; } }
-  @keyframes pen { 0% { transform: translate(0, 0); } 12% { transform: translate(6px, -4px); } 25% { transform: translate(12px, 0); } 37% { transform: translate(18px, -4px); }
-    50% { transform: translate(24px, 0); } 62% { transform: translate(30px, -4px); } 75% { transform: translate(36px, 0); } 100% { transform: translate(0, 0); } }
-  .typing span { font-size: 13px; color: var(--muted); font-style: italic; white-space: nowrap; }
-  .typing span i { font-style: normal; animation: blink 1.2s infinite; } .typing span i:nth-child(2) { animation-delay: .2s; } .typing span i:nth-child(3) { animation-delay: .4s; }
-  @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+  .spark { width: 30px; height: 30px; flex: none; overflow: visible; }
+  .spark .s1, .spark .orb, .spark .halo { transform-box: view-box; transform-origin: 20px 20px; }
+  .spark .s1 { animation: sp-turn 2.8s cubic-bezier(.65,0,.35,1) infinite; }
+  .spark .orb { animation: sp-orb 2.8s linear infinite; }
+  .spark .halo { animation: sp-halo 2.8s ease-in-out infinite; }
+  @keyframes sp-turn { 0% { transform: rotate(0) scale(.82); } 50% { transform: rotate(90deg) scale(1.06); } 100% { transform: rotate(180deg) scale(.82); } }
+  @keyframes sp-orb { 0% { transform: rotate(0); opacity: .9; } 50% { opacity: .35; } 100% { transform: rotate(360deg); opacity: .9; } }
+  @keyframes sp-halo { 0%, 100% { transform: scale(.7); opacity: .5; } 50% { transform: scale(1.05); opacity: 1; } }
+  .shim { font-size: 14px; font-weight: 600; white-space: nowrap; background: linear-gradient(90deg, var(--muted) 0 35%, var(--text) 50%, var(--muted) 65% 100%);
+    background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shim 1.9s linear infinite; }
+  @keyframes shim { 0% { background-position: 100% 0; } 100% { background-position: -150% 0; } }
+  @media (prefers-reduced-motion: reduce) { .spark *, .shim { animation-duration: 6s !important; } }
   .hello { text-align: center; color: var(--muted); font-size: 14px; padding: 24px 10px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
   .hello svg { width: 54px; height: 54px; }
   .hello .chips { justify-content: center; }
   .chip.q { font-weight: 600; font-size: 14px; padding: 7px 12px; }
+  /* работы ИИ в фоне — полоска над вкладками, можно уйти на любую вкладку */
+  .jobs { position: fixed; left: 0; right: 0; bottom: var(--trayB, 76px); z-index: 7; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 0 10px; pointer-events: none; }
+  .job { pointer-events: auto; width: 100%; max-width: 460px; display: flex; align-items: center; gap: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+    padding: 8px 10px 8px 12px; box-shadow: 0 6px 22px rgba(0,0,0,.22); animation: rise .25s; }
+  .job .spark { width: 26px; height: 26px; }
+  .job > div { flex: 1; min-width: 0; } .job b { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .job small { display: block; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .job .shim { font-size: 12px; font-weight: 500; }
+  .job.err small { color: var(--bad); white-space: normal; }
+  .job .jo { border: 0; border-radius: 12px; background: var(--accent); color: #fff; font: 700 13px system-ui, sans-serif; padding: 8px 12px; cursor: pointer; flex: none; }
+  .job .jx { border: 0; background: none; color: var(--muted); width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; cursor: pointer; flex: none; }
+  .job .jx svg, .job .ji svg { width: 18px; height: 18px; } .job .ji { flex: none; display: flex; } .job .ji svg { width: 24px; height: 24px; }
+  .step { display: flex; align-items: center; gap: 10px; }
+  .step button { width: 46px; height: 46px; border-radius: 14px; border: 2px solid var(--line); background: transparent; color: var(--text); font: 700 22px system-ui, sans-serif; cursor: pointer; }
+  .step input { width: 74px; height: 46px; text-align: center; border: 2px solid var(--line); border-radius: 14px; background: var(--field); color: var(--text); font: 800 20px system-ui, sans-serif; outline: none; -moz-appearance: textfield; }
+  .step input::-webkit-inner-spin-button { -webkit-appearance: none; }
+  .lens { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .len { border: 2px solid var(--line); border-radius: 14px; background: transparent; color: var(--text); padding: 10px 6px; text-align: center; cursor: pointer; font: 700 15px system-ui, sans-serif; }
+  .len small { display: block; font-weight: 500; font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .len.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .srcs { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--muted); align-items: center; }
+  .srcs button { border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--accent); font: 600 12px system-ui, sans-serif; padding: 3px 8px; cursor: pointer; }
+  .slide .simg { display: block; width: 100%; max-height: 170px; object-fit: cover; border-radius: 8px; margin: 0 0 3%; background: #eef1f4; }
+  .slide .scap { font-size: 9px; color: #6e7781; margin-top: 2%; }
   .composer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); padding: 8px 12px calc(10px + env(safe-area-inset-bottom)); z-index: 6; }
   .composer form { display: flex; gap: 8px; align-items: flex-end; max-width: 480px; margin: 0 auto; }
   .composer textarea { flex: 1; min-height: 46px; max-height: 140px; resize: none; border: 2px solid var(--line); border-radius: 23px; background: var(--field); color: var(--text); font: 16px/1.35 system-ui, sans-serif; padding: 11px 16px; outline: none; }
@@ -218,10 +249,11 @@ ${TABS_CSS}  /* ожидание ИИ */
   .slide.title::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 3.3%; background: #2f81f7; }
   .slide.title i { display: block; width: 12%; height: 1.2%; min-height: 3px; background: #57ab5a; margin-bottom: 4%; }
   .slide.title b { font-size: clamp(17px, 6vw, 30px); line-height: 1.15; } .slide.title span { margin-top: 4%; font-size: clamp(10px, 2.6vw, 13px); color: #adbac7; }
-  .slide.body { padding: 5% 7% 4% 8%; display: flex; flex-direction: column; }
+  .slide.body { padding: 5% 7% 4% 8%; display: flex; flex-direction: column; aspect-ratio: auto; min-height: calc((min(100vw, 480px) - 32px) * .5625); padding-bottom: 28px; }
   .slide.body::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 1.3%; background: #2f81f7; }
   .slide.body b { font-size: clamp(13px, 4.2vw, 21px); line-height: 1.15; } .slide.body i { display: block; width: 8%; height: 3px; background: #57ab5a; margin: 2.5% 0 3%; }
-  .slide.body ul { margin: 0; padding-left: 1.1em; font-size: clamp(11px, 3.5vw, 16px); line-height: 1.3; overflow: hidden; }
+  .slide.body ul { margin: 0; padding-left: 1.1em; font-size: clamp(12px, 3.5vw, 15px); line-height: 1.35; }
+  .slide.body li { margin: 0 0 4px; }
   .slide.body li::marker { color: #2f81f7; } .slide .no { position: absolute; right: 3%; bottom: 3%; font-size: 10px; color: #6e7781; }
   .dnav { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .dnav span { font-weight: 700; color: var(--muted); font-size: 14px; }
@@ -284,7 +316,10 @@ ${TABS_CSS}  /* ожидание ИИ */
     <div class="fld" id="mkTopicF"><label for="mkTopic" id="mkLbl">Тема или параграф</label><div class="box"><input id="mkTopic" autocomplete="off" maxlength="200"></div>
       <div class="hint" id="mkHint" style="margin-top:6px"></div></div>
     <div class="fld"><label for="mkSubj">Предмет <span style="font-weight:400">(можно пусто)</span></label><div class="box"><input id="mkSubj" autocomplete="off" maxlength="40" list="subjList"></div></div>
-    <div class="fld hide" id="mkCnt"><label>Сколько слайдов</label><div class="chips" id="cnt"></div></div>
+    <div class="fld hide" id="mkLen"><label>Какой конспект</label><div class="lens" id="lens"></div></div>
+    <div class="fld hide" id="mkCnt"><label for="cntIn">Сколько слайдов</label><div class="step"><button type="button" data-d="-1" aria-label="Меньше">−</button>
+      <input id="cntIn" type="number" inputmode="numeric" min="3" max="20" value="8"><button type="button" data-d="1" aria-label="Больше">+</button>
+      <span class="hint">от 3 до 20<br>титульный — сам</span></div></div>
     <button class="go" id="mkGo" type="submit">${I.ai}<span id="mkGoT">Создать</span></button>
   </form>
   <div class="msg" id="mkMsg"></div>
@@ -329,9 +364,10 @@ ${TABS_CSS}  /* ожидание ИИ */
 </div>
 <div id="out" class="screen hide"><div class="msg bad" id="outMsg" style="margin-top:40px"></div></div>
 ${tabsHtml('home')}
+<div class="jobs" id="jobs"></div>
 <div class="sheet hide" id="sheet"><div class="card" id="sheetBox"></div></div>
 <div class="mmenu hide" id="mMenu"></div>
-<div class="wait hide" id="wait"><div class="card"><div class="typing big">${PEN}</div><b id="waitT">ИИ думает…</b><span class="hint" id="waitS">обычно 10–40 секунд</span></div></div>
+<div class="wait hide" id="wait"><div class="card"><div class="typing big">${THINK}</div><b id="waitT" class="shim" style="font-size:16px">ИИ думает…</b><span class="hint" id="waitS">обычно 10–40 секунд</span></div></div>
 <div class="viewer hide" id="viewer"><img id="vImg" alt=""><button class="ib" id="vClose" aria-label="Закрыть">${I.close}</button></div>
 <input type="file" id="file" accept="image/*" multiple class="hide">
 <datalist id="subjList"></datalist>
@@ -341,7 +377,7 @@ ${tabsHtml('home')}
 
 // Скрипт окна. Пишется без шаблонных строк JS (весь текст — String.raw), подставляется только набор значков.
 const JS = String.raw`(function () {
-  var I = __ICONS__, PEN = __PEN__;
+  var I = __ICONS__, THINK = __THINK__;
   var tg = window.Telegram && window.Telegram.WebApp;
   var $ = function (id) { return document.getElementById(id); };
   var body = document.body;
@@ -375,6 +411,7 @@ const JS = String.raw`(function () {
     cur = id; if (TABS[id]) tab = id;
     $('tabs').classList.toggle('hide', !TABS[id]);
     $('composer').classList.toggle('hide', id !== 'chat');
+    document.documentElement.style.setProperty('--trayB', TABS[id] ? 'calc(74px + env(safe-area-inset-bottom))' : id === 'chat' ? 'calc(76px + env(safe-area-inset-bottom))' : 'calc(14px + env(safe-area-inset-bottom))');
     [].forEach.call(document.querySelectorAll('.tab'), function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === tab); });
     window.scrollTo(0, 0);
     if (D && id === 'home') setTimeout(function () { fitSoon('soon'); }, 0);
@@ -414,7 +451,7 @@ const JS = String.raw`(function () {
     return out + (list ? '</ul>' : '');
   }
   // ---- чат с ИИ: история — в окне (последние 6 вопросов и ответов уходят ИИ вместе с вопросом) ----
-  var CH = { at: 0, m: [] }, chBusy = false;
+  var CH = { at: 0, m: [] }, chBusy = false, chPhase = 'Думаю…', chT = [];
   try { var cs = JSON.parse(localStorage.getItem('aichat') || 'null'); if (cs && cs.m && Date.now() - cs.at < 30 * 60 * 1000) CH = cs; } catch (e) {}
   function chSave() { CH.at = Date.now(); try { localStorage.setItem('aichat', JSON.stringify({ at: CH.at, m: CH.m.slice(-40) })); } catch (e) {} }
   var SAMPLES = ['Объясни теорему Пифагора', 'Расскажи 11 тему по огп', 'Что такое фотосинтез?', 'Помоги составить план сочинения'];
@@ -422,12 +459,12 @@ const JS = String.raw`(function () {
     var html = CH.m.map(function (x) {
       if (x.r === 'u') return '<div class="bub u">' + esc(x.t) + '</div>';
       if (x.r === 'e') return '<div class="bub a err">' + esc(x.t) + '</div>';
-      return '<div class="bub a">' + (x.b ? '<span class="bk">' + esc(x.b) + '</span>' : '') + md(x.t) + (x.f ? '<small>' + esc(x.f) + '</small>' : '') + '</div>';
+      return '<div class="bub a">' + (x.b ? '<span class="bk">' + esc(x.b) + '</span>' : '') + md(x.t) + srcs(x.s) + (x.f ? '<small>' + esc(x.f) + '</small>' : '') + '</div>';
     }).join('');
     if (!CH.m.length) html = '<div class="hello">' + I.ai + '<b style="color:var(--text);font-size:17px">Спроси что-нибудь</b>Я помню последние 6 вопросов и ответов.'
       + (D && !D.lite ? ' Могу по учебнику: «расскажи 11 тему по огп».' : '') + '<div class="chips">'
       + SAMPLES.filter(function (q) { return !(D && D.lite) || !/огп/.test(q); }).map(function (q) { return '<button class="chip q" data-q="' + esc(q) + '">' + esc(q) + '</button>'; }).join('') + '</div></div>';
-    if (chBusy) html += '<div class="bub a typing">' + PEN + '<span>ИИ печатает<i>.</i><i>.</i><i>.</i></span></div>';
+    if (chBusy) html += '<div class="bub a typing">' + THINK + '<span class="shim">' + esc(chPhase) + '</span></div>';
     $('msgs').innerHTML = html;
     if (scroll !== false) setTimeout(function () { window.scrollTo(0, document.body.scrollHeight); }, 30);
   }
@@ -436,17 +473,34 @@ const JS = String.raw`(function () {
     q = String(q || '').trim(); if (!q || chBusy) return;
     var hist = [];
     CH.m.forEach(function (x) { if (x.r === 'u') hist.push({ role: 'user', content: x.t.slice(0, 600) }); else if (x.r === 'a') hist.push({ role: 'assistant', content: x.t.slice(0, 600) }); });
-    CH.m.push({ r: 'u', t: q }); chBusy = true; $('chGo').disabled = true; $('chIn').value = ''; grow(); chDraw();
+    CH.m.push({ r: 'u', t: q }); chBusy = true; $('chGo').disabled = true; $('chIn').value = ''; grow();
+    // что ИИ сейчас делает — меняется, пока ждём ответа
+    var book = /(?:^|[^а-яё])(?:стр|с\.|п|§|упр|тем[аеуы]?|параграф)\s*\.?\s*\d/i.test(q) && D && !D.lite;
+    var wiki = /(что так|кто так|объясни|расскажи|опиши|поясни|почему|зачем|как работает|как устроен|что значит|определени)/i.test(q);
+    chPhase = book ? 'Открываю учебник…' : wiki ? 'Ищу в Википедии…' : 'Думаю…';
+    chT.forEach(clearTimeout);
+    chT = [setTimeout(function () { chPhase = 'Думаю…'; if (chBusy) chDraw(false); }, 2600), setTimeout(function () { chPhase = 'Пишу ответ…'; if (chBusy) chDraw(false); }, 7000)];
+    chDraw();
     api({ act: 'chat', text: q, hist: JSON.stringify(hist.slice(-12)) }, function (d) {
-      chBusy = false; $('chGo').disabled = false;
+      chBusy = false; $('chGo').disabled = false; chT.forEach(clearTimeout);
       if (!d.ok) { CH.m.push({ r: 'e', t: d.msg || 'ИИ не ответил — попробуй ещё раз.' }); hap('error'); }
       else {
-        CH.m.push({ r: 'a', t: d.text, b: d.book || '', f: d.free ? '' : (MODEL[d.model] || '') + ' · осталось сегодня: ' + d.left });
+        CH.m.push({ r: 'a', t: d.text, b: d.book || '', s: d.src && d.src.length ? d.src : null, f: d.free ? '' : (MODEL[d.model] || '') + ' · осталось сегодня: ' + d.left });
         if (D && d.model && d.left != null) { D.ai[d.model] = d.left; home(); mLabel(); }
       }
       chSave(); chDraw();
     });
   }
+  // источники ответа (Википедия) — кнопки, открываются в браузере
+  function srcs(list) {
+    if (!list || !list.length) return '';
+    return '<div class="srcs">Источник:' + list.map(function (x) { return '<button type="button" data-url="' + esc(x.u) + '">Википедия · ' + esc(x.t) + '</button>'; }).join('') + '</div>';
+  }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-url]'); if (!b) return;
+    var u = b.getAttribute('data-url'); if (!/^https:\/\/[a-z]+\.wikipedia\.org\//.test(u)) return;
+    try { tg.openLink(u); } catch (er) { window.open(u, '_blank'); }
+  });
   function grow() { var t = $('chIn'); t.style.height = 'auto'; t.style.height = Math.min(140, t.scrollHeight + 4) + 'px'; }
   $('chIn').addEventListener('input', grow);
   $('chIn').addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); chSend($('chIn').value); } });
@@ -459,7 +513,51 @@ const JS = String.raw`(function () {
   });
   // ---- данные ----
   var D = null;
-  function apply(d) { if (d && d.notes) D = d; }
+  function apply(d) { if (d && d.notes) { D = d; if (d.jobs) setJobs(d.jobs); } }
+  // ---- работы ИИ в фоне: окно не ждёт, можно уходить на другие вкладки ----
+  var JOBS = [], jTimer = null, jKnown = {};
+  var JK = { note: 'Конспект', pres: 'Презентация', quiz: 'Тест', ocr: 'Фото тетради', sum: 'Кратко о конспекте' };
+  var JDO = { note: 'ИИ пишет конспект…', pres: 'ИИ делает слайды…', quiz: 'ИИ составляет вопросы…', ocr: 'ИИ читает фото…', sum: 'ИИ пересказывает…' };
+  var JOK = { note: 'Конспект готов', pres: 'Презентация готова', quiz: 'Тест готов', ocr: 'Фото прочитано', sum: 'Пересказ готов' };
+  function mmss(ms) { var t = Math.max(0, Math.round(ms / 1000)); return Math.floor(t / 60) + ':' + ('0' + t % 60).slice(-2); }
+  function setJobs(list) {
+    var fresh = false;
+    (list || []).forEach(function (j) {
+      if (jKnown[j.id] === 'run' && j.st !== 'run') { fresh = true; hap(j.st === 'done' ? 'success' : 'error'); jobDone(j); }
+      jKnown[j.id] = j.st;
+    });
+    JOBS = list || []; drawJobs();
+    if (fresh) refresh();
+    var run = JOBS.some(function (j) { return j.st === 'run'; });
+    if (run && !jTimer) jTimer = setInterval(pollJobs, 2500);
+    if (!run && jTimer) { clearInterval(jTimer); jTimer = null; }
+  }
+  function pollJobs() { api({ act: 'jobs' }, function (d) { if (d.ok) setJobs(d.jobs); }); }
+  function drawJobs() {
+    document.body.style.paddingBottom = JOBS.length ? (JOBS.length * 62) + 'px' : '';
+    $('jobs').innerHTML = JOBS.map(function (j) {
+      if (j.st === 'run') return '<div class="job">' + THINK + '<div><b>' + esc(JK[j.kind] + (j.title ? ' · ' + j.title : '')) + '</b><span class="shim">' + esc(JDO[j.kind] || 'ИИ работает…') + ' ' + mmss(Date.now() - j.at) + '</span></div></div>';
+      if (j.st === 'done') return '<div class="job"><span class="ji">' + I.check + '</span><div><b>' + esc(JOK[j.kind] || 'Готово') + '</b><small>' + esc(j.title) + '</small></div>'
+        + (j.open ? '<button class="jo" data-jopen="' + j.id + '">Открыть</button>' : '') + '<button class="jx" data-jx="' + j.id + '" aria-label="Убрать">' + I.close + '</button></div>';
+      return '<div class="job err"><div><b>' + esc(JK[j.kind] + (j.title ? ' · ' + j.title : '')) + '</b><small>' + esc(j.msg || 'Не получилось') + '</small></div><button class="jx" data-jx="' + j.id + '" aria-label="Убрать">' + I.close + '</button></div>';
+    }).join('');
+  }
+  setInterval(function () { if (JOBS.some(function (j) { return j.st === 'run'; })) drawJobs(); }, 1000);
+  function jobSeen(id) { JOBS = JOBS.filter(function (j) { return j.id !== id; }); drawJobs(); api({ act: 'jseen', id: id }, function () {}); }
+  // работа закончилась, а ты смотришь этот же конспект — показать сразу
+  function jobDone(j) {
+    if (j.st === 'done' && cur === 'note' && N && j.open && j.open.note === N.id) { loadNote(N.id); jobSeen(j.id); }
+  }
+  $('jobs').addEventListener('click', function (e) {
+    var x = e.target.closest('[data-jx]'); if (x) { tap(); return jobSeen(x.getAttribute('data-jx')); }
+    var o = e.target.closest('[data-jopen]'); if (!o) return;
+    var j = JOBS.filter(function (k) { return k.id === o.getAttribute('data-jopen'); })[0]; if (!j || !j.open) return;
+    tap(); jobSeen(j.id);
+    if (j.open.note) loadNote(j.open.note); else if (j.open.pres) loadPres(j.open.pres); else if (j.open.quiz) loadQuiz(j.open.quiz);
+  });
+  function addJob(j) { jKnown[j.id] = 'run'; setJobs(JOBS.concat([j])); }
+  // обновить списки, не трогая открытый экран
+  function refresh() { api({ act: 'home' }, function (d) { if (d.ok) { apply(d); fillSubj(); render(); } }); }
   function load(after) {
     api({ act: 'home' }, function (d) {
       if (!d.ok) return fail(d.msg || 'Не получилось открыть «Учёбу».');
@@ -530,8 +628,9 @@ const JS = String.raw`(function () {
     $('limCard').classList.toggle('hide', layout === 'split');
     $('acts').classList.toggle('hide', layout === 'split');
     $('lim').innerHTML = ['fast', 'smart'].map(function (m) {
-      return '<button class="pill' + (D.model === m ? ' on' : '') + '" data-model="' + m + '"><small>' + MODEL[m] + (D.model === m ? ' · выбрана' : '') + '</small><b>' + a[m] + '</b><small>из ' + a.limits[m] + '</small></button>';
-    }).join('') + '<div class="pill ro"><small>Фото</small><b>' + a.photo + '</b><small>из ' + a.limits.photo + '</small></div>';
+      return '<button class="pill' + (D.model === m ? ' on' : '') + '" data-model="' + m + '"><small>' + MODEL[m] + '</small><b>' + a[m] + '</b><small>из ' + a.limits[m] + '</small></button>';
+    }).join('') + '<div class="pill ro"><small>Работы</small><b>' + a.gen + '</b><small>из ' + a.limits.gen + '</small></div>'
+      + '<div class="pill ro"><small>Фото</small><b>' + a.photo + '</b><small>из ' + a.limits.photo + '</small></div>';
     soon('soon', 'soonCard'); refit();
     $('soonN').textContent = D.exams.length ? D.exams.length + '' : '';
     var A = [['note', 'Конспект', 'по теме или параграфу'], ['pres', 'Презентация', 'слайды + .pptx'], ['quiz', 'Тест', 'варианты ответа'],
@@ -596,7 +695,9 @@ const JS = String.raw`(function () {
     note: ['Конспект от ИИ', 'Создать конспект', 'ИИ пишет конспект…'], pres: ['Презентация', 'Создать презентацию', 'ИИ делает слайды…'],
     quiz: ['Тест', 'Составить тест', 'ИИ составляет вопросы…'], terms: ['Термины', 'Найти термины', 'ИИ ищет термины…'],
   };
-  var mk = null, cnt = 8;
+  var mk = null, cnt = 8, len = 'mid';
+  try { cnt = Math.max(3, Math.min(20, +localStorage.getItem('slides') || 8)); len = localStorage.getItem('nlen') || 'mid'; } catch (e) {}
+  var LENS = [['short', 'Кратко', '~1 стр.'], ['mid', 'Средний', '~2 стр.'], ['full', 'Полный', '3–4 стр.']];
   function openMake(kind, opt) {
     mk = { kind: kind, noteId: opt && opt.noteId, exam: opt && opt.exam, back: cur };
     $('mkTitle').textContent = MK[kind][0]; $('mkGoT').textContent = MK[kind][1];
@@ -607,34 +708,44 @@ const JS = String.raw`(function () {
     $('mkLbl').textContent = kind === 'pres' ? 'Тема презентации' : kind === 'quiz' ? 'Тема или параграфы контрольной' : 'Тема или параграф';
     $('mkHint').textContent = D.lite ? 'Например: Фотосинтез, Великий шёлковый путь' : 'По учебнику: п24 био, стр 51 рус, п20-24 ист — или просто тема словами';
     $('mkTopic').placeholder = kind === 'pres' ? 'Например: Вода в природе' : (D.lite ? 'Фотосинтез' : 'п24 био');
-    $('mkCnt').classList.toggle('hide', kind !== 'pres');
-    $('cnt').innerHTML = [6, 8, 10, 12].map(function (n) { return '<button type="button" class="chip' + (n === cnt ? ' on' : '') + '" data-n="' + n + '">' + n + '</button>'; }).join('');
+    $('mkCnt').classList.toggle('hide', kind !== 'pres'); $('cntIn').value = cnt;
+    $('mkLen').classList.toggle('hide', kind !== 'note');
+    $('lens').innerHTML = LENS.map(function (l) { return '<button type="button" class="len' + (l[0] === len ? ' on' : '') + '" data-len="' + l[0] + '">' + l[1] + '<small>' + l[2] + '</small></button>'; }).join('');
     show('make');
     if (!mk.noteId && !$('mkTopic').value) setTimeout(function () { $('mkTopic').focus(); }, 60);
   }
-  $('cnt').addEventListener('click', function (e) { var b = e.target.closest('.chip'); if (!b) return; cnt = +b.getAttribute('data-n'); tap(); [].forEach.call($('cnt').children, function (x) { x.classList.toggle('on', x === b); }); });
+  // число слайдов — своё (3–20): кнопки − / + или ввести
+  function setCnt(n) { cnt = Math.max(3, Math.min(20, Math.round(n) || 8)); $('cntIn').value = cnt; try { localStorage.setItem('slides', cnt); } catch (e) {} }
+  $('mkCnt').addEventListener('click', function (e) { var b = e.target.closest('[data-d]'); if (!b) return; tap(); setCnt(cnt + +b.getAttribute('data-d')); });
+  $('cntIn').addEventListener('change', function () { setCnt(+$('cntIn').value); });
+  $('lens').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-len]'); if (!b) return; tap(); len = b.getAttribute('data-len');
+    try { localStorage.setItem('nlen', len); } catch (er) {}
+    [].forEach.call($('lens').children, function (x) { x.classList.toggle('on', x === b); });
+  });
   $('mkBack').addEventListener('click', function () { show(mk && TABS[mk.back] ? mk.back : tab); });
   function doMake(bookId) {
     var t = $('mkTopic').value.trim();
     if (!t && !mk.noteId && !mk.exam) { $('mkMsg').className = 'msg'; $('mkMsg').textContent = 'Напиши тему'; return $('mkTopic').focus(); }
     var act = { note: 'nmake', pres: 'pmake', quiz: 'qmake', terms: 'terms' }[mk.kind];
-    var q = { act: act, text: t, subj: $('mkSubj').value.trim(), n: cnt, noteId: mk.noteId || '', exam: mk.exam || '', bookId: bookId || '' };
-    $('mkMsg').textContent = ''; wait(true, MK[mk.kind][2], mk.kind === 'pres' ? 'обычно 20–60 секунд' : 'обычно 10–40 секунд');
+    if (mk.kind === 'pres') setCnt(+$('cntIn').value);
+    var q = { act: act, text: t, subj: $('mkSubj').value.trim(), n: cnt, len: len, noteId: mk.noteId || '', exam: mk.exam || '', bookId: bookId || '' };
+    $('mkMsg').textContent = '';
+    // термины — быстро, ждём здесь; остальное ИИ делает в фоне
+    if (mk.kind === 'terms') wait(true, MK.terms[2]);
+    else { $('mkGo').disabled = true; $('mkMsg').className = 'msg'; $('mkMsg').textContent = 'Отправляю…'; }
     api(q, function (d) {
-      wait(false);
+      wait(false); $('mkGo').disabled = false; $('mkMsg').textContent = '';
       if (d.ask) { // по запросу подходит несколько книг — какую?
         $('mkAsk').innerHTML = '<span class="hint">Из какой книги?</span>' + d.ask.map(function (b) { return '<button class="row" data-book="' + esc(b.id) + '"><span class="ico">' + I.note + '</span><div><b>' + esc(b.name) + '</b></div></button>'; }).join('');
         $('mkAsk').classList.remove('hide'); return;
       }
       if (!d.ok) { $('mkMsg').className = 'msg bad'; $('mkMsg').textContent = d.msg || 'Ошибка'; hap('error'); return; }
-      hap('success');
-      if (mk.kind === 'terms') return openTerms(d);
-      load(function () {
-        if (d.note) openNote(d.note); else if (d.pres) openPres(d.pres); else if (d.quiz) startQuiz(d.quiz);
-      });
+      if (mk.kind === 'terms') { hap('success'); return openTerms(d); }
+      if (d.job) { tap(); addJob(d.job); show(mk && TABS[mk.back] ? mk.back : tab); }
     });
   }
-  $('mkForm').addEventListener('submit', function (e) { e.preventDefault(); if (!waiting) doMake(); });
+  $('mkForm').addEventListener('submit', function (e) { e.preventDefault(); if (!waiting && !$('mkGo').disabled) doMake(); });
   $('mkAsk').addEventListener('click', function (e) { var b = e.target.closest('[data-book]'); if (b) { $('mkAsk').classList.add('hide'); doMake(b.getAttribute('data-book')); } });
   // ---- главная: нажатия ----
   document.addEventListener('click', function (e) {
@@ -719,27 +830,25 @@ const JS = String.raw`(function () {
     $('ntTools').innerHTML = T.map(function (t) { return '<button class="tool' + (t[2] ? ' main' : '') + '" data-tool="' + t[0] + '">' + (I[t[0]] || '') + t[1] + '</button>'; }).join('');
     $('ntSum').classList.toggle('hide', !n.sum);
     $('ntSum').innerHTML = n.sum ? '<div class="doc"><h4>Кратко</h4>' + md(n.sum) + '</div>' : '';
-    $('ntText').innerHTML = text ? (n.kind === 'photo' ? '<h4>Текст с фото</h4>' : '') + md(text)
+    $('ntText').innerHTML = text ? (n.kind === 'photo' ? '<h4>Текст с фото</h4>' : '') + md(text) + srcs(n.src)
       : '<div class="empty">' + (ph.length ? 'Нажми «Прочитать фото» — ИИ перепишет текст с фото, потом можно «Кратко», тест или термины.' : 'Добавь фото страниц.') + '</div>';
     show('note');
     if (autoRead && unread) noteRead();
   }
-  function noteRead() {
-    wait(true, 'ИИ читает фото…', 'около 10–20 секунд на фото');
-    api({ act: 'nocr', id: N.id }, function (d) {
-      wait(false);
-      if (!d.ok) { hap('error'); if (tg.showAlert) tg.showAlert(d.msg || 'Не получилось прочитать.'); return; }
-      hap('success'); load(function () { openNote(d.note); });
+  // прочитать фото / кратко — в фоне: результат появится сам, пока можно уйти на другие вкладки
+  function noteJob(act) {
+    if (JOBS.some(function (j) { return j.st === 'run' && j.title === N.title && (j.kind === 'ocr' || j.kind === 'sum'); })) return;
+    api({ act: act, id: N.id }, function (d) {
+      if (!d.ok) { hap('error'); if (tg.showAlert) tg.showAlert(d.msg || 'Не получилось.'); return; }
+      tap(); addJob(d.job);
     });
   }
+  function noteRead() { noteJob('nocr'); }
   $('ntTools').addEventListener('click', function (e) {
     var b = e.target.closest('[data-tool]'); if (!b || waiting) return;
     var t = b.getAttribute('data-tool');
     if (t === 'read') return noteRead();
-    if (t === 'sum') {
-      wait(true, 'ИИ пересказывает…');
-      return api({ act: 'nsum', id: N.id }, function (d) { wait(false); if (!d.ok) { if (tg.showAlert) tg.showAlert(d.msg || 'Ошибка'); return; } hap('success'); openNote(d.note); load(function () {}); });
-    }
+    if (t === 'sum') return noteJob('nsum');
     openMake(t, { noteId: N.id, subj: N.subj, from: 'Конспект · ' + N.title });
   });
   $('ntThumbs').addEventListener('click', function (e) {
@@ -755,13 +864,15 @@ const JS = String.raw`(function () {
   // ---- презентация ----
   var P = null, si = 0;
   function loadPres(id) { api({ act: 'pres', id: id }, function (d) { if (d.ok) openPres(d.pres); }); }
-  function openPres(p) { P = p; si = 0; $('pvTitle').textContent = p.title; $('pvMsg').textContent = ''; drawSlide(); show('presv'); }
+  function openPres(p) { P = p; si = 0; $('pvTitle').textContent = p.title; $('pvMsg').innerHTML = srcs(p.src); drawSlide(); show('presv'); }
   function drawSlide() {
     var total = P.slides.length + 1, html;
     if (si === 0) html = '<div class="slide title"><i></i><b>' + esc(P.title) + '</b>' + (P.from || P.subj ? '<span>' + esc(P.from || P.subj) + '</span>' : '') + '</div>';
     else {
       var s = P.slides[si - 1];
-      html = '<div class="slide body"><b>' + esc(s.t) + '</b><i></i><ul>' + s.b.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul><span class="no">' + (si + 1) + ' / ' + total + '</span></div>';
+      var im = s.img && /^https:\/\/upload\.wikimedia\.org\//.test(s.img.u);
+      html = '<div class="slide body' + (im ? ' wimg' : '') + '"><b>' + esc(s.t) + '</b><i></i>' + (im ? '<img class="simg" src="' + esc(s.img.u) + '" alt="" referrerpolicy="no-referrer">' : '')
+        + '<ul>' + s.b.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>' + (im ? '<span class="scap">Изображение: Википедия</span>' : '') + '<span class="no">' + (si + 1) + ' / ' + total + '</span></div>';
     }
     $('deck').innerHTML = html;
     $('pvDots').innerHTML = Array(total + 1).join('.').split('').map(function (_, i) { return '<u class="' + (i === si ? 'on' : '') + '"></u>'; }).join('');
@@ -853,4 +964,4 @@ const JS = String.raw`(function () {
   load(function () { if (startTab === 'chat') openChat(); else show(startTab); });
 })();`;
 
-export const STUDY_JS = JS.replace('__ICONS__', JSON.stringify(I)).replace('__PEN__', JSON.stringify(PEN)).replace('__TABS_GO__', TABS_GO);
+export const STUDY_JS = JS.replace('__ICONS__', JSON.stringify(I)).replace('__THINK__', JSON.stringify(THINK)).replace('__TABS_GO__', TABS_GO);

@@ -46,13 +46,39 @@ function titleSlide(p) {
     + (sub ? box(5, 'Подзаголовок', [685800, 4876800, W - 1371600, 685800], [{ t: sub, sz: 2000, color: 'ADBAC7' }]) : ''));
 }
 
-function contentSlide(s, i, total) {
-  const len = s.b.join(' ').length;
-  const sz = len > 520 ? 1600 : len > 380 ? 1800 : len > 240 ? 2000 : 2400;
+// размер шрифта, чтобы пункты влезли в рамку (в дюймах: 914400 EMU = 1 дюйм; ширина буквы Arial ≈ 0,52 кегля)
+function fitSize(items, cx, cy) {
+  const w = cx / 914400 - 0.5, h = cy / 914400 - 0.1;
+  for (let sz = 24; sz >= 12; sz--) {
+    const cpl = Math.max(10, Math.floor((w * 72) / (sz * 0.52)));
+    const lines = items.reduce((a, t) => a + Math.ceil(String(t).length / cpl), 0);
+    if ((lines * sz * 1.2 + items.length * 9) / 72 <= h) return sz * 100;
+  }
+  return 1200;
+}
+
+// картинка: вписать в рамку, сохранив пропорции
+function pic(id, rid, [ox, oy, cx, cy], w, h) {
+  const k = Math.min(cx / (w || 1), cy / (h || 1));
+  const pw = Math.round((w || 1) * k), ph = Math.round((h || 1) * k);
+  const px = ox + Math.round((cx - pw) / 2), py = oy + Math.round((cy - ph) / 2);
+  return `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="Картинка ${id}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>`
+    + `<p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>`
+    + `<p:spPr><a:xfrm><a:off x="${px}" y="${py}"/><a:ext cx="${pw}" cy="${ph}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 4000"/></a:avLst></a:prstGeom></p:spPr></p:pic>`;
+}
+
+// слайд: заголовок, пункты; есть картинка — пункты слева, картинка справа (подпись «Википедия»)
+function contentSlide(s, i, total, img) {
+  const top = 1752600, bh = H - 2514600;
+  const tw = img ? Math.round(W * 0.56) - 609600 : W - 1219200;
+  const sz = fitSize(s.b, tw, bh);
+  const iw = W - 609600 - (609600 + tw + 304800);
   return slideXml(C.light, rect(2, [0, 0, 152400, H], C.accent)
     + box(3, 'Заголовок', [609600, 381000, W - 1219200, 1066800], [{ t: s.t, sz: s.t.length > 60 ? 2800 : 3400, b: true, color: C.text }], { anchor: 'b' })
     + rect(4, [685800, 1524000, 914400, 50800], C.accent2)
-    + box(5, 'Текст', [609600, 1752600, W - 1219200, H - 2514600], s.b.map((t) => ({ t, sz, bullet: true, color: C.text })))
+    + box(5, 'Текст', [609600, top, tw, bh], s.b.map((t) => ({ t, sz, bullet: true, color: C.text })))
+    + (img ? pic(7, 'rId3', [609600 + tw + 304800, top, iw, bh - 342900], img.w, img.h)
+      + box(8, 'Подпись', [609600 + tw + 304800, top + bh - 342900, iw, 342900], [{ t: 'Изображение: Википедия', sz: 1000, color: C.muted, algn: 'r' }], { fit: false }) : '')
     + box(6, 'Номер', [W - 1828800, H - 609600, 1371600, 381000], [{ t: `${i} / ${total}`, sz: 1200, color: C.muted, algn: 'r' }], { fit: false }));
 }
 
@@ -80,13 +106,14 @@ const NOTES_MASTER = `${HEAD}<p:notesMaster ${NS}><p:cSld><p:bg><p:bgRef idx="10
 const rels = (list) => `${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
   + list.map(([id, type, target]) => `<Relationship Id="${id}" Type="${REL}/${type}" Target="${target}"/>`).join('') + '</Relationships>';
 
-// p = { title, subj, from, slides: [{ t, b: [], n }] } → Uint8Array (.pptx)
-export function buildPptx(p) {
-  const slides = [titleSlide(p), ...p.slides.map((s, i) => contentSlide(s, i + 2, p.slides.length + 1))];
+// p = { title, subj, from, slides: [{ t, b: [], n }] }, pics = { номер слайда: { bytes, ext: jpeg|png, w, h } } → Uint8Array (.pptx)
+export function buildPptx(p, pics = {}) {
+  const slides = [titleSlide(p), ...p.slides.map((s, i) => contentSlide(s, i + 2, p.slides.length + 1, pics[i]))];
   const notes = [p.from ? `По материалу: ${p.from}` : '', ...p.slides.map((s) => s.n || '')];
   const n = slides.length;
   const files = [];
   const ct = '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'
+    + '<Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="png" ContentType="image/png"/>'
     + '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>'
     + '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>'
     + '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>'
@@ -133,12 +160,15 @@ export function buildPptx(p) {
   files.push(['ppt/notesMasters/_rels/notesMaster1.xml.rels', rels([['rId1', 'theme', '../theme/theme2.xml']])]);
   slides.forEach((xml, i) => {
     files.push([`ppt/slides/slide${i + 1}.xml`, xml]);
+    const im = i ? pics[i - 1] : null;
     files.push([`ppt/slides/_rels/slide${i + 1}.xml.rels`, rels([['rId1', 'slideLayout', '../slideLayouts/slideLayout1.xml'],
-      ...(notes[i] ? [['rId2', 'notesSlide', `../notesSlides/notesSlide${i + 1}.xml`]] : [])])]);
+      ...(notes[i] ? [['rId2', 'notesSlide', `../notesSlides/notesSlide${i + 1}.xml`]] : []),
+      ...(im ? [['rId3', 'image', `../media/image${i + 1}.${im.ext}`]] : [])])]);
+    if (im) files.push([`ppt/media/image${i + 1}.${im.ext}`, im.bytes]);
     if (notes[i]) {
       files.push([`ppt/notesSlides/notesSlide${i + 1}.xml`, notesXml(notes[i])]);
       files.push([`ppt/notesSlides/_rels/notesSlide${i + 1}.xml.rels`, rels([['rId1', 'notesMaster', '../notesMasters/notesMaster1.xml'], ['rId2', 'slide', `../slides/slide${i + 1}.xml`]])]);
     }
   });
-  return zip(files.map(([name, t]) => [name, enc.encode(t)]));
+  return zip(files.map(([name, t]) => [name, typeof t === 'string' ? enc.encode(t) : t]));
 }

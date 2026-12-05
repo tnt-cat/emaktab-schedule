@@ -55,18 +55,19 @@ export const taskMethods = {
 
   async settingsMenu() {
     const st = await this.settings();
+    // со старыми кнопками окно «🤖 ИИ» открывается прямо отсюда (владелец, 05.12: «в настройках не кнопка «Учёба», а кнопка открытия веб-аппа»)
+    const aiUrl = st.ui === 'old' && this.env.AI ? await this.webUrl('study') : null;
     return {
       text: '⚙️ <b>Настройки</b>',
       markup: kb([
         [btn('📖 Домашка с сайта по предметам', 'sm:hw')],
         [btn('🎓 Допы', 'sm:dp'), btn('🎯 Хобби', 'sm:hb')],
         [btn('📂 Проекты', 'sm:pj'), btn('⏰ Напоминания', 'sm:rm')],
-        // со старыми кнопками «Учёба» — здесь (владелец, 05.12: «в старых кнопках верни как было, а учёбу в настройки кинь»)
-        ...(st.ui === 'old' ? [[btn('📚 Учёба', 'lv:study')]] : []),
         [btn(`🧹 Чистый чат: ${st.cleanChat === false ? 'выкл' : 'вкл'}`, 'scc'), btn(`🎛 Кнопки: ${st.ui === 'old' ? 'старые' : 'новые'}`, 'uim')],
         ...(this.lite ? (this.env.MODE === 'full' ? [[btn('🔑 Вход в eMaktab', 'cred')]] : []) : [[btn('📚 Книги', 'sm:bk')]]),
         [btn(`🗜 Сжатие оценок: ${{ a: 'стопкой', b: 'точками' }[st.pack] || 'выкл'}`, 'spk')],
-        [btn('📝 СОР/СОЧ', 'sr:'), ...(this.env.AI ? [btn('🤖 ИИ', 'ai:')] : [])],
+        [btn('📝 СОР/СОЧ', 'sr:'), ...(aiUrl ? [{ text: '🤖 ИИ', web_app: { url: aiUrl } }] : this.env.AI ? [btn('🤖 ИИ', 'ai:')] : [])],
+        ...(st.ui === 'old' && !this.env.AI ? [[btn('📚 Учёба', 'lv:study')]] : []),
         ...(this.wipeHook ? [[btn('🗑 Удалить мои данные', 'wq')]] : []),
       ]),
     };

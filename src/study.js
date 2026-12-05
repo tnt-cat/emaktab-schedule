@@ -7,8 +7,9 @@
 import { subjName } from './render.js';
 import { todayISO, humanDate } from './time.js';
 import { parseBookText } from '../books/books.js';
-import { AI_MODELS, STOP, PHOTO_LIMIT, CHAT_KEEP, KEEP_ANSWER, NO_CODE, isCodeAsk } from './ai.js';
+import { AI_MODELS, STOP, PHOTO_LIMIT, GEN_LIMIT, CHAT_KEEP, KEEP_ANSWER, NO_CODE, isCodeAsk } from './ai.js';
 import { buildPptx } from './pptx.js';
+import { wikiFacts, wikiImage, factsPrompt, wantsFacts, wikiImgOk } from './web.js';
 
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 const strip = (h) => String(h || '').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
@@ -17,34 +18,88 @@ const PHOTO_MAX = 1600 * 1024; // одно фото (окно сжимает д�
 const CHUNK = 100 * 1024; // фото хранится кусками: у хранилища предел на одно значение
 const VISION = '@cf/meta/llama-4-scout-17b-16e-instruct'; // видит картинки
 const VISION_OLD = '@cf/meta/llama-3.2-11b-vision-instruct'; // запасная (один раз просит «agree» — лицензия Meta)
+// Работы ИИ идут в фоне (владелец, 05.12: «нужно ждать, пока он сделает, и другие вещи не могу поделать в других вкладках»):
+// окно получает номер работы и спрашивает, готово ли. Дольше JOB_STALE — считаем, что прервалась.
+const JOB_STALE = 8 * 60 * 1000;
+const JOB_MAX = 3;
+// длина конспекта (владелец: «почему нельзя полноценный конспект или средний попросить»)
+export const NOTE_LEN = {
+  short: { name: 'Кратко', words: '250–400', max: 1300, wiki: 1500 },
+  mid: { name: 'Средний', words: '600–900', max: 2600, wiki: 3000 },
+  full: { name: 'Полный', words: '1200–1800', max: 4500, wiki: 5000 },
+};
+export const SLIDES = { min: 3, max: 20, def: 8 };
 
 const b64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
 
 // ---------- разбор ответов ИИ ----------
-// Тест: «? вопрос», «+ верный», «- неверный» ×3, «! почему» → [{ q, o: [4], a, e }] (варианты перемешаны)
+const shuffleOpts = (right, wrong, shuffle) => {
+  const o = [right, ...wrong].map((v) => String(v).trim().slice(0, 200));
+  if (shuffle) for (let i = o.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [o[i], o[j]] = [o[j], o[i]]; }
+  return o;
+};
+const quizItem = (q, right, wrong, e, shuffle) => {
+  const o = shuffleOpts(right, wrong.slice(0, 3), shuffle);
+  return { q: String(q).trim().slice(0, 400), o, a: o.indexOf(String(right).trim().slice(0, 200)), e: String(e || '').trim().slice(0, 400) };
+};
+// Тест → [{ q, o: [4], a, e }] (варианты перемешаны). Понимает:
+// JSON [{ "q", "ok", "no": [..], "why" }] (так просим сильную модель) и строки «? вопрос / + верный / - неверный / ! почему»,
+// а также «1. вопрос / А) … / Б) … / Ответ: Б» — модели не всегда держат формат (05.12: «ИИ ответил непонятно» два раза).
 export function parseQuiz(text, shuffle = true) {
+  const raw = String(text || '').replace(/<think>[\s\S]*?<\/think>/g, '').replace(/```(?:json)?/gi, '');
+  const a = raw.indexOf('['), b = raw.lastIndexOf(']');
+  if (a >= 0 && b > a) {
+    try {
+      const arr = JSON.parse(raw.slice(a, b + 1));
+      const out = (Array.isArray(arr) ? arr : []).map((x) => {
+        if (!x || typeof x !== 'object') return null;
+        const q = x.q || x.question || x.вопрос;
+        let right = x.ok ?? x.right ?? x.correct ?? x.answer;
+        let wrong = x.no || x.wrong || x.incorrect || [];
+        if (Array.isArray(x.options) && (typeof right === 'number' || /^\d$/.test(String(right)))) { const i = Number(right); right = x.options[i]; wrong = x.options.filter((_, k) => k !== i); }
+        else if (Array.isArray(x.options) && right != null) wrong = x.options.filter((o) => String(o).trim() !== String(right).trim());
+        wrong = (Array.isArray(wrong) ? wrong : []).filter((w) => w != null && String(w).trim());
+        if (!q || right == null || !String(right).trim() || wrong.length < 2) return null;
+        return quizItem(q, right, wrong, x.why || x.e || x.explanation || '', shuffle);
+      }).filter(Boolean);
+      if (out.length >= 3) return out.slice(0, 20);
+    } catch (e) { /* не JSON — читаем строки */ }
+  }
   const out = [];
   let cur = null;
-  const flush = () => { if (cur && cur.q && cur.right && cur.wrong.length >= 2) out.push(cur); cur = null; };
-  for (let line of String(text || '').replace(/<think>[\s\S]*?<\/think>/g, '').split('\n')) {
-    line = line.trim().replace(/\*\*/g, '');
+  const LET = 'абвгдabcd';
+  const flush = () => {
+    if (cur && cur.q) {
+      if (!cur.right && cur.opts.length >= 3 && cur.ans != null) { // «А) … Б) … Ответ: Б»
+        const i = cur.opts.findIndex((o) => o.k === cur.ans);
+        if (i >= 0) { cur.right = cur.opts[i].t; cur.wrong = cur.opts.filter((_, k) => k !== i).map((o) => o.t); }
+      }
+      if (!cur.right && cur.opts.some((o) => o.mark)) { const i = cur.opts.findIndex((o) => o.mark); cur.right = cur.opts[i].t; cur.wrong = cur.opts.filter((_, k) => k !== i).map((o) => o.t); }
+      if (cur.right && cur.wrong.length >= 2) out.push(quizItem(cur.q, cur.right, cur.wrong, cur.e, shuffle));
+    }
+    cur = null;
+  };
+  for (let line of raw.split('\n')) {
+    line = line.trim().replace(/\*\*/g, '').replace(/^#+\s*/, '');
     if (!line) continue;
     let m;
-    if ((m = line.match(/^(?:\?|вопрос\s*\d*[.:)]|\d+[.)])\s*(.+)$/i))) { flush(); cur = { q: m[1].trim(), right: '', wrong: [], e: '' }; continue; }
+    if ((m = line.match(/^(?:\?|вопрос\s*\d*\s*[.:)]?|\d+\s*[.)])\s*(.+)$/i))) { flush(); cur = { q: m[1].trim(), right: '', wrong: [], e: '', opts: [], ans: null }; continue; }
     if (!cur) continue;
     if ((m = line.match(/^\+\s*(.+)$/))) { if (!cur.right) cur.right = m[1].trim(); continue; }
     if ((m = line.match(/^[-–—]\s*(.+)$/))) { if (cur.wrong.length < 3) cur.wrong.push(m[1].trim()); continue; }
-    if ((m = line.match(/^!\s*(.+)$/))) { cur.e = m[1].trim(); continue; }
+    if ((m = line.match(/^(?:!|пояснение\s*[:.-]|почему\s*[:.-]|объяснение\s*[:.-])\s*(.+)$/i))) { cur.e = m[1].trim(); continue; }
+    if ((m = line.match(/^(?:правильный\s+)?ответ\s*[:.-]\s*([абвгдabcd])(?![а-яёa-z])/i))) { cur.ans = LET.indexOf(m[1].toLowerCase()) % 4; continue; }
+    if ((m = line.match(/^([абвгдabcd])\s*[).]\s*(.+)$/i))) {
+      let t = m[2].trim(); const mark = /(?:\(верно\)|\(правильно\)|✓|✅|\s\*)$/i.test(t);
+      t = t.replace(/\s*(?:\(верно\)|\(правильно\)|✓|✅|\*)$/i, '').trim();
+      cur.opts.push({ k: LET.indexOf(m[1].toLowerCase()) % 4, t, mark });
+    }
   }
   flush();
-  return out.slice(0, 15).map((x) => {
-    let o = [x.right, ...x.wrong].map((v) => v.slice(0, 200));
-    if (shuffle) for (let i = o.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [o[i], o[j]] = [o[j], o[i]]; }
-    return { q: x.q.slice(0, 400), o, a: o.indexOf(x.right.slice(0, 200)), e: x.e.slice(0, 400) };
-  });
+  return out.slice(0, 20);
 }
 
-// Презентация: «# Заголовок», «## Слайд», «- пункт», «> что сказать» → { title, slides: [{ t, b: [], n }] }
+// Презентация: «# Заголовок», «## Слайд», «- пункт», «> что сказать», «@ картинка: запрос» → { title, slides: [{ t, b: [], n, q }] }
 export function parseSlides(text) {
   const out = { title: '', slides: [] };
   let cur = null;
@@ -55,10 +110,11 @@ export function parseSlides(text) {
     if ((m = line.match(/^#\s+(.+)$/)) && !out.title) { out.title = m[1].trim().slice(0, 120); continue; }
     if ((m = line.match(/^##+\s*(?:слайд\s*\d+\s*[.:—-]?\s*)?(.+)$/i))) { cur = { t: m[1].trim().slice(0, 120), b: [], n: '' }; out.slides.push(cur); continue; }
     if (!cur) continue;
-    if ((m = line.match(/^[-*•]\s*(.+)$/))) { if (cur.b.length < 6) cur.b.push(m[1].trim().slice(0, 220)); continue; }
-    if ((m = line.match(/^>\s*(.+)$/))) { cur.n = `${cur.n} ${m[1].trim()}`.trim().slice(0, 600); continue; }
+    if ((m = line.match(/^@\s*(?:картинка|изображение|фото|image)?\s*[:—-]?\s*(.+)$/i))) { const q = m[1].trim().replace(/[«»"]/g, ''); if (q && !/^нет\.?$/i.test(q)) cur.q = q.slice(0, 80); continue; }
+    if ((m = line.match(/^[-*•]\s*(.+)$/))) { if (cur.b.length < 7) cur.b.push(m[1].trim().slice(0, 320)); continue; }
+    if ((m = line.match(/^>\s*(.+)$/))) { cur.n = `${cur.n} ${m[1].trim()}`.trim().slice(0, 900); continue; }
   }
-  out.slides = out.slides.filter((s) => s.t && (s.b.length || s.n)).slice(0, 14);
+  out.slides = out.slides.filter((s) => s.t && (s.b.length || s.n)).slice(0, SLIDES.max + 2);
   return out;
 }
 
@@ -66,12 +122,12 @@ export const studyMethods = {
   // Откуда ИИ берёт материал: «п24 био» — текст учебника (книги есть только у владельца), конспект (noteId),
   // иначе — просто тема словами. → { text, title, name, subj } | { topic } | { ask: [книги] } | { error }
   // subj — предмет (у контрольной или введённый): помогает найти книгу, если в теме её названия нет
-  async studySource(t, { bookId, noteId, subj } = {}) {
+  async studySource(t, { bookId, noteId, subj, max = 7000 } = {}) {
     if (noteId) {
       const n = await this.s.get(`note:${String(noteId).slice(0, 20)}`);
       const text = n && (n.text || n.ocr || '');
       if (!text) return { error: 'В конспекте пока нет текста — сначала распознай фото.' };
-      return { text: text.slice(0, 7000), title: n.title, name: 'конспект', subj: n.subj || '' };
+      return { text: text.slice(0, max), title: n.title, name: 'конспект', subj: n.subj || '' };
     }
     const P = parseBookText(t);
     const q = P?.qs?.find((x) => x.para || x.from || x.chapter);
@@ -79,37 +135,67 @@ export const studyMethods = {
     if (this.lite || !this.books) return { error: 'Учебников у тебя в боте нет — напиши тему словами, например «Фотосинтез».' };
     const books = (await this.books().catch(() => [])).filter((b) => b.kind !== 'collection');
     let list = books;
-    const words = P.words.map((x) => x.w).filter((w) => w.length >= 2 && !STOP.has(w));
-    const targets = await this.bookTargets();
-    const byWords = (ws) => {
-      if (!ws.length) return [];
-      const m = this.matchTargets(targets, ws);
-      return m.hits.flatMap((h) => books.filter((b) => b.target?.type === h.type && String(b.target.id) === String(h.id)));
-    };
-    const hit = byWords(words);
-    const hitSubj = hit.length ? [] : byWords(String(subj || '').toLowerCase().split(/[^а-яёa-z0-9ʻ']+/i).filter((w) => w.length >= 2 && !STOP.has(w)));
+    // «стр 76 по химии» — по словам и по основе слова (booksByWords в ai.js)
+    const hit = await this.booksByWords(P.words.map((x) => x.w), books);
+    const hitSubj = hit.length ? [] : await this.booksByWords(String(subj || '').toLowerCase().split(/[^а-яёa-z0-9ʻ']+/i), books);
     if (hit.length || hitSubj.length) list = hit.length ? hit : hitSubj;
     if (bookId) list = books.filter((b) => b.id === bookId);
     if (!list.length) return { error: 'Не нашёл такую книгу.' };
     if (list.length > 1) return { ask: list.slice(0, 8).map((b) => ({ id: b.id, name: b.target?.name || b.name })) };
-    const bt = await this.bookText(list[0], q, 7000).catch((e) => ({ error: String(e.message || e) }));
+    const bt = await this.bookText(list[0], q, max).catch((e) => ({ error: String(e.message || e) }));
     if (bt.error) return { error: strip(bt.error) };
     const name = list[0].target?.name || list[0].name;
     return { text: bt.text, title: bt.title, name, subj: name };
   },
 
-  // Запрос к ИИ для окна: один раз, без чата. → { text, left } | { error }
-  async studyAsk(prompt, max, history = []) {
-    const r = await this.aiAsk(prompt, { max, history }).catch((e) => ({ error: e }));
+  // Запрос к ИИ для окна: один раз, без чата. gen — большая работа (сильная модель, свой лимит). → { text, left } | { error }
+  async studyAsk(prompt, max, history = [], gen = false) {
+    const r = await this.aiAsk(prompt, { max, history, gen }).catch((e) => ({ error: e }));
     if (r.error) return { error: `ИИ не ответил: ${String(r.error.message || r.error).slice(0, 120)}` };
-    if (r.limit) return { error: `Запросы к модели «${AI_MODELS[r.model].name}» на сегодня закончились (лимит общий). Новые — в 05:00.` };
+    if (r.limit) return { error: r.model === 'gen' ? `Большие работы ИИ (конспекты, презентации, тесты) на сегодня закончились — ${GEN_LIMIT} в день на всех. Новые — в 05:00.`
+      : `Запросы к модели «${AI_MODELS[r.model].name}» на сегодня закончились (лимит общий). Новые — в 05:00.` };
     return { text: r.text, left: r.left, model: r.model };
+  },
+
+  // ---------- работы в фоне ----------
+  // run() → { ok, note | pres | quiz, left } | { ok: false, msg }. Окно спрашивает act: 'jobs'.
+  async jobStart(kind, title, run) {
+    const running = (await this.jobsList()).filter((j) => j.st === 'run');
+    if (running.length >= JOB_MAX) return { ok: false, msg: `ИИ уже делает ${JOB_MAX} работы — дождись, пока одна закончится.` };
+    const job = { id: newId(), kind, title: String(title || '').slice(0, 80), st: 'run', at: Date.now() };
+    await this.s.put(`job:${job.id}`, job);
+    const p = (async () => {
+      let res;
+      try { res = await run(); } catch (e) { res = { ok: false, msg: `Ошибка: ${String(e.message || e).slice(0, 120)}` }; }
+      const open = res.note ? { note: res.note.id } : res.pres ? { pres: res.pres.id } : res.quiz ? { quiz: res.quiz.id } : null;
+      await this.s.put(`job:${job.id}`, { ...job, st: res.ok ? 'done' : 'err', end: Date.now(), msg: res.ok ? '' : String(res.msg || 'Не получилось').slice(0, 300), open, left: res.left ?? null });
+    })();
+    this.jobP = p; // проверки ждут его
+    if (this.bg) this.bg(p); // ячейка не засыпает, пока работа не кончилась
+    return { ok: true, job };
+  },
+
+  async jobsList() {
+    const now = Date.now(), out = [];
+    for (const j of await this.listPrefix('job:')) {
+      if (j.st === 'run' && now - j.at > JOB_STALE) Object.assign(j, { st: 'err', end: now, msg: 'ИИ не закончил — попробуй ещё раз.' }) && await this.s.put(`job:${j.id}`, j);
+      if (j.st !== 'run' && now - (j.end || j.at) > 3600 * 1000) { await this.s.delete(`job:${j.id}`); continue; }
+      out.push(j);
+    }
+    return out.sort((a, b) => a.at - b.at);
   },
 
   // источник → кусок подсказки для ИИ
   srcPrompt(src, t, subj) {
-    return src.text ? `\n\n${src.name === 'конспект' ? `Конспект ученика «${src.title}»` : `Учебник «${src.name}» (${src.title})`}. Опирайся только на этот текст.\nТЕКСТ:\n${src.text}`
-      : `\n\nТема: «${t}»${subj ? `, предмет: ${subj}` : ''}. Пиши только то, в чём уверен.`;
+    return src.text ? `\n\n${src.name === 'конспект' ? `Конспект ученика «${src.title}»` : `Учебник «${src.name}» (${src.title})`}. Опирайся на этот текст; `
+      + 'можно добавить общеизвестные школьные факты по теме, если ты в них уверен.\nТЕКСТ:\n' + src.text
+      : `\n\nТема: «${t}»${subj ? `, предмет: ${subj}` : ''}. Пиши только то, в чём уверен; не выдумывай даты, числа и имена.`;
+  },
+
+  // тема без учебника — выдержки из Википедии (бесплатно), чтобы ИИ не выдумывал
+  async studyFacts(src, t, chars = 2500) {
+    if (src.text || !t) return [];
+    return wikiFacts(t, { n: 3, chars, fetchFn: this.http });
   },
 
   async keepMax(prefix, max) {
@@ -138,27 +224,39 @@ export const studyMethods = {
     try { exams = (await this.exams()).filter((e) => ['СОР', 'СОЧ', 'Контрольная'].includes(e.kind)).slice(0, 10); } catch (e) { /* без контрольных */ }
     return {
       ok: true, today: todayISO(), lite: !!this.lite, model: await this.aiModel(),
-      ai: { fast: q.fast, smart: q.smart, photo: q.photo ?? PHOTO_LIMIT, limits: { fast: AI_MODELS.fast.limit, smart: AI_MODELS.smart.limit, photo: PHOTO_LIMIT } },
+      ai: { fast: q.fast, smart: q.smart, photo: q.photo ?? PHOTO_LIMIT, gen: q.gen ?? GEN_LIMIT, limits: { fast: AI_MODELS.fast.limit, smart: AI_MODELS.smart.limit, photo: PHOTO_LIMIT, gen: GEN_LIMIT } },
+      jobs: await this.jobsList(),
       exams: exams.map((e) => ({ id: e.id, kind: e.kind, subj: subjName(e.subj), date: e.date, human: humanDate(e.date), note: e.note || '', quiz: quizzes.find((x) => x.exam === e.id)?.id || null })),
       notes, pres, quizzes,
     };
   },
 
   // ---------- конспект от ИИ ----------
-  async noteMake({ text, bookId, subj, noteId }) {
+  // len: short | mid | full. Сразу отвечает номером работы, сам конспект пишется в фоне.
+  async noteMake({ text, bookId, subj, noteId, len }) {
     const t = String(text || '').trim();
     if (!t && !noteId) return { ok: false, msg: 'Напиши тему или параграф: п24 био или «Фотосинтез».' };
-    const src = await this.studySource(t, { bookId, noteId, subj });
+    const L = NOTE_LEN[len] ? len : 'mid';
+    const src = await this.studySource(t, { bookId, noteId, subj, max: L === 'full' ? 14000 : 9000 });
     if (src.ask) return { ok: false, ask: src.ask };
     if (src.error) return { ok: false, msg: src.error };
-    const r = await this.studyAsk('Сделай школьный конспект для подготовки к уроку. Структура: строки «## Подзаголовок», под ними пункты «- …»; '
-      + 'термины выделяй **жирным** и сразу давай определение; даты и имена — если есть. 150–350 слов. '
-      + 'В конце — «## Проверь себя» и 3 вопроса. Без вступления и заключения.' + this.srcPrompt(src, t, subj), 1300);
-    if (r.error) return { ok: false, msg: r.error };
-    const n = { id: newId(), kind: 'ai', title: (src.title ? `${src.name} · ${src.title}` : t).slice(0, 100), subj: src.subj || subj || '', at: Date.now(), text: r.text.trim().slice(0, 9000) };
-    await this.s.put(`note:${n.id}`, n);
-    await this.keepMax('note:', MAX.note);
-    return { ok: true, note: n, left: r.left };
+    const title = (src.title ? `${src.name} · ${src.title}` : t).slice(0, 100);
+    return this.jobStart('note', title, async () => {
+      const facts = await this.studyFacts(src, t, NOTE_LEN[L].wiki);
+      const r = await this.studyAsk(`Сделай школьный конспект — «${NOTE_LEN[L].name}», примерно ${NOTE_LEN[L].words} слов. Понятно ученику, без воды, но со всей важной информацией темы.\n`
+        + 'Формат (Markdown):\n## Коротко о главном — 2–3 предложения: о чём тема и почему это важно.\n'
+        + `Дальше ${L === 'short' ? '2–4' : L === 'mid' ? '4–6' : '6–9'} разделов «## Название» по логике темы (понятия, причины, ход/процесс, примеры, значение — что подходит). `
+        + 'В разделах — пункты «- …» и, где нужно, короткие абзацы. Термины — **жирным**, сразу с определением. Даты, имена, формулы, правила и примеры — обязательно, если они есть в теме.'
+        + (L === 'full' ? ' Для каждого важного понятия — пример. Если есть сравнение или классификация — список «- вид: признаки».' : '')
+        + '\n## Главное запомнить — 4–6 пунктов.\n## Проверь себя — 3–5 вопросов.\nБез вступления «вот конспект» и без заключения.'
+        + this.srcPrompt(src, t, subj) + factsPrompt(facts), NOTE_LEN[L].max, [], true);
+      if (r.error) return { ok: false, msg: r.error };
+      const n = { id: newId(), kind: 'ai', title, subj: src.subj || subj || '', at: Date.now(), len: L, text: r.text.trim().slice(0, 20000),
+        ...(facts.length ? { src: facts.map((f) => ({ t: f.title, u: f.url })) } : {}) };
+      await this.s.put(`note:${n.id}`, n);
+      await this.keepMax('note:', MAX.note);
+      return { ok: true, note: n, left: r.left };
+    });
   },
 
   // ---------- свой конспект: фото тетради ----------
@@ -277,29 +375,61 @@ export const studyMethods = {
   },
 
   // ---------- презентация ----------
-  async presMake({ text, bookId, subj, noteId, n = 8 }) {
+  // n — сколько слайдов с содержанием (3–20, свой выбор); картинки — из Википедии по запросу ИИ к каждому слайду
+  async presMake({ text, bookId, subj, noteId, n = SLIDES.def }) {
     const t = String(text || '').trim();
     if (!t && !noteId) return { ok: false, msg: 'Напиши тему презентации.' };
-    const cnt = Math.max(5, Math.min(12, Number(n) || 8));
-    const src = await this.studySource(t, { bookId, noteId, subj });
+    const cnt = Math.max(SLIDES.min, Math.min(SLIDES.max, Math.round(Number(n)) || SLIDES.def));
+    const src = await this.studySource(t, { bookId, noteId, subj, max: 12000 });
     if (src.ask) return { ok: false, ask: src.ask };
     if (src.error) return { ok: false, msg: src.error };
-    const r = await this.studyAsk(`Сделай школьную презентацию на ${cnt} слайдов. Формат строго такой:\n# Название презентации\n## Заголовок слайда\n- пункт (до 15 слов)\n- пункт\n> что сказать на этом слайде (1–2 предложения)\n`
-      + 'На каждом слайде 3–5 пунктов. Первый слайд — о чём презентация, последний — «Вывод». Без пустых слайдов и без нумерации слайдов.' + this.srcPrompt(src, t, subj), 1800);
-    if (r.error) return { ok: false, msg: r.error };
-    const d = parseSlides(r.text);
-    if (d.slides.length < 2) return { ok: false, msg: 'ИИ ответил непонятно — попробуй ещё раз.' };
-    const p = { id: newId(), title: d.title || t || src.title, subj: src.subj || subj || '', at: Date.now(), slides: d.slides, from: src.title ? `${src.name} · ${src.title}` : '' };
-    await this.s.put(`pres:${p.id}`, p);
-    await this.keepMax('pres:', MAX.pres);
-    return { ok: true, pres: p, left: r.left };
+    const from = src.title ? `${src.name} · ${src.title}` : '';
+    return this.jobStart('pres', t || src.title, async () => {
+      const facts = await this.studyFacts(src, t, 4000);
+      const r = await this.studyAsk(`Сделай школьную презентацию: ровно ${cnt} слайдов с содержанием (титульный слайд делается сам — его не пиши). Формат строго такой:\n`
+        + '# Название презентации\n## Заголовок слайда\n- пункт — полное информативное предложение (10–25 слов): факт, определение, дата, пример\n'
+        + '> что сказать на этом слайде: 2–4 предложения, дополняют пункты, а не повторяют их\n@ картинка: 2–4 слова для поиска картинки в Википедии (что изображено) или «нет»\n'
+        + 'На каждом слайде 4–6 пунктов. Порядок: введение (что это и зачем изучать), разделы по логике темы (понятия, причины, процесс, примеры, значение), '
+        + 'последний слайд — «Вывод» (3–5 главных итогов). Не повторяйся, без пустых слайдов и без нумерации.'
+        + this.srcPrompt(src, t, subj) + factsPrompt(facts), Math.min(7000, 500 + cnt * 300), [], true);
+      if (r.error) return { ok: false, msg: r.error };
+      const d = parseSlides(r.text);
+      if (d.slides.length < 2) return { ok: false, msg: 'ИИ ответил не по формату — попробуй ещё раз.' };
+      await this.presImages(d.slides);
+      const p = { id: newId(), title: d.title || t || src.title, subj: src.subj || subj || '', at: Date.now(), slides: d.slides, from,
+        ...(facts.length ? { src: facts.map((f) => ({ t: f.title, u: f.url })) } : {}) };
+      await this.s.put(`pres:${p.id}`, p);
+      await this.keepMax('pres:', MAX.pres);
+      return { ok: true, pres: p, left: r.left };
+    });
+  },
+
+  // картинки к слайдам: по 4 запроса за раз; одна и та же картинка дважды не ставится
+  async presImages(slides) {
+    const used = new Set();
+    for (let i = 0; i < slides.length; i += 4) {
+      const part = slides.slice(i, i + 4);
+      const got = await Promise.all(part.map((s) => (s.q ? wikiImage(s.q, { fetchFn: this.http }).catch(() => null) : null)));
+      part.forEach((s, k) => { const g = got[k]; if (g && wikiImgOk(g.u) && !used.has(g.u)) { used.add(g.u); s.img = { u: g.u, w: g.w, h: g.h }; } });
+    }
   },
 
   // .pptx — в чат (в окне Telegram скачать файл нельзя везде одинаково, а в чате он открывается и пересылается)
   async presSend(id) {
     const p = await this.s.get(`pres:${String(id).slice(0, 20)}`);
     if (!p) return { ok: false, msg: 'Презентация не найдена.' };
-    const bytes = buildPptx(p);
+    const pics = {}; // картинки слайдов (из Википедии) — внутрь файла
+    await Promise.all(p.slides.map(async (sl, i) => {
+      if (!sl.img || !wikiImgOk(sl.img.u)) return;
+      try {
+        const r = await this.http(sl.img.u, { headers: { 'User-Agent': 'ScheduleBot/1.0 (Telegram-бот для учёбы)' } });
+        const ct = r.headers?.get?.('content-type') || '';
+        if (!r.ok || !/image\/(jpeg|png)/.test(ct)) return;
+        const b = new Uint8Array(await r.arrayBuffer());
+        if (b.length < 2e6) pics[i] = { bytes: b, ext: /png/.test(ct) ? 'png' : 'jpeg', w: sl.img.w, h: sl.img.h };
+      } catch (e) { /* без картинки */ }
+    }));
+    const bytes = buildPptx(p, pics);
     const name = `${String(p.title).replace(/[\\/:*?"<>|«»]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Презентация'}.pptx`;
     const r = await this.tg.sendFileBytes(this.owner, bytes, name, `📊 ${p.title}`.slice(0, 200), 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
     return r?.ok === false ? { ok: false, msg: 'Telegram не принял файл — попробуй ещё раз.' } : { ok: true };
@@ -315,20 +445,31 @@ export const studyMethods = {
       if (ex && !subj) subj = subjName(ex.subj);
     }
     if (!t && !noteId) return { ok: false, msg: 'Напиши тему или параграфы: п20-24 био.' };
-    const src = await this.studySource(t, { bookId, noteId, subj });
+    const src = await this.studySource(t, { bookId, noteId, subj, max: 12000 });
     if (src.ask) return { ok: false, ask: src.ask };
     if (src.error) return { ok: false, msg: src.error };
-    const r = await this.studyAsk('Составь школьный тест из 10 вопросов для подготовки к контрольной. Формат строго такой, для каждого вопроса:\n'
-      + '? вопрос\n+ правильный ответ\n- неправильный ответ\n- неправильный ответ\n- неправильный ответ\n! почему правильный ответ верный (одно предложение)\n'
-      + 'Неправильные ответы — правдоподобные. Ровно один правильный. Ответы короткие. Без нумерации и без вступления.' + this.srcPrompt(src, t, subj), 2000);
-    if (r.error) return { ok: false, msg: r.error };
-    const qs = parseQuiz(r.text);
-    if (qs.length < 3) return { ok: false, msg: 'ИИ ответил непонятно — попробуй ещё раз.' };
-    const title = ex ? `${ex.kind} · ${subjName(ex.subj)} · ${humanDate(ex.date)}` : (src.title ? `${src.name} · ${src.title}` : t);
-    const x = { id: newId(), title: title.slice(0, 100), subj: src.subj || subj || '', at: Date.now(), qs, tries: [], ...(ex ? { exam: ex.id } : {}) };
-    await this.s.put(`quiz:${x.id}`, x);
-    await this.keepMax('quiz:', MAX.quiz);
-    return { ok: true, quiz: x, left: r.left };
+    const title = (ex ? `${ex.kind} · ${subjName(ex.subj)} · ${humanDate(ex.date)}` : (src.title ? `${src.name} · ${src.title}` : t)).slice(0, 100);
+    return this.jobStart('quiz', title, async () => {
+      const facts = await this.studyFacts(src, t, 3000);
+      const ask = (strict) => this.studyAsk('Составь школьный тест из 10 вопросов для подготовки к контрольной. '
+        + 'Ответь ТОЛЬКО JSON-массивом, без текста до и после, вот так:\n'
+        + '[{"q":"вопрос","ok":"правильный ответ","no":["неправильный","неправильный","неправильный"],"why":"почему правильный ответ верный (одно предложение)"}]\n'
+        + 'Вопросы — по главному в теме (понятия, факты, причины, примеры), разной трудности. Ровно один правильный ответ; неправильные — правдоподобные, '
+        + 'той же длины и вида, что правильный. Ответы короткие (до 12 слов).' + (strict ? ' Строго соблюдай формат JSON.' : '')
+        + this.srcPrompt(src, t, subj) + factsPrompt(facts), 3000, [], true);
+      let r = await ask(false);
+      if (r.error) return { ok: false, msg: r.error };
+      let qs = parseQuiz(r.text);
+      if (qs.length < 3) { // не по формату — ещё раз, построже (это ещё одна работа из лимита)
+        const r2 = await ask(true);
+        if (!r2.error) { r = r2; qs = parseQuiz(r2.text); }
+      }
+      if (qs.length < 3) { console.log('quiz bad', String(r.text).slice(0, 300)); return { ok: false, msg: 'ИИ ответил не по формату — попробуй ещё раз.' }; }
+      const x = { id: newId(), title, subj: src.subj || subj || '', at: Date.now(), qs, tries: [], ...(ex ? { exam: ex.id } : {}) };
+      await this.s.put(`quiz:${x.id}`, x);
+      await this.keepMax('quiz:', MAX.quiz);
+      return { ok: true, quiz: x, left: r.left };
+    });
   },
 
   // miss — номера вопросов с ошибкой в этой попытке (для «Работы над ошибками»)
@@ -377,10 +518,13 @@ export const studyMethods = {
     try { h = JSON.parse(hist || '[]'); } catch (e) { /* пусто */ }
     h = (Array.isArray(h) ? h : []).filter((x) => (x?.role === 'user' || x?.role === 'assistant') && typeof x.content === 'string')
       .slice(-CHAT_KEEP).map((x) => ({ role: x.role, content: x.content.slice(0, x.role === 'user' ? 1500 : KEEP_ANSWER) }));
-    const p = await this.aiPrompt(q); // «расскажи 11 тему по огп» — с текстом учебника
-    const r = await this.studyAsk(p.content, 700, h);
+    const p = await this.aiPrompt(q); // «расскажи 11 тему по огп», «стр 76 по химии сделай задания» — с текстом учебника
+    if (p.miss) return { ok: true, text: p.miss, free: true };
+    // «что такое алкены», «объясни…» — выдержки из Википедии (владелец: «даёшь ему инфу с поиска и он собственную тоже, но чтобы ничего не придумывал»)
+    const facts = !p.head && wantsFacts(q) ? await wikiFacts(q, { n: 2, chars: 1500, fetchFn: this.http }) : [];
+    const r = await this.studyAsk(p.content + factsPrompt(facts), 900, h);
     if (r.error) return { ok: false, msg: r.error };
-    return { ok: true, text: r.text.trim(), book: strip(p.head).trim(), left: r.left, model: r.model };
+    return { ok: true, text: r.text.trim(), book: strip(p.head).trim(), left: r.left, model: r.model, src: facts.map((f) => ({ t: f.title, u: f.url })) };
   },
 
   // ---------- запросы из окна ----------
@@ -397,8 +541,13 @@ export const studyMethods = {
       }
       case 'note': { const n = await get('note:'); return n ? { ok: true, note: n } : { ok: false, msg: 'Конспект не найден.' }; }
       case 'nmake': return this.noteMake(b);
-      case 'nocr': return this.noteOcr(id);
-      case 'nsum': return this.noteSum(id);
+      case 'nocr': case 'nsum': { // в фоне: можно уйти на другую вкладку
+        const n = await get('note:');
+        if (!n) return { ok: false, msg: 'Конспект не найден.' };
+        return this.jobStart(b.act === 'nocr' ? 'ocr' : 'sum', n.title, () => (b.act === 'nocr' ? this.noteOcr(id) : this.noteSum(id)));
+      }
+      case 'jobs': return { ok: true, jobs: await this.jobsList() };
+      case 'jseen': { const j = await get('job:'); if (j && j.st !== 'run') await this.s.delete(`job:${id}`); return { ok: true, jobs: await this.jobsList() }; }
       case 'nedit': return this.noteEdit(id, b);
       case 'ndel': await this.studyDelete('note:', id); return this.studyHome();
       case 'pres': { const p = await get('pres:'); return p ? { ok: true, pres: p } : { ok: false, msg: 'Презентация не найдена.' }; }

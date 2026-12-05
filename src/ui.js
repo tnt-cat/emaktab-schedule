@@ -47,14 +47,17 @@ export const uiMethods = {
     return true;
   },
 
-  // «Учёба»: окно «Учёба с ИИ» (там слова, ИИ, СОР/СОЧ) и книги.
-  // Владелец, 05.12: «из учёбы убрать СОР/СОЧ, кнопку слова, ИИ — они есть в веб-аппе» (кнопки; в окне всё остаётся)
-  async studyScreen() {
+  // «Учёба»: окно «🤖 ИИ» (там чат, слова, конспекты, презентации, тесты, СОР/СОЧ).
+  // Владелец, 05.12: «из учёбы убрать СОР/СОЧ, кнопку слова, ИИ — они есть в веб-аппе» (кнопки; в окне всё остаётся);
+  // позже: «Учёба с ИИ» → просто «ИИ», «Книги» убрать — они и так в Настройках.
+  async webUrl(p) {
     const base = this.env.APP_URL || (await this.s.get('origin'));
-    const app = (p, text) => (base ? [{ text, web_app: { url: `${base.replace(/\/$/, '')}/${p}` } }] : []);
-    const rows = [this.env.AI ? app('study', '🎓 Учёба с ИИ') : app('words', '🔤 Слова')];
-    if (!this.lite) rows.push([btn('📚 Книги', 'sm:bk')]);
-    if (!rows[0].length) rows.shift();
+    return base ? `${base.replace(/\/$/, '')}/${p}` : null;
+  },
+  async studyScreen() {
+    const url = await this.webUrl(this.env.AI ? 'study' : 'words');
+    const rows = url ? [[{ text: this.env.AI ? '🤖 ИИ' : '🔤 Слова', web_app: { url } }]] : [];
+    if (!rows.length && !this.lite) rows.push([btn('📚 Книги', 'sm:bk')]);
     if (!rows.length) rows.push([btn('📝 СОР / СОЧ', 'sr:')]);
     return { text: '📚 <b>Учёба</b>', markup: kb(rows) };
   },
