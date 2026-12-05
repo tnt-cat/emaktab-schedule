@@ -1,7 +1,6 @@
 // Окно входа (Telegram Mini App): логин/пароль eMaktab и PIN пульта.
 // Работает только внутри Telegram: сервер проверяет подпись Telegram (initData) и одноразовый код из кнопки.
 // Никаких сторонних скриптов, кроме официального telegram-web-app.js.
-import { STYLE_JS, styleize } from './styles.js';
 
 // ---- окно входа (Telegram Mini App): проверка подписи Telegram ----
 // Подпись initData считается из токена бота: подделать её без токена нельзя. Хранить ничего не нужно.
@@ -32,6 +31,14 @@ export const SEC_HEADERS = {
 };
 
 
+// /theme.js — первым в <head> каждого окна: тема день/ночь ставится на <html> ДО первой отрисовки.
+// Иначе при переходе ИИ ↔ Слова сначала рисовалась тёмная «заготовка», а потом нужная тема — мелькал тёмный экран.
+export const THEME_BOOT_JS = `(function () {
+  var t = null; try { t = localStorage.getItem('theme'); } catch (e) {}
+  var dark = t ? t === 'dark' : !(window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches);
+  document.documentElement.className = dark ? 't-dark' : 't-light';
+})();`;
+
 // Общее для всех окон (вход, PIN, «Слова»): тема день/ночь и кнопка солнце/луна
 export const THEME_CSS = `  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { height: 100%; }
@@ -56,7 +63,7 @@ export const TOGGLE_SVG = '<svg class="sun" width="24" height="24" viewBox="0 0 
   + '<path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>'
   + '<svg class="moon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1z" fill="currentColor"/></svg>';
 
-export const APP_HTML = styleize(`<!DOCTYPE html>
+export const APP_HTML = `<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -140,7 +147,7 @@ ${THEME_CSS}  /* PIN */
 <div id="out" class="screen hide"><div class="msg bad" id="outMsg" style="margin-top:40px"></div></div>
 <script src="/app.js?v=__V__" defer></script>
 </body>
-</html>`.replaceAll('TOGGLE', TOGGLE_SVG));
+</html>`.replaceAll('TOGGLE', TOGGLE_SVG);
 
 export const APP_JS = `(function () {
   var tg = window.Telegram && window.Telegram.WebApp;
@@ -152,10 +159,8 @@ export const APP_JS = `(function () {
   var saved = null;
   try { saved = localStorage.getItem('theme'); } catch (e) {}
   var dark = saved ? saved === 'dark' : !(tg && tg.colorScheme === 'light');
-  ${STYLE_JS}
   function paint() {
-    document.documentElement.className = dark ? 't-dark' : 't-light';
-    styApply(document.documentElement, styPick(dark)); // стиль окон — тот же, что в «ИИ» и «Словах»
+    document.documentElement.className = dark ? 't-dark' : 't-light'; // тема — на <html> (её ставит /theme.js ещё до отрисовки)
     var bg = getComputedStyle(body).getPropertyValue('--bg').trim();
     try { if (tg && tg.setHeaderColor) { tg.setHeaderColor(bg); tg.setBackgroundColor(bg); } } catch (e) {}
     [].forEach.call(document.querySelectorAll('.tt'), function (b) { b.setAttribute('aria-label', dark ? 'Дневная тема' : 'Ночная тема'); });

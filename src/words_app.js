@@ -5,7 +5,6 @@
 // Значки — свои рисунки (SVG), без эмодзи.
 import { THEME_CSS, TOGGLE_SVG } from './app.js';
 import { TABS_CSS, tabsHtml, TABS_GO } from './study_app.js';
-import { STYLE_JS, styleize } from './styles.js';
 
 // ---- свои значки (рисуются цветом темы) ----
 const I = {
@@ -29,7 +28,7 @@ const I = {
   speaker: '<svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z" fill="#fff"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>',
 };
 
-export const WORDS_HTML = styleize(`<!DOCTYPE html>
+export const WORDS_HTML = `<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -295,7 +294,7 @@ ${TABS_CSS}
 ${tabsHtml('words')}
 <script src="/words.js?v=__V__" defer></script>
 </body>
-</html>`.replaceAll('TOGGLE', TOGGLE_SVG));
+</html>`.replaceAll('TOGGLE', TOGGLE_SVG);
 
 export const WORDS_JS = `(function () {
   var I = ${JSON.stringify(I)};
@@ -306,10 +305,8 @@ export const WORDS_JS = `(function () {
   var saved = null;
   try { saved = localStorage.getItem('theme'); } catch (e) {}
   var dark = saved ? saved === 'dark' : !(tg && tg.colorScheme === 'light');
-  ${STYLE_JS}
   function paint() {
-    document.documentElement.className = dark ? 't-dark' : 't-light';
-    styApply(document.documentElement, styPick(dark)); // стиль окна — тот же, что выбран в окне «ИИ»
+    document.documentElement.className = dark ? 't-dark' : 't-light'; // тема — на <html> (её ставит /theme.js ещё до отрисовки)
     var bg = getComputedStyle(body).getPropertyValue('--bg').trim();
     try { if (tg && tg.setHeaderColor) { tg.setHeaderColor(bg); tg.setBackgroundColor(bg); } } catch (e) {}
   }

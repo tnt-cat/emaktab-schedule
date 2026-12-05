@@ -3,12 +3,11 @@ import { DurableObject } from 'cloudflare:workers';
 import { BotLogic } from './logic.js';
 import { esc } from './render.js';
 import { FakeEmaktab } from './sandbox.js';
-import { APP_HTML, APP_JS, SEC_HEADERS, checkInitData } from './app.js';
+import { APP_HTML, APP_JS, SEC_HEADERS, THEME_BOOT_JS, checkInitData } from './app.js';
 import { WORDS_HTML, WORDS_JS } from './words_app.js';
 import { REVIEW_HTML, REVIEW_JS } from '../books/review_app.js';
 import { reviewTokenOk } from '../books/review.js';
 import { STUDY_HTML, STUDY_JS, STUDY_HEADERS } from './study_app.js';
-import { THEME_BOOT_JS } from './styles.js';
 
 async function webhookSecret(env, kind = 'webhook') {
   const data = new TextEncoder().encode(`${kind}:${env.BOT_TOKEN}`);
